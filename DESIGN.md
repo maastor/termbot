@@ -1,4 +1,4 @@
-# grokbot-tui: design
+# termBot: design
 
 A terminal client for [local-grokbot](../local-grokbot). It owns no assistant logic: every agent,
 message, tool call, approval, task, routine, memory, skill, file and setting lives on the server and is
@@ -45,7 +45,7 @@ Architecture is Elm-style (the Bubble Tea shape, in TypeScript):
 Every request sends `x-grokbot: 1` and, for bodies, `content-type: application/json`. Node's fetch sends no
 `Origin`, and `Host` is the URL host, so the server's Host/Origin checks pass for `localhost` and IP literals.
 
-## 3. Client-only state (`~/.config/grokbot-tui/`)
+## 3. Client-only state (`~/.config/termbot/`)
 
 - `config.json` — server URL, theme, notify, avatars style, update check. Versioned (`"version": 1`) with migrations.
 - `state.json` — per-server (keyed by URL): `pins[]`, `primary`, `sections{agentId: name}`, `sectionOrder[]`,
@@ -158,7 +158,7 @@ Mouse (SGR 1006): wheel scrolls the pane under the pointer; click selects a bot 
 
 Ctrl-C double-press, SIGTERM/SIGHUP cleanup, resize (SIGWINCH) re-layout, min size screen, long lines
 hard-wrapped, control characters in server text replaced (a reply can't inject escape sequences),
-log file `~/.local/state/grokbot-tui/tui.log` (no message content, no keys; rotated at 1 MB).
+log file `~/.local/state/termbot/tui.log` (no message content, no keys; rotated at 1 MB).
 
 ## 9. Agent-to-agent messages (capability-gated)
 
@@ -166,3 +166,43 @@ When the server exposes agent messaging (detected by `GET /api/agent-messages` a
 with `meta.kind === 'agent_message'`), messages between agents render as a distinct card: sender's small
 sprite, `from → to`, status (`sent`, `delivered`, `replied`, `failed`), the body, and a collapsible reply.
 Incoming ones ping the target bot (unread dot + count). Without the capability nothing changes.
+
+## 10. Naming and compatibility
+
+The client was called grokbot-tui before release. It is now **termBot** (`termbot` package and binary,
+`TERMBOT_*` env vars, `termbot` config/state folders). Old names keep working: `GROKBOT_TUI_*` and
+`GROKBOT_URL` are read after `TERMBOT_*`, and on first run `config.json`/`state.json` are copied once from the
+old `grokbot-tui` folders (with a warning).
+
+## 11. Model, context window and effort
+
+`m` in the chat or `M-m` anywhere opens a small menu: Model, Context, Effort. The palette also has
+"Model…", "Context window…" and "Effort…". Current values are in the chat header (`xai · grok-4 · 131k ctx ·
+effort high`). Capabilities are detected, never assumed:
+
+| Server | Detected by | Writes |
+|---|---|---|
+| Layered (CLI providers) | `GET /api/llm/capabilities` = 200 | `PUT /api/agents/:id/llm` (bot) or `PUT /api/threads/agent:<id>/llm` (chat), whole-layer override |
+| main (d2cfd8e) | `GET /api/agents/:id/llm` = 200 | model per bot; context window per model via `PUT /api/context` ("all bots on this model") |
+| older | 404s | controls shown disabled with "needs a newer local-grokbot" |
+
+On a layered server the menu shows which layer each value comes from (chat, agent, global, default) and an
+"Applies to" row switches between the bot and this chat. Effort levels come from the effective model
+(`effortLevels`); a model without levels shows Effort disabled with the reason. The model picker lists API
+providers, then CLI providers (`CLI · Claude Code · sonnet`, Cursor, Gemini, Codex, Grok, agy) from
+`/api/providers` `kind: "cli"`; ones `/api/cli` reports as not installed are disabled and the note shows an
+install command. Picking a new model clears that layer's effort and context (they are per model).
+
+## 12. Input: ESC and alt
+
+A lone ESC waits 30 ms for a following byte. Two fixes make that robust under load: an ESC older than the
+timeout is resolved before the next byte is parsed (the timer may not have run during a long frame), and an
+unbound `alt+<char>` is treated as ESC followed by that char, because when the process is busy ESC and the
+next key arrive in one read, which no terminal can tell apart from alt+key. Bound alt keys (`M-m`,
+`M-enter`) keep their meaning.
+
+## 13. Performance
+
+Each message renders once per width/theme into a cache (60k entries), and the whole transcript is memoised on
+a cheap signature (ids, content lengths, statuses, width, theme, day). A 10,000-message chat costs ~4 ms per
+frame steady and ~370 ms to build once; 120 bots render in ~7 ms (p50). Numbers: TEST-REPORT.md.

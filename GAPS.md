@@ -1,0 +1,35 @@
+# Known gaps
+
+What termBot doesn't do yet, or does differently from the mockup and the web UI. Each has a reason.
+
+## Not verified
+
+- **macOS and Windows terminals by hand.** CI runs the unit tests there (the pty e2e suites need Python's `pty`
+  and run on Linux and macOS only). Windows Terminal, conhost and iTerm2 behaviour (key encodings, emoji
+  widths, OSC 52/8) is from docs, not from a human session.
+- **Real LLM providers.** Every server test uses the mock provider. Streaming, tool and approval events have the
+  same shapes with real providers, but timing and very long outputs are untested.
+- **Layered model settings on main.** The chat/bot/server layers and CLI providers were tested against the
+  `feat/cli-providers` branch (unit, integration and the key e2e suite all pass there). local-grokbot main
+  (d2cfd8e) doesn't have `/api/llm/capabilities` yet, so termBot uses the older endpoints there: model per bot,
+  context window per model, effort shown disabled ("needs a newer local-grokbot").
+
+## Behaviour gaps
+
+- **Per-chat equals per-bot.** local-grokbot has one chat per bot, so "this chat" and "this bot" only differ in
+  which layer is written (the chat layer sits on top).
+- **Pins, sections and the primary bot are local** (state.json, per server). The server has no API for them;
+  the web UI won't show termBot's sections.
+- **Scrolled bot list clips pinned tiles.** When the left pane is scrolled to a bot far down, the pinned grid
+  scrolls out a row at a time, so the tiles' top rows disappear before their names.
+- **Images:** attachments are sent; received images show as a `[image]` link (no sixel/kitty graphics).
+- **Files view** is read-only (browse and page through files; no upload or edit).
+- **Settings view** shows provider status and lets you test a provider; API keys are entered in the web UI.
+- **Notifications** are a bell or OSC 9/777; there are no desktop notifications outside the terminal.
+- **Update check** asks GitHub's releases API once a day; the repo is private, so it is silent until there is a
+  public release.
+
+## Not planned
+
+- Running without a server (termBot is a pure client by design).
+- Mouse text selection inside the app: use `--no-mouse` or your terminal's modifier (shift/option) to select.

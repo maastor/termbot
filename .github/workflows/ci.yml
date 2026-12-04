@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TERMBOT_NO_UPDATE_CHECK: '1'
+  SERVER_REF: main
+
+jobs:
+  unit:
+    name: unit (${{ matrix.os }}, node ${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: CLI smoke test
+        run: |
+          node bin/termbot.js --version
+          node bin/termbot.js --help
+
+  server:
+    name: integration + e2e (${{ matrix.os }}, node ${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    env:
+      HAS_SERVER_TOKEN: ${{ secrets.SERVER_REPO_TOKEN != '' }}
+    steps:
+      - name: Skip without SERVER_REPO_TOKEN
+        if: env.HAS_SERVER_TOKEN != 'true'
+        run: echo "::notice title=Server suites skipped::Add a SERVER_REPO_TOKEN secret (read access to maastor/local-grokbot) to run the integration and e2e suites."
+      - uses: actions/checkout@v4
+        if: env.HAS_SERVER_TOKEN == 'true'
+        with:
+          path: termbot
+      - uses: actions/checkout@v4
+        if: env.HAS_SERVER_TOKEN == 'true'
+        with:
+          repository: maastor/local-grokbot
+          ref: ${{ env.SERVER_REF }}
+          token: ${{ secrets.SERVER_REPO_TOKEN }}
+          path: local-grokbot
+      - uses: actions/setup-node@v4
+        if: env.HAS_SERVER_TOKEN == 'true'
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Build the server
+        if: env.HAS_SERVER_TOKEN == 'true'
+        working-directory: local-grokbot
+        run: |
+          npm ci
+          npx tsc -p tsconfig.server.json
+      - name: Install termBot
+        if: env.HAS_SERVER_TOKEN == 'true'
+        working-directory: termbot
+        run: npm ci
+      - name: Integration and e2e (builds dist first)
+        if: env.HAS_SERVER_TOKEN == 'true'
+        working-directory: termbot
+        env:
+          TERMBOT_SERVER_DIR: ${{ github.workspace }}/local-grokbot
+        run: npm run test:integration
+      - uses: actions/upload-artifact@v4
+        if: failure() && env.HAS_SERVER_TOKEN == 'true'
+        with:
+          name: e2e-${{ matrix.os }}-node${{ matrix.node }}
+          path: termbot/.tmp
+          if-no-files-found: ignore
