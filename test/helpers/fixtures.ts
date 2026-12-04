@@ -17,7 +17,12 @@ export function msg(a: Agent, role: Message['role'], content: string, over: Part
   return { id: `m${n}`, threadId: `agent:${a.id}`, agentId: a.id, role, content, createdAt: NOW - 60_000 * (100 - n), ...over };
 }
 
-export interface FakeCtx extends Ctx { calls: { name: string; args: unknown[] }[]; copied: string[]; quitCode: number | null; pending: Promise<unknown>[] }
+export interface FakeCtx extends Ctx {
+  calls: { name: string; args: unknown[] }[]; copied: string[]; quitCode: number | null; pending: Promise<unknown>[];
+  opened: string[]; openFails?: string; notified: { title: string; body: string; urgent: boolean }[];
+  /** Live browser: what the viewer opened, sent and closed. */
+  browserLog: { opened: unknown[]; sent: import('../../src/browser/protocol.js').ClientMsg[]; closed: number };
+}
 
 /** A Ctx whose api records calls and answers from `responses` (path → value or fn). */
 export function fakeCtx(m: () => Model, responses: Record<string, unknown> = {}): FakeCtx {
@@ -36,7 +41,10 @@ export function fakeCtx(m: () => Model, responses: Record<string, unknown> = {})
   const ctx: FakeCtx = {
     api: api as Ctx['api'], calls, copied: [], quitCode: null, pending,
     dispatch: (fn) => fn(m()), persist: () => {}, saveConfig: () => {},
-    copy: (t) => { ctx.copied.push(t); }, edit: async () => null, page: async () => {}, notify: () => {},
+    copy: (t) => { ctx.copied.push(t); }, edit: async () => null, page: async () => {}, notify: (title, body, urgent) => { ctx.notified.push({ title, body, urgent: !!urgent }); },
+    browserLog: { opened: [], sent: [], closed: 0 },
+    browser: { open: (o) => { ctx.browserLog.opened.push(o); }, send: (msg) => { ctx.browserLog.sent.push(msg); }, close: () => { ctx.browserLog.closed++; } },
+    opened: [], notified: [], host: { display: true, ssh: false }, openUrl: async (u) => { if (ctx.openFails) throw new Error(ctx.openFails); ctx.opened.push(u); },
     quit: (c = 0) => { ctx.quitCode = c; }, connect: () => {}, reconnectNow: () => {},
     readImage: async (p) => ({ name: p, dataUrl: 'data:image/png;base64,AA==', size: 1 }),
     log: { info() {}, warn() {}, error() {} },

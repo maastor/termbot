@@ -58,6 +58,8 @@ export function sgr(s: Style, depth: ColorDepth): string {
  */
 export class Output {
   private prev: Frame | null = null;
+  /** The last render repainted the whole screen (first frame, resize, reset). */
+  lastFull = false;
   constructor(private caps: Caps) {}
 
   reset() { this.prev = null; }
@@ -67,6 +69,7 @@ export class Output {
     const depth = this.caps.color;
     const prev = this.prev && this.prev.cols === f.cols && this.prev.rows === f.rows ? this.prev : null;
     let out = '';
+    this.lastFull = !prev;
     if (!prev) out += `${ESC}0m${ESC}2J`;
     let curStyle = '';
     let curLink = '';

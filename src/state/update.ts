@@ -15,6 +15,7 @@ import { themeByName, THEMES } from '../ui/theme.js';
 import { visible } from '../ui/transcript.js';
 import { chatGeom, keyCtx, pendingForOpen, transcriptOf } from '../ui/view.js';
 import { filteredCommands } from './commands.js';
+import { CARD_KEYS, detect, isOpen, onTakeoverEvent, openViewer, takeoverAction, takeoverForOpen, viewerKey, viewerMouse, viewerPaste, type TakeoverAction } from './takeover.js';
 import { ed, editKey, insert, vertical, type Editor } from './editor.js';
 import { isBound, lookup, lookupNotTyping, type Action } from './keymap.js';
 import { DEFAULT_CHAT, thread, VIEWS, type ChatState, type FormField, type Model, type Overlay, type View } from './model.js';
@@ -30,7 +31,14 @@ export interface Ctx {
   /** Open $EDITOR on `text`; resolves to the edited text or null when unchanged/cancelled. */
   edit(text: string, ext?: string): Promise<string | null>;
   page(text: string): Promise<void>;
-  notify(title: string, body: string): void;
+  /** Bell / OSC 9 per the notify setting; `urgent` rings the bell even when notifications are off. */
+  notify(title: string, body: string, urgent?: boolean): void;
+  /** Open a URL in the system browser (xdg-open / open / start). Rejects when nothing could open it. */
+  openUrl(url: string): Promise<void>;
+  /** This machine: can it show a browser window, and are we over SSH? */
+  host: { display: boolean; ssh: boolean };
+  /** The live browser websocket (src/browser/session.ts); one viewer at a time. */
+  browser: { open(o: { agentId: string; takeoverId: string | null; mode: 'watch' | 'control'; url: string }): void; send(msg: import('../browser/protocol.js').ClientMsg): void; close(): void };
   quit(code?: number): void;
   /** Point the app at a (new) server URL and reconnect. */
   connect(url: string): void;
@@ -50,15 +58,16 @@ export function createModel(o: InitOpts): Model {
     local: o.local, focus: 'bots', botCursor: null, botScroll: 0, filter: { active: false, text: ed() },
     openId: null, view: 'chat', threads: {}, chat: {}, input: ed(), drafts: {}, histIdx: null, histDraft: '', attachments: [],
     panels: { idx: 0, loading: false, filesPath: '.', scroll: 0, memType: 'all', memScope: 'all' }, attachPane: false, overlays: [], toast: null, quitArmedAt: 0, termFocused: true,
-    features: { agentMessaging: false, identity: false }, templates: [], runSettings: {}, agentMessages: [], agentUnread: {}, update: null, firstRun: o.firstRun,
+    takeovers: [], dismissedTakeovers: new Set(), browserSessions: {}, browser: null, termInfo: { cell: null, pixelMouse: false, da1: null },
+    features: { agentMessaging: false, identity: false, takeover: false }, templates: [], runSettings: {}, agentMessages: [], agentUnread: {}, update: null, firstRun: o.firstRun,
   } as Model;
 }
 
 // ---- helpers --------------------------------------------------------------------------------------
 export function toast(m: Model, text: string, kind: 'info' | 'ok' | 'error' = 'info') { m.toast = { text, kind, at: m.now }; }
-const errText = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));
+export const errText = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));
 
-function run<T>(ctx: Ctx, p: Promise<T>, ok?: (m: Model, v: T) => void, err?: (m: Model, e: unknown) => void) {
+export function run<T>(ctx: Ctx, p: Promise<T>, ok?: (m: Model, v: T) => void, err?: (m: Model, e: unknown) => void) {
   p.then((v) => ctx.dispatch((m) => ok?.(m, v)), (e) => ctx.dispatch((m) => {
     if (err) return err(m, e);
     if (e instanceof ApiError && e.offline) toast(m, 'Offline: the server is unreachable. Changes need a connection.', 'error');
@@ -67,7 +76,7 @@ function run<T>(ctx: Ctx, p: Promise<T>, ok?: (m: Model, v: T) => void, err?: (m
 }
 
 const chatOf = (m: Model, id: string): ChatState => (m.chat[id] ??= DEFAULT_CHAT());
-const agentById = (m: Model, id: string | null) => (id ? m.agents.find((a) => a.id === id) : undefined);
+export const agentById = (m: Model, id: string | null) => (id ? m.agents.find((a) => a.id === id) : undefined);
 const writable = (m: Model) => { if (m.conn.state !== 'online') { toast(m, 'Offline: reconnect to make changes.', 'error'); return false; } return true; };
 
 function setTheme(m: Model, name: ThemeName, ctx: Ctx) {
@@ -96,11 +105,12 @@ export function onHealth(m: Model, h: unknown, ctx: Ctx): boolean {
 export function loadAll(m: Model, ctx: Ctx) {
   run(ctx, ctx.api.agents(), (m, agents) => { setAgents(m, agents, ctx); loadPreviews(m, ctx); });
   run(ctx, ctx.api.approvals(), (m, a) => { m.approvals = a; });
-  run(ctx, ctx.api.health(), (m, h) => { if (isGrokbotHealth(h)) m.conn.health = h; }, () => {});
   run(ctx, ctx.api.tasks(), (m, t) => { m.panels.tasks = asList(t); }, () => {});
   loadAgentMessages(m, ctx);
   // bot identity (typed memory, scoped skills, templates) is a newer server feature: detect it, never assume it
   run(ctx, ctx.api.templates(), (m, t) => { m.templates = asList(t); m.features.identity = m.templates.length > 0; }, (m) => { m.templates = []; m.features.identity = false; });
+  // browser takeover: advertised in /api/health `features` or /api/capabilities (docs/BROWSER-CLIENT.md)
+  run(ctx, ctx.api.health(), (m, h) => { if (isGrokbotHealth(h)) m.conn.health = h; detect(m, ctx); }, (m) => detect(m, ctx));
   if (m.openId) loadThread(m, m.openId, ctx);
   if (m.view !== 'chat') loadPanel(m, ctx);
 }
@@ -254,6 +264,7 @@ export function onHello(m: Model, h: Hello, reconnect: boolean, ctx: Ctx) {
   m.conn = { ...m.conn, state: 'online', everOnline: true, attempt: 0, error: undefined };
   m.running = new Set(h.running);
   if (Array.isArray(h.approvals)) m.approvals = h.approvals;
+  if (Array.isArray(h.takeovers)) { m.takeovers = h.takeovers.filter((t) => t && typeof t.id === 'string' && isOpen({ ...t, status: t.status ?? 'pending' })); if (m.takeovers.length) m.features.takeover = true; }
   if (first) { loadAll(m, ctx); if (m.firstRun) onboard(m, ctx); }
   else if (reconnect && h.replay !== 'exact') { loadAll(m, ctx); toast(m, 'Reconnected — refreshed everything.', 'ok'); }
   else if (reconnect) toast(m, 'Reconnected.', 'ok');
@@ -303,6 +314,7 @@ export function onboard(m: Model, ctx: Ctx) {
 export function onReset(m: Model, ctx: Ctx) { loadAll(m, ctx); }
 
 export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
+  if (onTakeoverEvent(m, e, ctx)) return;
   switch (e.type) {
     case 'message': case 'message_updated': upsertMessage(m, e.message, ctx); break;
     case 'message_deleted':
@@ -781,6 +793,12 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'palette': m.overlays.push({ kind: 'palette', query: ed(), idx: 0 }); return;
     case 'help': m.overlays.push({ kind: 'help', scroll: 0 }); return;
     case 'approvals': m.overlays.push({ kind: 'approvals', idx: 0 }); return;
+    case 'browser-view': {
+      const id = agent?.id;
+      if (!id) { toast(m, 'Pick a bot first.', 'info'); return; }
+      openViewer(m, ctx, id);
+      return;
+    }
     case 'attach-pane':
       m.attachPane = !m.attachPane;
       if (m.attachPane && (layout(m).right?.w ?? 0) < 70 && !layout(m).attach) toast(m, 'The attach pane needs a wider terminal (about 130 columns).', 'info');
@@ -921,9 +939,22 @@ function runCode(m: Model, ctx: Ctx) {
 // ---- input dispatch ------------------------------------------------------------------------------------
 export function update(m: Model, ev: InputEvent, ctx: Ctx) {
   if (ev.type === 'focus') { m.termFocused = ev.focused; if (ev.focused && m.openId) { markRead(m, m.openId); markAgentRead(m, m.openId, ctx); } return; }
+  if (ev.type === 'report') return report(m, ev);
+  if (m.browser && !m.overlays.length) {
+    if (ev.type === 'paste') return viewerPaste(m, ev.text, ctx);
+    if (ev.type === 'mouse') return viewerMouse(m, ev, ctx);
+    return viewerKey(m, ev.key, ctx);
+  }
   if (ev.type === 'paste') return paste(m, ev.text);
   if (ev.type === 'mouse') return mouse(m, ev, ctx);
   return key(m, ev.key, ctx);
+}
+
+/** Replies to the terminal queries sent at start (cell size, SGR-pixel mouse support, device attributes). */
+function report(m: Model, ev: Extract<InputEvent, { type: 'report' }>) {
+  if (ev.kind === 'cellsize') { if (ev.w > 0 && ev.h > 0) m.termInfo.cell = { w: ev.w, h: ev.h }; }
+  else if (ev.kind === 'mode') { if (ev.mode === 1016) m.termInfo.pixelMouse = ev.supported; }
+  else m.termInfo.da1 = ev.attrs;
 }
 
 function paste(m: Model, text: string) {
@@ -992,13 +1023,18 @@ function key(m: Model, k: Key, ctx: Ctx) {
   if (m.overlays.length) return overlayKey(m, k, ctx);
   if (m.filter.active) return filterKey(m, k, ctx);
   const ctxName = keyCtx(m);
-  const typing = ctxName === 'input' || ctxName === 'approval';
+  const typing = ctxName === 'input' || ctxName === 'approval' || ctxName === 'takeover';
   const globalA = lookup('global', k.id);
   if (globalA && !(typing && k.id === 'tab' && false)) return act(m, globalA, ctx);
   if (!typing) { const na = lookupNotTyping(k.id); if (na) return act(m, na, ctx); }
   const a = lookup(ctxName, k.id, m.view);
   if (ctxName === 'input') return inputKey(m, k, a, ctx);
   if (!a) return;
+  if (ctxName === 'takeover') {
+    const t = takeoverForOpen(m);
+    if (t) takeoverAction(m, t, a.replace('takeover-', '') as TakeoverAction, ctx);
+    return;
+  }
   if (ctxName === 'approval') {
     const p = pendingForOpen(m);
     if (!p) return;
@@ -1329,6 +1365,7 @@ function overlayKey(m: Model, k: Key, ctx: Ctx) {
   const close = () => { m.overlays.pop(); };
   if (k.id === 'escape' && o.kind !== 'form') return close();
   switch (o.kind) {
+    case 'qr': if (k.id === 'q' || k.id === 'enter') close(); else if (k.id === 'y') { ctx.copy(o.url); toast(m, 'Copied the link.', 'ok'); } return;
     case 'help': case 'detail': {
       const page = m.rows - 6;
       if (k.id === 'down' || k.id === 'j') o.scroll++;
@@ -1352,10 +1389,27 @@ function overlayKey(m: Model, k: Key, ctx: Ctx) {
     }
     case 'approvals': {
       const list = m.approvals;
+      const total = list.length + (m.features.takeover ? m.takeovers.length : 0);
+      if (o.idx >= list.length && m.features.takeover) {
+        const tk = m.takeovers[o.idx - list.length];
+        if (k.id === 'up' || k.id === 'k') o.idx = Math.max(0, o.idx - 1);
+        else if (k.id === 'down' || k.id === 'j') o.idx = Math.min(total - 1, o.idx + 1);
+        else if (k.id === 'q') close();
+        else if (tk && k.id === 'enter') { close(); m.dismissedTakeovers.delete(tk.id); openAgent(m, tk.agentId, ctx); }
+        else if (tk && CARD_KEYS[k.id] && k.id !== 'escape') {
+          const act = CARD_KEYS[k.id];
+          if (act === 'view' || act === 'done' || act === 'cancel') close();
+          takeoverAction(m, tk, act, ctx);
+          const left = m.approvals.length + m.takeovers.length;
+          const top = m.overlays[m.overlays.length - 1];
+          if (top?.kind === 'approvals') { if (!left) m.overlays.pop(); else top.idx = Math.min(top.idx, left - 1); }
+        }
+        return;
+      }
       const a = list[Math.min(o.idx, list.length - 1)];
       if (k.id === 'up' || k.id === 'k') o.idx = Math.max(0, o.idx - 1);
-      else if (k.id === 'down' || k.id === 'j') o.idx = Math.min(list.length - 1, o.idx + 1);
-      else if (a && (k.id === 'y' || k.id === 'n')) { decide(m, a.id, k.id === 'y', ctx); if (!m.approvals.length) close(); else o.idx = Math.min(o.idx, m.approvals.length - 1); }
+      else if (k.id === 'down' || k.id === 'j') o.idx = Math.min(total - 1, o.idx + 1);
+      else if (a && (k.id === 'y' || k.id === 'n')) { decide(m, a.id, k.id === 'y', ctx); const left = m.approvals.length + (m.features.takeover ? m.takeovers.length : 0); if (!left) close(); else o.idx = Math.min(o.idx, left - 1); }
       else if (a && k.id === 'enter') { close(); m.dismissedApprovals.delete(a.id); openAgent(m, a.agentId, ctx); if (a.taskId) { m.view = 'tasks'; m.focus = 'chat'; loadPanel(m, ctx); } }
       else if (k.id === 'q') close();
       return;

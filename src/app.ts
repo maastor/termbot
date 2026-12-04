@@ -1,5 +1,6 @@
 import { envVar } from './env.js';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { BrowserHost } from './browser/host.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -53,6 +54,32 @@ export async function readImage(p: string) {
   return { name: path.basename(file), dataUrl: `data:${mime};base64,${buf.toString('base64')}`, size: st.size };
 }
 
+const QUERY_CELL = '\x1b[16t';
+const QUERY_PIXEL_MOUSE = '\x1b[?1016$p';
+const QUERY_DA1 = '\x1b[c';
+
+/** Can this machine show a browser window, and are we in an SSH session? */
+export function hostEnv(env: NodeJS.ProcessEnv = process.env, platform = process.platform) {
+  const ssh = !!(env.SSH_CONNECTION || env.SSH_TTY || env.SSH_CLIENT);
+  const x11 = !!(env.DISPLAY || env.WAYLAND_DISPLAY);
+  const display = platform === 'darwin' || platform === 'win32' ? !ssh || x11 : x11;
+  return { display, ssh };
+}
+
+/** Open a URL with the system handler (open / start / xdg-open). Rejects if nothing could. */
+export function openUrl(url: string): Promise<void> {
+  if (!/^https?:\/\//i.test(url)) return Promise.reject(new Error('only http(s) links open'));
+  const [cmd, args] = process.platform === 'darwin' ? ['open', [url]] : process.platform === 'win32' ? ['cmd', ['/c', 'start', '""', url.replace(/&/g, '^&')]] : ['xdg-open', [url]];
+  return new Promise((resolve, reject) => {
+    let child;
+    try { child = spawn(cmd, args as string[], { stdio: 'ignore', detached: true, windowsHide: true }); } catch (e) { reject(e); return; }
+    child.once('error', (e: NodeJS.ErrnoException) => reject(new Error(e.code === 'ENOENT' ? `${cmd} not found` : e.message)));
+    // xdg-open may keep running (it waits for the browser): no error within 1.5 s counts as opened.
+    child.once('spawn', () => { child.unref(); setTimeout(resolve, 1500); });
+    child.once('exit', (c) => { if (c) reject(new Error(`${cmd} exited with ${c}`)); else resolve(); });
+  });
+}
+
 export async function runApp(o: AppOpts): Promise<number> {
   const stdin = o.stdin ?? process.stdin;
   const stdout = o.stdout ?? process.stdout;
@@ -91,6 +118,7 @@ export async function runApp(o: AppOpts): Promise<number> {
     reconcile(m);
     const f = view(m);
     term.write(out.render(f));
+    host.afterRender(out.lastFull);
     const dt = performance.now() - t0;
     frames++; totalMs += dt; slowest = Math.max(slowest, dt);
     if (o.perf) { samples.push(dt); if (samples.length > 5000) samples.shift(); log.info('render', perfStats()); }
@@ -127,10 +155,10 @@ export async function runApp(o: AppOpts): Promise<number> {
       const pager = process.env.PAGER || (process.platform === 'win32' ? 'more' : 'less -R');
       spawnSync(pager, { stdio: ['pipe', 'inherit', 'inherit'], input: text, shell: true });
     }),
-    notify(title, body) {
+    notify(title, body, urgent) {
       const mode = m.cfg.notify;
-      if (mode === 'off') return;
-      if (mode === 'bell' || mode === 'all') term.write('\x07');
+      if (mode === 'off') { if (urgent) term.write('\x07'); return; }
+      if (mode === 'bell' || mode === 'all' || (urgent && mode === 'osc')) term.write('\x07');
       if (mode === 'osc' || mode === 'all') term.write(passthrough(osc9(body ? `${title}: ${body}` : title), o.caps.tmux));
     },
     quit,
@@ -141,7 +169,22 @@ export async function runApp(o: AppOpts): Promise<number> {
     },
     readImage,
     log,
+    openUrl,
+    host: hostEnv(),
+    browser: {
+      open: (v) => host.open(v),
+      send: (msg) => host.send(msg),
+      close: () => host.close(),
+    },
   };
+  const host = new BrowserHost({
+    write: (s, flushed) => { if (s || flushed) stdout.write(s, flushed ? () => flushed() : undefined); },
+    dispatch: (fn) => ctx.dispatch(fn),
+    model: () => m,
+    resetOutput: () => { out.reset(); requestRender(); },
+    setPixelMouse: (on) => { parser.pixelMouse = on; },
+    caps: o.caps, env: process.env, log, appMouse: o.cfg.mouse,
+  });
 
   async function suspendFor<T>(fn: () => T): Promise<T> {
     term.restore();
@@ -232,7 +275,7 @@ export async function runApp(o: AppOpts): Promise<number> {
     handle(parser.feed(d));
     if (parser.pending) escTimer = setTimeout(() => { escTimer = null; handle(parser.flush()); }, ESC_TIMEOUT_MS);
   };
-  const onResize = () => { const s = term.size; m.cols = s.cols; m.rows = s.rows; out.reset(); render(); };
+  const onResize = () => { const s = term.size; m.cols = s.cols; m.rows = s.rows; out.reset(); term.write(QUERY_CELL); render(); };
 
   function suspendProcess() {
     term.restore();
@@ -249,6 +292,8 @@ export async function runApp(o: AppOpts): Promise<number> {
   process.on('SIGINT', onSignal);
 
   term.enter();
+  // Ask the terminal about itself (cell size in pixels, SGR-pixel mouse, sixel); replies arrive as input reports.
+  if (stdout.isTTY) term.write(QUERY_CELL + QUERY_PIXEL_MOUSE + QUERY_DA1);
   stdin.on('data', onData);
   stdout.on('resize', onResize);
   const ticker = setInterval(() => {
@@ -261,6 +306,7 @@ export async function runApp(o: AppOpts): Promise<number> {
   void updateCheck(o, store, (latest) => ctx.dispatch((m) => { m.update = { latest }; }), log);
 
   const code = await done;
+  host.close(true);
   clearInterval(ticker);
   if (healthTimer) clearTimeout(healthTimer);
   (stream as EventStream | null)?.close();

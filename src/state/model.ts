@@ -29,7 +29,37 @@ export type Overlay =
   | { kind: 'form'; title: string; fields: FormField[]; idx: number; submit: (values: Record<string, string>) => void; error?: string; submitLabel?: string }
   | { kind: 'confirm'; title: string; body: string; yes: () => void; danger?: boolean }
   | { kind: 'picker'; title: string; items: { label: string; hint?: string; value: string; disabled?: string }[]; idx: number; pick: (v: string) => void; note?: string }
-  | { kind: 'detail'; title: string; text: string; markdown?: boolean; scroll: number };
+  | { kind: 'detail'; title: string; text: string; markdown?: boolean; scroll: number }
+  /** A link as text plus a QR code (for a phone, e.g. over SSH). */
+  | { kind: 'qr'; title: string; url: string; note?: string };
+
+/** The in-terminal live browser (watch, or control during a takeover). See src/browser/. */
+export interface BrowserView {
+  agentId: string;
+  takeoverId: string | null;
+  /** watch: read-only; control: you have the page (takeover). */
+  mode: 'watch' | 'control';
+  /** Where keys go: the page (control mode) or termBot (after ^]). */
+  input: 'page' | 'termbot';
+  url: string;
+  title: string;
+  secure: boolean | null;
+  state: 'connecting' | 'live' | 'closed';
+  error?: string;
+  urlBar: Editor | null;
+  gfx: import('../browser/render.js').Gfx;
+  /** Page viewport in CSS pixels (from frame metadata, else the frame size). */
+  page: { width: number; height: number } | null;
+  frame: import('../browser/render.js').Pixels | null;
+  frameSeq: number;
+  /** Mouse reports are in pixels (SGR-pixel 1016). */
+  pixelMouse: boolean;
+  /** Last mouse press, for double clicks and drags. */
+  press: { at: number; x: number; y: number; count: number; button: number } | null;
+}
+
+/** What the terminal told us about itself (replies to queries sent at start). */
+export interface TermInfo { cell: { w: number; h: number } | null; pixelMouse: boolean; da1: number[] | null }
 
 export type ConnState = 'discovering' | 'starting' | 'connecting' | 'online' | 'retrying' | 'offline' | 'incompatible';
 export interface Conn { state: ConnState; attempt: number; error?: string; health?: Health; everOnline: boolean; nextRetryAt?: number; url: string }
@@ -65,6 +95,13 @@ export interface Model {
   running: Set<string>;
   approvals: Approval[];
   dismissedApprovals: Set<string>;
+  /** Browser takeovers waiting for you (feature-detected: features.takeover). */
+  takeovers: import('../api/types.js').Takeover[];
+  dismissedTakeovers: Set<string>;
+  /** Bots with an open browser (watchable with b), when the server lists them. */
+  browserSessions: Record<string, { url?: string; title?: string }>;
+  browser: BrowserView | null;
+  termInfo: TermInfo;
   previews: Record<string, Preview>;
   unread: Record<string, number>;
   counted: Set<string>;
@@ -89,7 +126,7 @@ export interface Model {
   quitArmedAt: number;
   termFocused: boolean;
   /** Server features detected at connect. */
-  features: { agentMessaging: boolean; /** per-bot identity, typed memory, scoped skills and templates (docs/IDENTITY.md) */ identity: boolean };
+  features: { agentMessaging: boolean; /** per-bot identity, typed memory, scoped skills and templates (docs/IDENTITY.md) */ identity: boolean; /** browser takeover + live view (docs/BROWSER-CLIENT.md) */ takeover: boolean };
   templates: Template[];
   agentMessages: AgentMessage[];
   /** Server-side unread pings from bot-to-bot messages (incoming + unseen async replies). */

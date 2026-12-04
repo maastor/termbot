@@ -2,7 +2,12 @@
 export type InputEvent =
   | { type: 'key'; key: Key }
   | { type: 'paste'; text: string }
-  | { type: 'mouse'; action: 'down' | 'up' | 'drag' | 'wheelup' | 'wheeldown'; button: number; x: number; y: number }
+  /** `mods`: shift 1, alt 2, ctrl 4. `pixels`: x/y are pixels (SGR-pixel mode 1016), else cells. */
+  | { type: 'mouse'; action: 'down' | 'up' | 'drag' | 'wheelup' | 'wheeldown'; button: number; x: number; y: number; mods?: number; pixels?: boolean }
+  /** Replies to terminal queries: cell size in pixels (CSI 16 t), a DEC private mode's support (DECRQM), primary DA. */
+  | { type: 'report'; kind: 'cellsize'; w: number; h: number }
+  | { type: 'report'; kind: 'mode'; mode: number; supported: boolean }
+  | { type: 'report'; kind: 'da1'; attrs: number[] }
   | { type: 'focus'; focused: boolean };
 
 export interface Key {
@@ -65,6 +70,8 @@ export class InputParser {
   private buf = '';
   private pasting: string | null = null;
   private pendingSince = 0;
+  /** Set while SGR-pixel mouse reporting (1016) is on: coordinates are pixels. */
+  pixelMouse = false;
 
   /**
    * `now` lets a stale lone ESC resolve on its own: if the event loop was busy (a big render) and the
@@ -143,15 +150,19 @@ export class InputParser {
       this.take(m[0].length);
       const code = Number(m[1]);
       const x = Number(m[2]) - 1, y = Number(m[3]) - 1;
-      if (code & 64) return [{ type: 'mouse', action: code & 1 ? 'wheeldown' : 'wheelup', button: 0, x, y }];
+      const extra = { ...(code & 28 ? { mods: (code >> 2) & 7 } : {}), ...(this.pixelMouse ? { pixels: true } : {}) };
+      if (code & 64) return [{ type: 'mouse', action: code & 1 ? 'wheeldown' : 'wheelup', button: 0, x, y, ...extra }];
       const action = m[4] === 'm' ? 'up' : code & 32 ? 'drag' : 'down';
-      return [{ type: 'mouse', action, button: code & 3, x, y }];
+      return [{ type: 'mouse', action, button: code & 3, x, y, ...extra }];
     }
     const m = /^\x1b\[([\d;:?]*)([\x20-\x2f]*)([\x40-\x7e])/.exec(b);
     if (!m) return /^\x1b\[[\d;:?\x20-\x2f]*$/.test(b) ? null : (this.take(2), [{ type: 'key', key: key('[', { alt: true }) }]);
     this.take(m[0].length);
     const params = m[1].split(';');
     const fin = m[3];
+    if (fin === 't' && params[0] === '6' && params.length === 3) return [{ type: 'report', kind: 'cellsize', h: Number(params[1]), w: Number(params[2]) }];
+    if (fin === 'y' && m[2] === '$' && m[1].startsWith('?')) { const [mode, st] = m[1].slice(1).split(';').map(Number); return [{ type: 'report', kind: 'mode', mode, supported: st === 1 || st === 2 || st === 3 }]; }
+    if (fin === 'c' && m[1].startsWith('?')) return [{ type: 'report', kind: 'da1', attrs: m[1].slice(1).split(';').map(Number).filter((n) => Number.isFinite(n)) }];
     if (fin === 'I' && !m[1]) return [{ type: 'focus', focused: true }];
     if (fin === 'O' && !m[1]) return [{ type: 'focus', focused: false }];
     if (fin === '~') {

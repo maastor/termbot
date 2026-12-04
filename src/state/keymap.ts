@@ -1,6 +1,6 @@
 import type { View } from './model.js';
 
-export type KeyCtx = 'global' | 'bots' | 'chat' | 'input' | 'approval' | 'panel';
+export type KeyCtx = 'global' | 'bots' | 'chat' | 'input' | 'approval' | 'takeover' | 'panel';
 export type Action =
   | 'quit-or-stop' | 'palette' | 'help' | 'approvals' | 'focus-next' | 'focus-prev' | 'attach-pane' | 'theme' | 'escape'
   | 'view-chat' | 'view-tasks' | 'view-routines' | 'view-memory' | 'view-skills' | 'view-files' | 'view-settings' | 'view-identity'
@@ -8,6 +8,7 @@ export type Action =
   | 'page-up' | 'page-down' | 'half-up' | 'half-down' | 'prev-block' | 'next-block' | 'toggle-block' | 'copy-block' | 'copy-last' | 'run-code' | 'pager' | 'focus-input' | 'retry' | 'clear-chat'
   | 'send' | 'newline' | 'editor' | 'attach-file' | 'run-settings'
   | 'approve' | 'deny' | 'later'
+  | 'browser-view' | 'takeover-open' | 'takeover-headed' | 'takeover-view' | 'takeover-copy' | 'takeover-done' | 'takeover-cancel' | 'takeover-later'
   | 'panel-new' | 'panel-delete' | 'panel-edit' | 'panel-run' | 'panel-toggle' | 'panel-cancel' | 'panel-up-dir' | 'panel-refresh' | 'panel-key' | 'panel-model' | 'panel-provider'
   | 'memory-type' | 'memory-scope' | 'memory-set-type' | 'memory-move' | 'identity-workspace' | 'identity-prompt';
 
@@ -76,6 +77,14 @@ export const KEYMAP: Binding[] = [
   { ctx: 'approval', keys: ['n'], label: 'n', desc: 'Deny', action: 'deny', hint: 2 },
   { ctx: 'approval', keys: ['escape'], label: 'esc', desc: 'Decide later', action: 'later', hint: 3 },
 
+  { ctx: 'takeover', keys: ['o'], label: 'o', desc: 'Open the takeover page in your browser', action: 'takeover-open', hint: 1 },
+  { ctx: 'takeover', keys: ['h'], label: 'h', desc: 'Open a browser window on this machine', action: 'takeover-headed', hint: 2 },
+  { ctx: 'takeover', keys: ['v'], label: 'v', desc: 'Live view in the terminal (^] for termBot keys)', action: 'takeover-view', hint: 3 },
+  { ctx: 'takeover', keys: ['c'], label: 'c', desc: 'Copy the link and show a QR code', action: 'takeover-copy', hint: 4 },
+  { ctx: 'takeover', keys: ['d'], label: 'd', desc: 'Done: the bot carries on', action: 'takeover-done', hint: 5 },
+  { ctx: 'takeover', keys: ['x'], label: 'x', desc: 'Cancel the takeover', action: 'takeover-cancel', hint: 6 },
+  { ctx: 'takeover', keys: ['escape'], label: 'esc', desc: 'Later (^p lists it)', action: 'takeover-later', hint: 7 },
+
   { ctx: 'panel', keys: ['escape'], label: 'esc', desc: 'Back to chat', action: 'escape', hint: 1 },
   { ctx: 'panel', keys: ['up', 'k'], label: '↑↓', desc: 'Move', action: 'up' },
   { ctx: 'panel', keys: ['down', 'j'], label: '', desc: '', action: 'down' },
@@ -111,6 +120,7 @@ export const NOT_TYPING: Binding[] = [
   { ctx: 'global', keys: ['6'], label: '', desc: '', action: 'view-files' },
   { ctx: 'global', keys: ['7'], label: '', desc: '', action: 'view-settings' },
   { ctx: 'global', keys: ['8'], label: '', desc: '', action: 'view-identity' },
+  { ctx: 'global', keys: ['b'], label: 'b', desc: "Watch the bot's browser live (when it has one open)", action: 'browser-view' },
 ];
 
 export function lookup(ctx: KeyCtx, id: string, view?: View): Action | null {

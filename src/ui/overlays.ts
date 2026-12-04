@@ -8,6 +8,8 @@ import { avatarLines } from './avatar.js';
 import { ago } from './format.js';
 import { renderMarkdown } from './markdown.js';
 import { ascii, spriteMode, summaryOf } from './view.js';
+import { qrLines } from './browser.js';
+import { security } from '../browser/protocol.js';
 import { clipLine, lineWidth, wrap } from './wrap.js';
 
 const C = (c: string) => c || undefined;
@@ -32,6 +34,20 @@ export function drawOverlay(f: Frame, m: Model, o: Overlay, top: boolean) {
     case 'help': return help(f, m, o.scroll);
     case 'palette': return palette(f, m, o, top);
     case 'approvals': return approvals(f, m, o.idx);
+    case 'qr': {
+      const lines = qrLines(o.url, ascii(m));
+      const qw = lines.length ? lineWidth(lines[0]) : 0;
+      const note = o.note ? wrap([{ text: o.note, style: { fg: C(m.theme.dim) } }], Math.min(70, m.cols - 8)) : [];
+      const fits = qw + 4 <= m.cols - 4 && lines.length + note.length + 6 <= m.rows - 2;
+      const r = overlayRect(m, Math.max(fits ? qw + 6 : 0, 50, Math.min(74, m.cols - 4)), (fits ? lines.length + 1 : 0) + note.length + 5);
+      const bg = panel(f, m, r, truncate(o.title, r.w - 8), 'y copy · esc close');
+      let y = r.y + 2;
+      if (fits) { const x = r.x + Math.floor((r.w - qw) / 2); for (const l of lines) f.line(x, y++, l, qw); y++; }
+      else { f.text(r.x + 2, y++, truncate('Make the terminal bigger to show the QR code.', r.w - 4), { fg: C(m.theme.warn), bg }); }
+      f.text(r.x + 2, y++, truncate(o.url, r.w - 4), { fg: C(m.theme.accent2), bg, link: o.url });
+      for (const l of note) f.line(r.x + 2, y++, l.map((s) => ({ ...s, style: { ...s.style, bg } })), r.w - 4);
+      return;
+    }
     case 'form': return form(f, m, o, top);
     case 'confirm': {
       const r = overlayRect(m, 60, 8);
@@ -90,15 +106,15 @@ function palette(f: Frame, m: Model, o: Extract<Overlay, { kind: 'palette' }>, t
   listInto(f, m, { x: r.x + 1, y: r.y + 3, w: r.w - 2, h: r.h - 4 }, cmds.map((c) => ({ label: c.group === 'Open bot' ? `${ascii(m) ? '@' : '◉'} ${c.label}` : c.label, hint: c.key ?? (c.group === 'Open bot' ? 'open' : '') })), Math.min(o.idx, cmds.length - 1), bg);
 }
 
-const CTX_TITLE: Record<KeyCtx, string> = { global: 'Everywhere', bots: 'Bots list', chat: 'Chat transcript', input: 'Message box', approval: 'Approval bar', panel: 'Tasks · Routines · Memory · Skills · Files · Settings' };
+const CTX_TITLE: Record<KeyCtx, string> = { global: 'Everywhere', bots: 'Bots list', chat: 'Chat transcript', input: 'Message box', approval: 'Approval bar', takeover: 'Browser takeover card', panel: 'Tasks · Routines · Memory · Skills · Files · Settings' };
 
 export function helpLines(m: Model, w: number): Line[] {
   const t = m.theme;
   const out: Line[] = [];
-  const groups: KeyCtx[] = ['global', 'bots', 'chat', 'input', 'approval', 'panel'];
+  const groups: KeyCtx[] = ['global', 'bots', 'chat', 'input', 'approval', ...(m.features.takeover ? ['takeover' as const] : []), 'panel'];
   for (const g of groups) {
     out.push([{ text: CTX_TITLE[g], style: { fg: C(t.accent), bold: true } }]);
-    const rows = [...KEYMAP, ...(g === 'global' ? NOT_TYPING : [])].filter((b) => b.ctx === g && b.label);
+    const rows = [...KEYMAP, ...(g === 'global' ? NOT_TYPING : [])].filter((b) => b.ctx === g && b.label && (b.action !== 'browser-view' || m.features.takeover));
     for (const b of rows) {
       const view = b.views ? `  (${b.views.join(', ')})` : '';
       out.push(clipLine([{ text: `  ${b.label.padEnd(12)}`, style: { fg: C(t.strong), bold: true } }, { text: b.desc, style: { fg: C(t.fg) } }, { text: view, style: { fg: C(t.faint) } }], w));
@@ -123,27 +139,40 @@ function help(f: Frame, m: Model, scroll: number) {
 
 function approvals(f: Frame, m: Model, idx: number) {
   const t = m.theme;
-  const list = m.approvals;
-  const r = overlayRect(m, 84, Math.min(Math.max(list.length * 4 + 4, 8), m.rows - 2));
-  const bg = panel(f, m, r, `Pending approvals (${list.length})`, 'y approve · n deny · enter open chat · esc close', t.warn);
-  if (!list.length) { f.text(r.x + 3, r.y + 2, 'Nothing is waiting for you.', { fg: C(t.dim), bg }); return; }
+  const takeovers = m.features.takeover ? m.takeovers : [];
+  const items = [...m.approvals.map((a) => ({ kind: 'approval' as const, a })), ...takeovers.map((tk) => ({ kind: 'takeover' as const, tk }))];
+  const r = overlayRect(m, 84, Math.min(Math.max(items.length * 4 + 4, 8), m.rows - 2));
+  const sel0 = items[Math.min(idx, items.length - 1)];
+  const footer = sel0?.kind === 'takeover' ? 'o open · h window · v view · c link · d done · x cancel · enter chat' : 'y approve · n deny · enter open chat · esc close';
+  const bg = panel(f, m, r, `${m.features.takeover ? 'Waiting for you' : 'Pending approvals'} (${items.length})`, footer, t.warn);
+  if (!items.length) { f.text(r.x + 3, r.y + 2, 'Nothing is waiting for you.', { fg: C(t.dim), bg }); return; }
   const per = 4;
   const visible = Math.floor((r.h - 3) / per);
-  const start = Math.max(0, Math.min(idx - visible + 1, list.length - visible));
-  for (let i = 0; i < visible && start + i < list.length; i++) {
-    const a = list[start + i];
+  const start = Math.max(0, Math.min(idx - visible + 1, items.length - visible));
+  for (let i = 0; i < visible && start + i < items.length; i++) {
+    const it = items[start + i];
     const sel = start + i === idx;
     const y = r.y + 2 + i * per;
     const st: Style = sel ? { bg: C(t.selBg) ?? bg, fg: C(t.selFg), inverse: t.name === 'mono' ? true : undefined } : { bg, fg: C(t.fg) };
     f.fill({ x: r.x + 1, y, w: r.w - 2, h: 3 }, st);
-    const agent = m.agents.find((x) => x.id === a.agentId);
+    const agentId = it.kind === 'approval' ? it.a.agentId : it.tk.agentId;
+    const agent = m.agents.find((x) => x.id === agentId);
     if (agent) { const sp = avatarLines(agent, (sel ? t.selBg : t.raised) || '#000000', spriteMode(m)).small; f.line(r.x + 2, y, sp[0], 6); f.line(r.x + 2, y + 1, sp[1], 6); }
-    const where = a.taskId ? ' · background task' : a.routineRunId ? ' · routine' : '';
-    f.line(r.x + 10, y, [{ text: agent?.name ?? 'Unknown bot', style: { ...st, bold: true } }, { text: `  wants to use ${a.tool}${where}`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }], r.w - 22);
-    const exp = `expires ${ago(a.expiresAt, m.now)}`;
-    f.text(r.x + r.w - width(exp) - 3, y, exp, { ...st, fg: sel ? st.fg : C(t.faint) });
-    f.text(r.x + 10, y + 1, truncate(summaryOf(a), r.w - 13), { ...st, fg: sel ? st.fg : C(t.warn) });
-    f.text(r.x + 10, y + 2, truncate(a.reason || '', r.w - 13), { ...st, fg: sel ? st.fg : C(t.dim) });
+    if (it.kind === 'approval') {
+      const a = it.a;
+      const where = a.taskId ? ' · background task' : a.routineRunId ? ' · routine' : '';
+      f.line(r.x + 10, y, [{ text: agent?.name ?? 'Unknown bot', style: { ...st, bold: true } }, { text: `  wants to use ${a.tool}${where}`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }], r.w - 22);
+      const exp = `expires ${ago(a.expiresAt, m.now)}`;
+      f.text(r.x + r.w - width(exp) - 3, y, exp, { ...st, fg: sel ? st.fg : C(t.faint) });
+      f.text(r.x + 10, y + 1, truncate(summaryOf(a), r.w - 13), { ...st, fg: sel ? st.fg : C(t.warn) });
+      f.text(r.x + 10, y + 2, truncate(a.reason || '', r.w - 13), { ...st, fg: sel ? st.fg : C(t.dim) });
+    } else {
+      const tk = it.tk;
+      f.line(r.x + 10, y, [{ text: agent?.name ?? 'Unknown bot', style: { ...st, bold: true } }, { text: `  needs you in the browser`, style: { ...st, fg: sel ? st.fg : C(t.warn) } }], r.w - 13);
+      const sec = security(tk.url);
+      f.text(r.x + 10, y + 1, truncate(`${sec === 'insecure' ? (ascii(m) ? '[!] ' : '⚠ ') : ''}${tk.url || '(no page yet)'}`, r.w - 13), { ...st, fg: sel ? st.fg : C(t.accent2) });
+      f.text(r.x + 10, y + 2, truncate(tk.reason || '', r.w - 13), { ...st, fg: sel ? st.fg : C(t.dim) });
+    }
   }
 }
 

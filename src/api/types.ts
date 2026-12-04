@@ -41,6 +41,36 @@ export interface Approval {
 export interface Health {
   ok: boolean; version: string; uptimeSec: number; schemaVersion: number; shellSandbox?: unknown;
   provider: string; model: string; checks: Record<string, string>;
+  /** Advertised optional features, e.g. 'browser-takeover' (newer servers). */
+  features?: string[];
+  capabilities?: Record<string, unknown>;
+}
+
+/**
+ * Browser takeover (local-grokbot docs/BROWSER.md, "Takeover"): a bot's browser needs a human (login, 2FA,
+ * captcha). The bot waits until you finish (done) or cancel. termBot reads every field defensively.
+ */
+export type TakeoverStatus = 'pending' | 'active' | 'done' | 'cancelled' | 'expired';
+export interface Takeover {
+  id: string;
+  agentId: string;
+  threadId?: string | null;
+  /** Why the bot needs you ("Log in to Tesco: it asks for a 2FA code"). */
+  reason: string;
+  /** The page the bot's browser is on now. */
+  url: string;
+  title?: string;
+  /** The live takeover page (absolute, or relative to the server URL). */
+  liveUrl: string;
+  /** A link for other devices (LAN address or tunnel), when the server has one. Preferred for the QR code. */
+  shareUrl?: string;
+  createdAt: number;
+  expiresAt?: number | null;
+  status: TakeoverStatus;
+  /** false when the server can't open a headed window (no display, remote browser). */
+  headed?: boolean;
+  /** true when GET …/frame serves a preview image. */
+  frame?: boolean;
 }
 export interface ProviderView { id: string; label: string; needsKey?: boolean; keySet?: boolean; keyHint?: string; keySource?: string | null; baseUrl?: string; models?: string[]; [k: string]: unknown }
 export interface Providers { providers: ProviderView[]; default: { provider: string; model: string; [k: string]: unknown } }
@@ -76,10 +106,13 @@ export type AppEvent =
   | { type: 'agents_changed' }
   | { type: 'memory_changed' }
   | { type: 'identity_changed'; agentId: string | null; file?: string }
+  | { type: 'takeover_request'; takeover: Takeover }
+  | { type: 'takeover_update'; takeover: Takeover }
+  | { type: 'takeover_resolved'; id: string; status?: TakeoverStatus }
   | { type: 'skills_changed'; agentId?: string }
   | { type: 'agent_message.created'; agentMessage: AgentMessage }
   | { type: 'agent_message.updated'; agentMessage: AgentMessage };
 
-export interface Hello { bootId: string; lastEventId: string; running: string[]; approvals: Approval[]; replay: 'none' | 'exact' | 'catchup' }
+export interface Hello { bootId: string; lastEventId: string; running: string[]; approvals: Approval[]; replay: 'none' | 'exact' | 'catchup'; takeovers?: Takeover[] }
 
 export const agentThread = (id: string) => `agent:${id}`;

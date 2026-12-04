@@ -10,6 +10,8 @@ import { runLabel } from '../state/runsettings.js';
 import { botsLayout, layout, MIN_COLS, MIN_ROWS, ROW_H, type Layout } from './layout.js';
 import { drawOverlay } from './overlays.js';
 import { drawPanel } from './panels.js';
+import { CARD_H, drawTakeoverCard, drawViewer } from './browser.js';
+import { takeoverForOpen } from '../state/takeover.js';
 import { buildTranscript, type Transcript } from './transcript.js';
 import { clipLine, lineWidth, wrap } from './wrap.js';
 import type { Theme } from './theme.js';
@@ -21,6 +23,7 @@ const C = (c: string) => c || undefined;
 export function keyCtx(m: Model): KeyCtx {
   if (m.view !== 'chat' && m.focus !== 'bots') return 'panel';
   if (m.focus === 'input' && pendingForOpen(m)) return 'approval';
+  if (m.focus === 'input' && takeoverForOpen(m)) return 'takeover';
   return m.focus;
 }
 
@@ -72,14 +75,15 @@ export function chatGeom(m: Model, r: Rect): ChatGeom {
   const maxInput = Math.max(1, Math.min(8, Math.floor(r.h / 4)));
   const shown = Math.min(maxInput, il.lines.length);
   const pending = pendingForOpen(m);
-  const ih = pending ? 4 : shown + 2;
+  const takeover = !pending && takeoverForOpen(m);
+  const ih = pending ? 4 : takeover ? CARD_H : shown + 2;
   const input = { x: r.x + 1, y: r.y + r.h - ih, w: r.w - 2, h: ih };
   const gap = r.h >= 24 ? 1 : 0;
   const body = { x: r.x + 2, y: tabs + 1 + gap, w: r.w - 4, h: Math.max(1, input.y - tabs - 1 - gap * 2) };
   // scroll the composer so the cursor stays visible
   const start = Math.max(0, Math.min(il.lines.length - shown, il.cursor.y - shown + 1));
   const lines = il.lines.slice(start, start + shown);
-  const inputCursor = m.focus === 'input' && !pending ? { x: input.x + 2 + il.cursor.x, y: input.y + 1 + il.cursor.y - start } : null;
+  const inputCursor = m.focus === 'input' && !pending && !takeover ? { x: input.x + 2 + il.cursor.x, y: input.y + 1 + il.cursor.y - start } : null;
   return { header, tabs, body, input, bigAvatar, inputLines: lines, inputCursor };
 }
 
@@ -125,6 +129,7 @@ export function view(m: Model): Frame {
   const f = new Frame(m.cols, m.rows, { bg: C(t.bg), fg: C(t.fg) });
   const L = layout(m);
   if (L.tooSmall) { tooSmall(f, m); return f; }
+  if (m.browser) { drawViewer(f, m); drawOverlays(f, m); return f; }
   if (m.conn.state !== 'online' && !m.conn.everOnline) { connectionScreen(f, m); drawOverlays(f, m); return f; }
   f.box(L.frame, { fg: C(t.frame), bg: C(t.bg) }, { ascii: ascii(m) });
   if (L.left) drawBots(f, m, L.left, L);
@@ -223,7 +228,7 @@ function drawBots(f: Frame, m: Model, r: Rect, L: Layout) {
 function badges(m: Model, a: Agent): Line {
   const t = m.theme;
   const out: Line = [];
-  const n = m.approvals.filter((x) => x.agentId === a.id).length;
+  const n = m.approvals.filter((x) => x.agentId === a.id).length + (m.features.takeover ? m.takeovers.filter((x) => x.agentId === a.id).length : 0);
   if (n) out.push({ text: `${ascii(m) ? '!' : '⚠'}${n} `, style: { fg: C(t.warn), bold: true } });
   if (m.running.has(thread(a.id))) out.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} `, style: { fg: C(t.running) } });
   return out;
@@ -331,6 +336,7 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
   else if (agent.title) sub.push({ text: agent.title, style: { fg: C(t.dim) } });
   const pend = m.approvals.filter((a) => a.agentId === agent.id).length;
   if (pend) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '!' : '⚠'} ${pend} pending approval${pend > 1 ? 's' : ''}`, style: { fg: C(t.warn) } });
+  if (m.features.takeover && m.takeovers.some((x) => x.agentId === agent.id)) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '||' : '⏸'} waiting for you in the browser`, style: { fg: C(t.warn), bold: true } });
   f.line(tx, ty + 1, clipLine(sub, r.w - (tx - r.x) - 2));
   {
     const h = m.conn.health;
@@ -422,6 +428,8 @@ function drawInput(f: Frame, m: Model, g: ChatGeom, agent: Agent) {
     f.text(g.input.x + 2, g.input.y + 2, truncate(pending.reason || 'The bot wants to run a tool that needs your OK.', g.input.w - 4), { fg: C(t.dim) });
     return;
   }
+  const tk = takeoverForOpen(m);
+  if (tk) { drawTakeoverCard(f, m, g.input, tk); return; }
   const border = focused ? t.accent : t.frame;
   const running = m.running.has(thread(agent.id));
   const att = m.attachments.length ? [{ text: `${ascii(m) ? '+' : '📎'} ${m.attachments.length} image${m.attachments.length > 1 ? 's' : ''}`, style: { fg: C(t.accent2) } }] : undefined;

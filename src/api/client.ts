@@ -1,4 +1,4 @@
-import type { Agent, AgentMessage, Approval, Health, IdentityFile, IdentityView, Memory, MemoryType, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView } from './types.js';
+import type { Agent, AgentMessage, Approval, Health, Takeover, IdentityFile, IdentityView, Memory, MemoryType, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView } from './types.js';
 
 export class ApiError extends Error {
   constructor(readonly status: number, readonly code: string, message: string, readonly body?: unknown) { super(message); this.name = 'ApiError'; }
@@ -66,6 +66,23 @@ export class Api {
   stop = (id: string) => this.post<{ stopped: boolean }>(`/api/agents/${enc(id)}/stop`);
   clear = (id: string) => this.del<{ ok: true }>(`/api/agents/${enc(id)}/messages`);
   approvals = () => this.get<Approval[]>('/api/approvals');
+  /** Optional: newer servers list features here when /api/health doesn't. 404 on older ones. */
+  capabilities = () => this.get<Record<string, unknown>>('/api/capabilities', { timeoutMs: 4000 });
+  takeovers = () => this.get<Takeover[] | { takeovers: Takeover[] }>('/api/browser/takeovers');
+  /** Bots with an open browser: [{agentId, url, title}]. */
+  browserSessions = () => this.get<unknown>('/api/browser/sessions');
+  takeoverDone = (id: string) => this.post<{ ok: true }>(`/api/browser/takeovers/${enc(id)}/done`);
+  takeoverCancel = (id: string) => this.post<{ ok: true }>(`/api/browser/takeovers/${enc(id)}/cancel`);
+  takeoverHeaded = (id: string) => this.post<{ ok: true }>(`/api/browser/takeovers/${enc(id)}/headed`);
+  /** Preview frame (PNG asked for; null when the server has none). */
+  takeoverFrame = async (id: string, width = 480): Promise<{ mime: string; data: Buffer } | null> => {
+    const headers: Record<string, string> = { 'x-grokbot': '1', accept: 'image/png' };
+    const res = await this.f(`${this.base}/api/browser/takeovers/${enc(id)}/frame?format=png&width=${width}`, { headers, signal: AbortSignal.timeout(5000) });
+    if (!res.ok) return null;
+    const mime = (res.headers.get('content-type') ?? '').split(';')[0].trim();
+    if (!mime.startsWith('image/')) return null;
+    return { mime, data: Buffer.from(await res.arrayBuffer()) };
+  };
   decide = (id: string, approved: boolean) => this.post<{ ok: true }>(`/api/approvals/${enc(id)}`, { approved });
   tasks = (agentId?: string) => this.get<Task[]>(`/api/tasks${agentId ? `?agentId=${enc(agentId)}` : ''}`);
   task = (id: string) => this.get<Task & { messages: unknown[] }>(`/api/tasks/${enc(id)}`);
