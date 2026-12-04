@@ -173,11 +173,11 @@ exports[`render snapshots > can't-reach and first-run screens 1`] = `
 │                                                      ▀▀▀▀▀▀▀▀▀▀                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
-│                                  Can't reach local-grokbot at http://127.0.0.1:7777                                  │
+│                                     Can't reach Maestro at http://127.0.0.1:7777                                     │
 │                                                                                                                      │
 │                                                  connection refused                                                  │
 │                                                                                                                      │
-│                          Is the server running? Start it with \`npm start\` in local-grokbot.                          │
+│                             Is the server running? Start it with \`npm start\` in Maestro.                             │
 │                                                                                                                      │
 │                                 Retrying in 4s   r retry now · s server URL · q quit                                 │
 │                                                                                                                      │

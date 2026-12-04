@@ -1,13 +1,13 @@
 /**
- * Self-contained release archives: termBot and the local-grokbot server compiled with `bun build --compile`
+ * Self-contained release archives: termBot and the Maestro server compiled with `bun build --compile`
  * (Node is not needed on the user's machine; node:sqlite works in Bun). bwrap stays external.
  *
- *   npm run build && bun scripts/build-binaries.ts --server <local-grokbot checkout, built> [--targets linux-x64,...] [--out release]
+ *   npm run build && bun scripts/build-binaries.ts --server <Maestro checkout, built> [--targets linux-x64,...] [--out release]
  *
  * Archive layout (termbot-<version>-<target>.tar.gz, .zip on Windows):
  *   termbot/bin/termbot[.exe]               the client
- *   termbot/server/local-grokbot[.exe]      the server (cwd = this folder)
- *   termbot/server/package.json             { name: "local-grokbot", version } (the server finds its root by it)
+ *   termbot/server/maestro[.exe]            the server (cwd = this folder)
+ *   termbot/server/package.json             { name: "maestro", version } (the server finds its root by it)
  *   termbot/server/dist/web/, skills/       web UI and bundled skills
  */
 import { execFileSync } from 'node:child_process';
@@ -38,8 +38,8 @@ for (const t of targets) {
   if (serverDir) {
     const sdir = path.join(stage, 'server');
     fs.mkdirSync(sdir, { recursive: true });
-    run('bun', ['build', '--compile', `--target=bun-${t}`, 'server/index.ts', '--outfile', path.join(sdir, `local-grokbot${exe}`)], serverDir);
-    fs.writeFileSync(path.join(sdir, 'package.json'), JSON.stringify({ name: 'local-grokbot', version: serverPkg.version, private: true }, null, 2) + '\n');
+    run('bun', ['build', '--compile', `--target=bun-${t}`, 'server/index.ts', '--outfile', path.join(sdir, `maestro${exe}`)], serverDir);
+    fs.writeFileSync(path.join(sdir, 'package.json'), JSON.stringify({ name: 'maestro', version: serverPkg.version, private: true }, null, 2) + '\n');
     for (const d of ['dist/web', 'skills']) if (fs.existsSync(path.join(serverDir, d))) fs.cpSync(path.join(serverDir, d), path.join(sdir, d), { recursive: true });
     for (const f of ['LICENSE', 'README.md']) if (fs.existsSync(path.join(serverDir, f))) fs.copyFileSync(path.join(serverDir, f), path.join(sdir, f));
   }

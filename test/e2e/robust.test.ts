@@ -19,7 +19,7 @@ run('e2e: connection', () => {
     const h = home(`http://127.0.0.1:${port}`);
     const p = new Pty({ env: { TERMBOT_HOME: h } });
     try {
-      const s = await p.waitFor("Can't reach local-grokbot");
+      const s = await p.waitFor("Can't reach Maestro");
       expect(s).toMatch(/Retrying in \d+s|Retrying…/);
       expect(s).toContain('r retry now');
       const srv = new TestServer(port);
@@ -54,7 +54,7 @@ run('e2e: connection', () => {
     const h = home('http://127.0.0.1:1');
     const p = new Pty({ env: { TERMBOT_HOME: h } });
     try {
-      await p.waitFor("Can't reach local-grokbot");
+      await p.waitFor("Can't reach Maestro");
       await p.keys('s');
       await p.waitFor('server URL');
       await p.keys(KEYS.ctrl('u'));

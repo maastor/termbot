@@ -1,5 +1,5 @@
 /**
- * Bot identity against the real local-grokbot (feature-detected): identity files edited in $EDITOR with the
+ * Bot identity against the real Maestro (feature-detected): identity files edited in $EDITOR with the
  * server's conflict check, typed memory, per-bot vs shared skills, and templates. On a server without
  * identity, the same suite checks that none of it shows up.
  */
@@ -19,7 +19,7 @@ run('e2e: bot identity', () => {
   const editor = path.join(dir, 'ed.sh');
   // $EDITOR: optionally lets "the bot" change the file on the server first (EDIT_RACE=1), then appends a line
   fs.writeFileSync(editor, `#!/bin/sh
-if [ -f "${dir}/race" ]; then rm -f "${dir}/race"; curl -s -o /dev/null -X PUT -H 'x-grokbot: 1' -H 'content-type: application/json' -d '{"content":"The bot rewrote its soul."}' "$EDIT_URL/api/agents/$EDIT_ID/identity/SOUL.md"; fi
+if [ -f "${dir}/race" ]; then rm -f "${dir}/race"; curl -s -o /dev/null -X PUT -H 'x-maestro: 1' -H 'content-type: application/json' -d '{"content":"The bot rewrote its soul."}' "$EDIT_URL/api/agents/$EDIT_ID/identity/SOUL.md"; fi
 printf '\\nAlways answer in one line.\\n' >> "$1"
 `, { mode: 0o755 });
   const api = <T>(method: string, p: string, body?: unknown) => L.api<T>(method, p, body);

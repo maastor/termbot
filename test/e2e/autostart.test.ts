@@ -1,6 +1,6 @@
 /**
- * Auto-start and first-run onboarding against the real local-grokbot: `termbot server start|stop|status|logs`,
- * the "Starting local-grokbot…" screen, and the provider picker fed by /api/cli (a fake `claude` is on PATH).
+ * Auto-start and first-run onboarding against the real Maestro: `termbot server start|stop|status|logs`,
+ * the "Starting Maestro…" screen, and the provider picker fed by /api/cli (a fake `claude` is on PATH).
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -87,7 +87,7 @@ suite('termbot server start|stop|status|logs', () => {
 });
 
 suite('first run: auto-start and provider onboarding', () => {
-  it('no server → "Starting local-grokbot…" → connects → picks a CLI with the arrow keys → keeps the server for next time', async (t) => {
+  it('no server → "Starting Maestro…" → connects → picks a CLI with the arrow keys → keeps the server for next time', async (t) => {
     if (!free) return t.skip();
     const root = tmp('termbot-root-'); roots.push(root);
     const home = tmp('termbot-home-');
@@ -97,7 +97,7 @@ suite('first run: auto-start and provider onboarding', () => {
     const p = new Pty({ env });
     try {
       await p.waitFor(/Welcome to termBot: pick a brain|Pick a bot to start chatting/, 60_000);
-      expect(p.raw, 'saw the starting screen').toContain('Starting local-grokbot');
+      expect(p.raw, 'saw the starting screen').toContain('Starting Maestro');
       if (!(await fetch(`http://127.0.0.1:${port}/api/cli`).then((r) => r.ok).catch(() => false))) {
         // an older server without coding-agent CLI detection: no picker (auto-start itself was checked above)
         expect(p.screen()).not.toContain('pick a brain');
@@ -132,7 +132,7 @@ suite('first run: auto-start and provider onboarding', () => {
       await q.waitFor(/Pick a bot to start chatting|Grok/, 30_000);
       await sleep(600);
       expect(q.screen()).not.toContain('pick a brain');
-      expect(q.raw).not.toContain('Starting local-grokbot');
+      expect(q.raw).not.toContain('Starting Maestro');
       await q.keys(KEYS.ctrl('c'), KEYS.ctrl('c'));
     } finally { await q.kill(); }
     expect(cli(env, 'server', 'stop').status).toBe(0);
@@ -143,9 +143,9 @@ suite('first run: auto-start and provider onboarding', () => {
     const root = tmp('termbot-root-'); roots.push(root);
     const p = new Pty({ args: ['--no-autostart'], env: envFor(root, tmp('termbot-home-')) });
     try {
-      await p.waitFor(/Can't reach local-grokbot|Welcome to termBot/, 20_000);
+      await p.waitFor(/Can't reach Maestro|Welcome to termBot/, 20_000);
       await sleep(1500);
-      expect(p.raw).not.toContain('Starting local-grokbot');
+      expect(p.raw).not.toContain('Starting Maestro');
       expect(fs.existsSync(path.join(root, 'run', 'server.json'))).toBe(false);
       await p.keys('q');
     } finally { await p.kill(); }

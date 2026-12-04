@@ -1,5 +1,5 @@
 #!/bin/sh
-# termBot installer for macOS and Linux. Installs termBot and the local-grokbot server into ~/.termbot
+# termBot installer for macOS and Linux. Installs termBot and the Maestro server into ~/.termbot
 # and puts `termbot` on your PATH. Safe to re-run: it upgrades in place and keeps your data.
 #
 #   curl -fsSL https://raw.githubusercontent.com/maastor/termbot/main/install.sh | sh
@@ -14,7 +14,7 @@
 #   --from <file|dir|url>    TERMBOT_SOURCE: a release archive (termbot-<os>-<arch>.tar.gz), an npm pack
 #                            tarball (termbot-x.y.z.tgz), a source zip/tarball (e.g. the handoff termbot.zip)
 #                            or a checkout
-#   --server-from <...>      TERMBOT_SERVER_SOURCE: local-grokbot source zip/tarball/checkout
+#   --server-from <...>      TERMBOT_SERVER_SOURCE: Maestro source zip/tarball/checkout
 #   --version <tag>          TERMBOT_VERSION: release tag (default: latest)
 #   --source                 TERMBOT_FROM_SOURCE=1: skip the prebuilt binaries
 #   --no-server              TERMBOT_NO_SERVER=1: client only
@@ -24,9 +24,9 @@ set -eu
 NPM_CONFIG_UPDATE_NOTIFIER=false; export NPM_CONFIG_UPDATE_NOTIFIER
 
 REPO="${TERMBOT_REPO:-maastor/termbot}"
-SERVER_REPO="${TERMBOT_SERVER_REPO:-maastor/local-grokbot}"
-# The local-grokbot commit this termBot is verified against (server.pin; `npm run pin` updates it). TERMBOT_SERVER_REF=main takes the newest.
-PINNED_SERVER_REF="c63c981ef4cb80c383ce32954886cbbb6fe5a59c"
+SERVER_REPO="${TERMBOT_SERVER_REPO:-maastor/maestro}"
+# The Maestro commit this termBot is verified against (server.pin; `npm run pin` updates it). TERMBOT_SERVER_REF=main takes the newest.
+PINNED_SERVER_REF="45f6572a6f32a23ac9b81d43c94707e68a4b0c0e"
 SERVER_REF="${TERMBOT_SERVER_REF:-$PINNED_SERVER_REF}"
 ROOT="${TERMBOT_ROOT:-$HOME/.termbot}"
 SOURCE="${TERMBOT_SOURCE:-}"
@@ -239,7 +239,7 @@ if [ -z "$INSTALLED" ]; then
 
   if [ -z "$NO_SERVER" ]; then
     ssrc=$(local_or_download "$SERVER_SOURCE" "$SERVER_REPO" "$SERVER_REF" server)
-    say "Building the local-grokbot server (a minute or two)"
+    say "Building the Maestro server (a minute or two)"
     extract "$ssrc" "$TMP/server-new"
     (cd "$TMP/server-new" && "$NPM" ci --no-audit --no-fund --loglevel=error >/dev/null && "$NPM" run build --silent >/dev/null) || die "The server build failed. Re-run with --no-server to install only the client."
     rm -rf "$TMP/server-new/.git"

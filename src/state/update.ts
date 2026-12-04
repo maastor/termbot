@@ -7,7 +7,7 @@ import type { Config, ThemeName } from '../config.js';
 import { DEFAULT_SECTION, HISTORY_MAX, type ServerLocal } from '../localstate.js';
 import { key as mkKey, printable, type InputEvent, type Key } from '../term/input.js';
 import type { Caps } from '../term/caps.js';
-import { isGrokbotHealth } from '../discover.js';
+import { isMaestroHealth } from '../discover.js';
 import { botsLayout, layout, pinnedAgents, sectionNames, TILE_H } from '../ui/layout.js';
 import { panelItems } from '../ui/panels.js';
 import { previewOf } from '../ui/format.js';
@@ -89,12 +89,12 @@ function setTheme(m: Model, name: ThemeName, ctx: Ctx) {
 
 // ---- loading ----------------------------------------------------------------------------------------
 export function onHealth(m: Model, h: unknown, ctx: Ctx): boolean {
-  if (!isGrokbotHealth(h)) {
-    m.conn = { ...m.conn, state: 'incompatible', error: `${m.conn.url} answered, but it isn't a local-grokbot server (no version in /api/health).` };
+  if (!isMaestroHealth(h)) {
+    m.conn = { ...m.conn, state: 'incompatible', error: `${m.conn.url} answered, but it isn't a Maestro server (no version in /api/health).` };
     return false;
   }
   if (cmpVersion(h.version, MIN_SERVER) < 0) {
-    m.conn = { ...m.conn, state: 'incompatible', error: `Server version ${h.version} is older than ${MIN_SERVER}, the oldest this client supports. Update local-grokbot.`, health: h };
+    m.conn = { ...m.conn, state: 'incompatible', error: `Server version ${h.version} is older than ${MIN_SERVER}, the oldest this client supports. Update Maestro.`, health: h };
     return false;
   }
   m.conn = { ...m.conn, health: h };
@@ -110,7 +110,7 @@ export function loadAll(m: Model, ctx: Ctx) {
   // bot identity (typed memory, scoped skills, templates) is a newer server feature: detect it, never assume it
   run(ctx, ctx.api.templates(), (m, t) => { m.templates = asList(t); m.features.identity = m.templates.length > 0; }, (m) => { m.templates = []; m.features.identity = false; });
   // browser takeover: advertised in /api/health `features` or /api/capabilities (docs/BROWSER-CLIENT.md)
-  run(ctx, ctx.api.health(), (m, h) => { if (isGrokbotHealth(h)) m.conn.health = h; detect(m, ctx); }, (m) => detect(m, ctx));
+  run(ctx, ctx.api.health(), (m, h) => { if (isMaestroHealth(h)) m.conn.health = h; detect(m, ctx); }, (m) => detect(m, ctx));
   if (m.openId) loadThread(m, m.openId, ctx);
   if (m.view !== 'chat') loadPanel(m, ctx);
 }
@@ -254,7 +254,7 @@ function humanNetError(e: string, url: string): string {
   if (/ECONNREFUSED/.test(e)) return `Nothing is listening at ${url} (connection refused).`;
   if (/ENOTFOUND|EAI_AGAIN/.test(e)) return `The host in ${url} can't be resolved.`;
   if (/HTTP 403/.test(e)) return `The server refused this client (HTTP 403). If you reach it by a host name, add that name to the server's ALLOWED_HOSTS.`;
-  if (/HTTP 404/.test(e)) return `${url} answered, but has no /api/events. Is it local-grokbot?`;
+  if (/HTTP 404/.test(e)) return `${url} answered, but has no /api/events. Is it Maestro?`;
   if (/stalled/.test(e)) return 'The connection went quiet; reconnecting.';
   return e;
 }
@@ -676,7 +676,7 @@ function openOrToast(m: Model): Agent | null {
   return a ?? null;
 }
 
-const unsupported = 'needs a newer local-grokbot';
+const unsupported = 'needs a newer Maestro';
 
 /** The run-settings menu: Model, Context window, Effort, each disabled when the server can't do it. */
 function runMenu(m: Model, a: Agent, ctx: Ctx) {
@@ -821,7 +821,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
   if (a.startsWith('view-')) {
     const v = a.slice(5) as View;
     if (!VIEWS.includes(v)) return;
-    if (v === 'identity' && !m.features.identity) { toast(m, 'This server has no bot identity files. Update local-grokbot to use 8 Identity.', 'info'); return; }
+    if (v === 'identity' && !m.features.identity) { toast(m, 'This server has no bot identity files. Update Maestro to use 8 Identity.', 'info'); return; }
     if (!m.openId && v !== 'chat' && m.botCursor) openAgent(m, m.botCursor, ctx, false);
     m.view = v;
     m.panels.idx = 0; m.panels.scroll = 0;
@@ -887,7 +887,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
 }
 
 function serverForm(m: Model, ctx: Ctx) {
-  form(m, 'Server', [field('url', 'local-grokbot server URL', m.conn.url, { placeholder: 'http://127.0.0.1:7777', hint: 'saved to your config' })], (v) => {
+  form(m, 'Server', [field('url', 'Maestro server URL', m.conn.url, { placeholder: 'http://127.0.0.1:7777', hint: 'saved to your config' })], (v) => {
     let url = v.url.trim();
     if (!url) return;
     if (!/^https?:\/\//.test(url)) url = `http://${url}`;
@@ -1253,12 +1253,12 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
       if (a === 'panel-delete') confirm(m, 'Forget this?', mem.content.slice(0, 200), () => run(ctx, ctx.api.deleteMemory(mem.id), changed('Forgotten.')), true);
       if (a === 'panel-edit') run(ctx, ctx.edit(mem.content, 'md'), (m, text) => { if (text?.trim()) run(ctx, ctx.api.editMemory(mem.id, text.trim()), changed('Saved.')); });
       if (a === 'memory-set-type') {
-        if (!m.features.identity) return void toast(m, 'This server has untyped memory. Update local-grokbot for fact / preference / workstream / journal.', 'info');
+        if (!m.features.identity) return void toast(m, 'This server has untyped memory. Update Maestro for fact / preference / workstream / journal.', 'info');
         const items = MEMORY_TYPES.map((t) => ({ label: t, value: t, hint: t === mem.type ? 'current' : TYPE_HINT[t] }));
         m.overlays.push({ kind: 'picker', title: 'Memory type', idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (t) => run(ctx, ctx.api.patchMemory(mem.id, { type: t as MemoryType }), changed(`Now a ${t}.`)) });
       }
       if (a === 'memory-move') {
-        if (!m.features.identity) return void toast(m, 'This server has no per-bot memory scope. Update local-grokbot.', 'info');
+        if (!m.features.identity) return void toast(m, 'This server has no per-bot memory scope. Update Maestro.', 'info');
         const to: string | null = mem.agentId ? null : m.openId; // null = shared with every bot
         if (!mem.agentId && !to) return void toast(m, 'Open a bot first: it becomes the owner of this memory.', 'info');
         run(ctx, ctx.api.patchMemory(mem.id, { agentId: to }), changed(to ? `Only ${agentById(m, to)?.name ?? 'this bot'} sees it now.` : 'Shared with every bot.'));

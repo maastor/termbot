@@ -6,6 +6,10 @@ project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Changed
+- The server is now **Maestro** (`maastor/maestro`, formerly local-grokbot): workflows, installers, docs and messages say so;
+  requests send `x-maestro: 1` (and `x-grokbot: 1`, for servers from before the rename); `MAESTRO_URL` and the
+  other `MAESTRO_*` names are read after `TERMBOT_*`, with `GROKBOT_*` still working as aliases; the bundled
+  server binary is `maestro` (an installed `local-grokbot` is still found). `server.pin` is a Maestro commit.
 - Avatars: 🤖 robot is the default for every bot (unset or 🤖), with hue, antenna, head, eyes, mouth and ear
   bolts derived from the id hash, so no two bots look alike and the same id looks the same in the web app
   (see `docs/AVATARS.md`). Only an explicit non-robot emoji (🍄 👻 🐱 🫧 or any other) picks another

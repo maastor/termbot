@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { KEYS, Pty, ROOT, sleep } from '../test/harness/pty.ts';
-import { TestServer, freePort } from '../test/harness/server.ts';
+import { SERVER_DIR, TestServer, freePort } from '../test/harness/server.ts';
 import { seed } from './demo-seed.ts';
 import { buildDist } from '../test/harness/build.ts';
 import { closeBrowser, pageJpegOf, shoot } from './lib/term-png.ts';
@@ -105,7 +105,7 @@ try {
   });
   // Bot identity (servers that have it): soul and rules, typed memory, this bot's vs shared skills, templates.
   await withDemo(async (p, url) => {
-    const call = (method: string, path: string, body?: unknown) => fetch(url + path, { method, headers: { 'x-grokbot': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const call = (method: string, path: string, body?: unknown) => fetch(url + path, { method, headers: { 'x-maestro': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
     if (!(await call('GET', '/api/templates')).ok) { console.log('server has no bot identity: skipping identity shots'); return; }
     const bots = await (await call('GET', '/api/agents')).json() as { id: string; name: string }[];
     const shop = bots.find((b) => b.name === 'Shopping')!.id;
@@ -135,7 +135,7 @@ try {
     const frame = await pageJpegOf(LOGIN_PAGE);
     let fake: FakeBrowserServer | null = null;
     await withDemo(async (p, url) => {
-      const bots = await (await fetch(url + '/api/agents', { headers: { 'x-grokbot': '1' } })).json() as { id: string; name: string }[];
+      const bots = await (await fetch(url + '/api/agents', { headers: { 'x-maestro': '1' } })).json() as { id: string; name: string }[];
       await open(p, 'Shopping');
       await sleep(500);
       fake!.request({ agentId: bots.find((b) => b.name === 'Shopping')!.id, reason: 'ShopMart wants the 2FA code sent to your phone', url: 'https://www.shopmart.co.uk/account/login', title: 'Sign in | ShopMart' });
@@ -159,7 +159,7 @@ try {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-shots-'));
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-shots-bin-'));
     for (const [n, v] of [['claude', '2.1.0 (Claude Code)'], ['codex', 'codex-cli 0.9.0']]) fs.writeFileSync(path.join(bin, n), `#!/bin/sh\ncase "$*" in *--version*) echo "${v}";; esac\n`, { mode: 0o755 });
-    const env: Record<string, string | undefined> = { ...process.env, TERMBOT_HOME: home, TERMBOT_ROOT: root, TERMBOT_BUNDLED_SERVER: path.resolve(process.env.TERMBOT_SERVER_DIR ?? path.join(ROOT, '../local-grokbot')), TERMBOT_SERVER_PORT: String(await freePort()), TERMBOT_NO_UPDATE_CHECK: '1', PATH: `${bin}:${process.env.PATH}` };
+    const env: Record<string, string | undefined> = { ...process.env, TERMBOT_HOME: home, TERMBOT_ROOT: root, TERMBOT_BUNDLED_SERVER: SERVER_DIR, TERMBOT_SERVER_PORT: String(await freePort()), TERMBOT_NO_UPDATE_CHECK: '1', PATH: `${bin}:${process.env.PATH}` };
     for (const k of Object.keys(env)) if (/_API_KEY$|^LLM_/.test(k)) delete env[k];
     const p = new Pty({ cols: 110, rows: 32, env });
     try {

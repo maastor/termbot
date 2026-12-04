@@ -1,8 +1,8 @@
 # Avatar algorithm (termBot)
 
 termBot draws each bot as a 12×12 pixel sprite (6 terminal rows) and a 6×4 icon. This file pins the algorithm
-so the local-grokbot web app can draw the same bot the same way. The shared spec, with golden values both
-repos test, is local-grokbot's `docs/AVATARS.md`; the web app vendors this repo's `src/ui/avatar.ts`.
+so the Maestro web app can draw the same bot the same way. The shared spec, with golden values both
+repos test, is Maestro's `docs/AVATARS.md`; the web app vendors this repo's `src/ui/avatar.ts`.
 
 ## Which body
 

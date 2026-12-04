@@ -77,7 +77,7 @@ describe('render snapshots', () => {
     m.conn = { state: 'retrying', attempt: 3, error: 'connection refused', everOnline: false, url: 'http://127.0.0.1:7777', nextRetryAt: NOW + 4000 };
     expect(snap(m)).toMatchSnapshot();
     m.firstRun = true;
-    expect(snap(m)).toMatch(/local-grokbot/);
+    expect(snap(m)).toMatch(/Maestro/);
   });
   it('ascii + no colour keeps the layout and uses no box or block glyphs', () => {
     const m = base({ open: shop.id, caps: { color: 0, unicode: false } });

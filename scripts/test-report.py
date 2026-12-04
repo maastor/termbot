@@ -8,7 +8,7 @@ def load(f):
 u, m, c, perf = load('unit'), load('int-main'), load('int-legacy'), load('perf')
 out = []; w = out.append
 w("# termBot test report\n")
-w(f"Run on 2026-12-04 (Europe/London) on the Linux box (Node 24, Bun 1.4.4) against local-grokbot **main {PIN}** (the commit in `server.pin`; mock provider, temporary `DATA_DIR`, random port). The same suites also ran against the older main **{LEGACY}** (no layered settings, CLI providers or identity) to check the feature detection. Regenerate: `npx vitest run --reporter=json --outputFile=.tmp/unit.json`, `TERMBOT_SERVER_DIR=<server> npx vitest run -c vitest.integration.config.ts --reporter=json --outputFile=.tmp/int-main.json`, then `python3 scripts/test-report.py`.\n")
+w(f"Run on 2026-12-04 (Europe/London) on the Linux box (Node 24, Bun 1.4.4) against Maestro **main {PIN}** (the commit in `server.pin`; mock provider, temporary `DATA_DIR`, random port). The same suites also ran against the older main **{LEGACY}** (no layered settings, CLI providers or identity) to check the feature detection. Regenerate: `npx vitest run --reporter=json --outputFile=.tmp/unit.json`, `TERMBOT_SERVER_DIR=<server> npx vitest run -c vitest.integration.config.ts --reporter=json --outputFile=.tmp/int-main.json`, then `python3 scripts/test-report.py`.\n")
 def counts(j):
     d = collections.OrderedDict()
     for r in j['testResults']:

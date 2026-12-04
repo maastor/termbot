@@ -1,4 +1,5 @@
 import type { AppEvent, Hello } from './types.js';
+import { OWNER_HEADERS } from './client.js';
 
 export type StreamStatus = { state: 'connecting' | 'open' | 'retrying'; attempt: number; error?: string; nextRetryMs?: number };
 
@@ -37,7 +38,7 @@ export class EventStream {
     let err: string | undefined;
     try {
       const url = `${this.baseUrl.replace(/\/+$/, '')}/api/events${this.lastId ? `?lastEventId=${encodeURIComponent(this.lastId)}` : ''}`;
-      const res = await (this.opts.fetchImpl ?? fetch)(url, { headers: { accept: 'text/event-stream', 'x-grokbot': '1', ...(this.lastId ? { 'last-event-id': this.lastId } : {}) }, signal: ctrl.signal });
+      const res = await (this.opts.fetchImpl ?? fetch)(url, { headers: { accept: 'text/event-stream', ...OWNER_HEADERS, ...(this.lastId ? { 'last-event-id': this.lastId } : {}) }, signal: ctrl.signal });
       if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
       await this.read(res.body, ctrl);
       err = 'stream ended';

@@ -386,11 +386,11 @@ describe('real websocket factory', () => {
     const http = await import('node:http');
     const seen = await new Promise<{ xg?: string; origin?: string }>((resolve) => {
       const srv = http.createServer().listen(0, '127.0.0.1', () => {
-        srv.on('upgrade', (req, sock) => { resolve({ xg: req.headers['x-grokbot'] as string, origin: req.headers.origin }); sock.destroy(); srv.close(); });
+        srv.on('upgrade', (req, sock) => { resolve({ xg: `${req.headers['x-maestro']}/${req.headers['x-grokbot']}`, origin: req.headers.origin }); sock.destroy(); srv.close(); });
         const ws = defaultWs(`ws://127.0.0.1:${(srv.address() as import('node:net').AddressInfo).port}/x`) as unknown as { onerror: () => void };
         ws.onerror = () => {};
       });
     });
-    expect(seen).toEqual({ xg: '1', origin: undefined });
+    expect(seen).toEqual({ xg: '1/1', origin: undefined });
   });
 });

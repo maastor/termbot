@@ -1,6 +1,6 @@
 .TH TERMBOT 1 "December 2026" "termbot 0.1.0" "User Commands"
 .SH NAME
-termbot \- terminal client for local\-grokbot
+termbot \- terminal client for Maestro
 .SH SYNOPSIS
 .B termbot
 [\fIoptions\fR]
@@ -12,7 +12,7 @@ termbot \- terminal client for local\-grokbot
 \fB\-\-help\fR | \fB\-\-version\fR
 .SH DESCRIPTION
 .B termbot
-is a full\-screen terminal client for a local\-grokbot server. It shows your bots in a
+is a full\-screen terminal client for a Maestro server. It shows your bots in a
 pinned grid and in sections, streams replies with Markdown, runs tool approvals inline,
 renders bot\-to\-bot messages as cards, and lets you change each bot's model, context
 window and reasoning effort. It is a pure client: chats, tools, memory and settings live
@@ -69,7 +69,7 @@ server, checks its version, provider and data, the bot\-messaging feature and th
 stream. Prints a fix for every problem. Exits 1 if anything failed.
 .TP
 .B server start\fR|\fBstop\fR|\fBrestart\fR|\fBstatus\fR|\fBlogs\fR [\fB\-f\fR]
-Manage the bundled local\-grokbot installed by the installer in ~/.termbot. termbot starts it by itself
+Manage the bundled Maestro installed by the installer in ~/.termbot. termbot starts it by itself
 when it finds no server (unless \fB\-\-no\-autostart\fR or a server URL is given) and leaves it running.
 \fBstatus\fR exits 0 when it is running and answering, 3 when stopped.
 .SH KEYS
@@ -198,7 +198,7 @@ Approve, deny, decide later.
 .SH ENVIRONMENT
 .TP
 .B TERMBOT_URL
-Server URL (same as \-\-server). GROKBOT_URL is also read.
+Server URL (same as \-\-server). MAESTRO_URL and the old GROKBOT_URL are also read, in that order after TERMBOT_URL.
 .TP
 .B TERMBOT_ROOT
 Install folder for the bundled server and binaries (default ~/.termbot).
@@ -227,7 +227,7 @@ Colour detection.
 .B VISUAL, EDITOR, PAGER
 External editor and pager.
 .PP
-The pre\-release names GROKBOT_TUI_* are still read.
+The server's MAESTRO_* names and the pre\-release names GROKBOT_TUI_* and GROKBOT_* are read as aliases (TERMBOT_* wins).
 .SH FILES
 .TP
 .I ~/.config/termbot/config.json
@@ -254,4 +254,4 @@ Usage error, no interactive terminal, or an incompatible server.
 .B 70
 Crashed (the terminal is restored and the log has the details).
 .SH SEE ALSO
-The README in the termbot repository; local\-grokbot's docs/API.md.
+The README in the termbot repository; Maestro's docs/API.md.

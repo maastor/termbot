@@ -1,5 +1,5 @@
 /**
- * Contract tests against the real local-grokbot server (mock provider, temp DATA_DIR, random port).
+ * Contract tests against the real Maestro server (mock provider, temp DATA_DIR, random port).
  * They use the TUI's own Api, EventStream and reducer, so a server change that breaks the client fails here.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -13,7 +13,7 @@ import { DEFAULT_CONFIG } from '../../src/config.js';
 import { emptyLocal } from '../../src/localstate.js';
 import { key } from '../../src/term/input.js';
 import { view } from '../../src/ui/view.js';
-import { isGrokbotHealth } from '../../src/discover.js';
+import { isMaestroHealth } from '../../src/discover.js';
 import { TestServer, serverAvailable } from '../harness/server.js';
 import { CAPS } from '../helpers/fixtures.js';
 
@@ -38,7 +38,7 @@ run('integration: real server', () => {
 
   it('health passes the version handshake', async () => {
     const h = await api.health();
-    expect(isGrokbotHealth(h)).toBe(true);
+    expect(isMaestroHealth(h)).toBe(true);
     expect(cmpVersion(h.version, MIN_SERVER)).toBeGreaterThanOrEqual(0);
     expect(h.provider).toBe('mock');
   });

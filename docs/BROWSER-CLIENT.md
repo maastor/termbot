@@ -1,11 +1,11 @@
 # Browser takeover and live view: the client side
 
-When a bot's browser hits something only you can do (a login, a 2FA code, a captcha), local-grokbot pauses the
+When a bot's browser hits something only you can do (a login, a 2FA code, a captcha), Maestro pauses the
 bot and asks you to take over. termBot shows that request, opens the page where you are, and can show the live
 page inside the terminal so you can finish the step without leaving it.
 
 > **Status.** The server side hasn't merged yet. termBot was built against the contract below (a proposal for
-> local-grokbot's `docs/BROWSER.md` "Takeover") and tested against a fake server
+> Maestro's `docs/BROWSER.md` "Takeover") and tested against a fake server
 > (`test/harness/fake-browser.ts`). The whole feature stays off until the server advertises it, so older
 > servers look exactly as before. If the server ends up with different names, only `src/api/client.ts`,
 > `src/state/takeover.ts` and `src/browser/protocol.ts` need changing.
@@ -77,7 +77,7 @@ interface Takeover {
 }
 ```
 
-### REST (all with `x-grokbot: 1`)
+### REST (all with `x-maestro: 1`; `x-grokbot: 1` too for servers from before the rename)
 
 | Call | Returns |
 |---|---|

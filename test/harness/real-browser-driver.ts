@@ -1,8 +1,8 @@
 /**
- * Runs a REAL local-grokbot (one that has the browser takeover API) in-process, with a fake login site, and lets a test
+ * Runs a REAL Maestro (one that has the browser takeover API) in-process, with a fake login site, and lets a test
  * start a takeover over stdin. Run it with the server checkout as cwd so its own node_modules resolve:
  *
- *   cd <local-grokbot checkout> && npx tsx <termbot>/test/harness/real-browser-driver.ts
+ *   cd <Maestro checkout> && npx tsx <termbot>/test/harness/real-browser-driver.ts
  *
  * stdout: one JSON line {ready:true,url,agentId,agentName,site} then {takeover:{...}} / {finished:'…'} lines.
  * stdin:  one JSON line per command: {cmd:'takeover',reason,path?} | {cmd:'stop'}.
@@ -25,9 +25,9 @@ ctx.store.setSettings({ provider: 'mock', shellApproval: 'risky' });
 await ctx.app.listen({ port: 0, host: '127.0.0.1' });
 const url = `http://127.0.0.1:${(ctx.app.server.address() as AddressInfo).port}`;
 const site = await startSite();
-const agents = await (await fetch(url + '/api/agents', { headers: { 'x-grokbot': '1' } })).json() as { id: string; name: string }[];
+const agents = await (await fetch(url + '/api/agents', { headers: { 'x-maestro': '1' } })).json() as { id: string; name: string }[];
 const agent = agents[0];
-const put = await fetch(`${url}/api/agents/${agent.id}/browser`, { method: 'PUT', headers: { 'x-grokbot': '1', 'content-type': 'application/json' }, body: JSON.stringify({ enabled: true, allowlist: ['127.0.0.1'] }) });
+const put = await fetch(`${url}/api/agents/${agent.id}/browser`, { method: 'PUT', headers: { 'x-maestro': '1', 'content-type': 'application/json' }, body: JSON.stringify({ enabled: true, allowlist: ['127.0.0.1'] }) });
 if (!put.ok) throw new Error(`enabling the browser failed: ${put.status}`);
 const say = (o: unknown) => process.stdout.write(JSON.stringify(o) + '\n');
 say({ ready: true, url, agentId: agent.id, agentName: agent.name, site: site.url('/') });

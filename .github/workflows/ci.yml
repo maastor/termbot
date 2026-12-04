@@ -89,7 +89,7 @@ jobs:
     steps:
       - name: Skip without SERVER_REPO_TOKEN
         if: env.HAS_SERVER_TOKEN != 'true'
-        run: echo "::notice title=Server suites skipped::Add a SERVER_REPO_TOKEN secret (read access to maastor/local-grokbot) to run the integration and e2e suites."
+        run: echo "::notice title=Server suites skipped::Add a SERVER_REPO_TOKEN secret (read access to maastor/maestro) to run the integration and e2e suites."
       - uses: actions/checkout@v4
         if: env.HAS_SERVER_TOKEN == 'true'
         with:
@@ -101,10 +101,10 @@ jobs:
       - uses: actions/checkout@v4
         if: env.HAS_SERVER_TOKEN == 'true'
         with:
-          repository: maastor/local-grokbot
+          repository: maastor/maestro
           ref: ${{ steps.pin.outputs.ref }}
           token: ${{ secrets.SERVER_REPO_TOKEN }}
-          path: local-grokbot
+          path: maestro
       - uses: actions/setup-node@v4
         if: env.HAS_SERVER_TOKEN == 'true'
         with:
@@ -113,7 +113,7 @@ jobs:
         if: env.HAS_SERVER_TOKEN == 'true'
       - name: Build the server
         if: env.HAS_SERVER_TOKEN == 'true'
-        working-directory: local-grokbot
+        working-directory: maestro
         run: |
           npm ci
           npm run build
@@ -125,7 +125,7 @@ jobs:
         if: env.HAS_SERVER_TOKEN == 'true'
         working-directory: termbot
         env:
-          TERMBOT_SERVER_DIR: ${{ github.workspace }}/local-grokbot
+          TERMBOT_SERVER_DIR: ${{ github.workspace }}/maestro
         run: npm run test:integration
       - uses: actions/upload-artifact@v4
         if: failure() && env.HAS_SERVER_TOKEN == 'true'

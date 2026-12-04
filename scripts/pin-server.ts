@@ -1,7 +1,7 @@
 /**
- * Pin the local-grokbot commit that termBot is verified against.
+ * Pin the Maestro commit that termBot is verified against.
  *
- *   npm run pin -- <local-grokbot checkout> [ref]     (ref defaults to HEAD; use a full commit after the server suites pass)
+ *   npm run pin -- <Maestro checkout> [ref]     (ref defaults to HEAD; use a full commit after the server suites pass)
  *
  * Writes server.pin and the PINNED_SERVER_REF in install.sh / install.ps1. CI and the release workflow read
  * server.pin; test/unit/pin.test.ts fails when the files disagree.
@@ -12,7 +12,7 @@ import path from 'node:path';
 
 const root = path.resolve(import.meta.dirname, '..');
 const [dir, ref = 'HEAD'] = process.argv.slice(2);
-if (!dir) { console.error('usage: npm run pin -- <local-grokbot checkout> [ref]'); process.exit(2); }
+if (!dir) { console.error('usage: npm run pin -- <Maestro checkout> [ref]'); process.exit(2); }
 const sha = execFileSync('git', ['-C', dir, 'rev-parse', '--verify', `${ref}^{commit}`], { encoding: 'utf8' }).trim();
 if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`not a commit: ${sha}`);
 
@@ -25,4 +25,4 @@ const edit = (file: string, re: RegExp, to: string) => {
 edit('server.pin', /^[0-9a-f]{40}$/m, sha);
 edit('install.sh', /^PINNED_SERVER_REF="[^"]*"/m, `PINNED_SERVER_REF="${sha}"`);
 edit('install.ps1', /^\$PinnedServerRef = '[^']*'/m, `$PinnedServerRef = '${sha}'`);
-console.log(`pinned local-grokbot ${sha}`);
+console.log(`pinned Maestro ${sha}`);

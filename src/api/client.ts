@@ -1,5 +1,11 @@
 import type { Agent, AgentMessage, Approval, Health, Takeover, IdentityFile, IdentityView, Memory, MemoryType, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView } from './types.js';
 
+/**
+ * The server's CSRF marker. Maestro reads `x-maestro`; servers from before the rename only know `x-grokbot`, so both
+ * are sent (the server needs just one).
+ */
+export const OWNER_HEADERS: Record<string, string> = { 'x-maestro': '1', 'x-grokbot': '1' };
+
 export class ApiError extends Error {
   constructor(readonly status: number, readonly code: string, message: string, readonly body?: unknown) { super(message); this.name = 'ApiError'; }
   get offline() { return this.status === 0; }
@@ -17,7 +23,7 @@ export function cmpVersion(a: string, b: string): number {
 }
 
 /**
- * Typed client for local-grokbot. Every call sends `x-grokbot: 1` (the server's CSRF marker) and JSON
+ * Typed client for Maestro. Every call sends `x-maestro: 1` (the server's CSRF marker; `x-grokbot: 1` too, for servers from before the rename) and JSON
  * bodies; errors become ApiError with the server's `code` and message, or status 0 when unreachable.
  */
 export class Api {
@@ -29,7 +35,7 @@ export class Api {
   }
 
   async req<T>(method: string, path: string, body?: unknown, opts: { timeoutMs?: number; raw?: boolean } = {}): Promise<T> {
-    const headers: Record<string, string> = { 'x-grokbot': '1', accept: 'application/json' };
+    const headers: Record<string, string> = { ...OWNER_HEADERS, accept: 'application/json' };
     if (this.o.userAgent) headers['user-agent'] = this.o.userAgent;
     if (body !== undefined) headers['content-type'] = 'application/json';
     let res: Response;
@@ -78,7 +84,7 @@ export class Api {
   takeoverHeaded = (id: string) => this.post<{ ok: true }>(`/api/browser/takeovers/${enc(id)}/headed`);
   /** Preview frame (PNG asked for; null when the server has none). */
   takeoverFrame = async (id: string, width = 480): Promise<{ mime: string; data: Buffer } | null> => {
-    const headers: Record<string, string> = { 'x-grokbot': '1', accept: 'image/png' };
+    const headers: Record<string, string> = { ...OWNER_HEADERS, accept: 'image/png' };
     const res = await this.f(`${this.base}/api/browser/takeovers/${enc(id)}/frame?format=png&width=${width}`, { headers, signal: AbortSignal.timeout(5000) });
     if (!res.ok) return null;
     const mime = (res.headers.get('content-type') ?? '').split(';')[0].trim();

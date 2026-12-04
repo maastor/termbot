@@ -1,6 +1,6 @@
 # termBot: design
 
-A terminal client for [local-grokbot](../local-grokbot). It owns no assistant logic: every agent,
+A terminal client for [Maestro](../maestro). It owns no assistant logic: every agent,
 message, tool call, approval, task, routine, memory, skill, file and setting lives on the server and is
 read and changed through its HTTP API and `/api/events` stream. The TUI keeps only view state and a few
 client-only preferences (pins, sections, last-read marks, input history).
@@ -42,7 +42,7 @@ Architecture is Elm-style (the Bubble Tea shape, in TypeScript):
 | Live | `GET /api/events` SSE: `hello`, `reset`, `message`, `message_updated`, `message_deleted`, `delta`, `run_state`, `approval_*`, `task`, `routine*`, `agents_changed`, `memory_changed` |
 | Agent messaging (optional) | Rendered when the server advertises it (capability check), see §9 |
 
-Every request sends `x-grokbot: 1` and, for bodies, `content-type: application/json`. Node's fetch sends no
+Every request sends `x-maestro: 1` (and `x-grokbot: 1`, which servers from before the rename expect) and, for bodies, `content-type: application/json`. Node's fetch sends no
 `Origin`, and `Host` is the URL host, so the server's Host/Origin checks pass for `localhost` and IP literals.
 
 ## 3. Client-only state (`~/.config/termbot/`)
@@ -148,9 +148,9 @@ Mouse (SGR 1006): wheel scrolls the pane under the pointer; click selects a bot 
 
 ## 7. Connection lifecycle
 
-1. Resolve the server URL: `--server` > `GROKBOT_URL` > config > discovery (try `127.0.0.1:7777..7787`, the
+1. Resolve the server URL: `--server` > `TERMBOT_URL` > `MAESTRO_URL` > `GROKBOT_URL` > config > discovery (try `127.0.0.1:7777..7787`, the
    range `PORT=auto` uses). First run with nothing found → onboarding screen explaining how to start the server.
-2. `GET /api/health` handshake; refuse with a clear message if the server is not local-grokbot or too old.
+2. `GET /api/health` handshake; refuse with a clear message if the server is not Maestro or too old.
 3. Load agents, approvals, previews; open SSE. Header shows `● connected`, `◌ reconnecting (n)`, `✕ offline`.
 4. SSE drops → backoff 0.5 s → 8 s with `Last-Event-ID`. `hello.replay = exact` → nothing to do;
    `catchup`/`reset`/new `bootId` → refetch agents, approvals, the open thread and previews.
@@ -173,7 +173,7 @@ Incoming ones ping the target bot (unread dot + count). Without the capability n
 
 The client was called grokbot-tui before release. It is now **termBot** (`termbot` package and binary,
 `TERMBOT_*` env vars, `termbot` config/state folders). Old names keep working: `GROKBOT_TUI_*` and
-`GROKBOT_URL` are read after `TERMBOT_*`, and on first run `config.json`/`state.json` are copied once from the
+`MAESTRO_*` and `GROKBOT_URL` are read after `TERMBOT_*`, and on first run `config.json`/`state.json` are copied once from the
 old `grokbot-tui` folders (with a warning).
 
 ## 11. Model, context window and effort
@@ -186,7 +186,7 @@ effort high`). Capabilities are detected, never assumed:
 |---|---|---|
 | Layered (CLI providers) | `GET /api/llm/capabilities` = 200 | `PUT /api/agents/:id/llm` (bot) or `PUT /api/threads/agent:<id>/llm` (chat), whole-layer override |
 | main (d2cfd8e) | `GET /api/agents/:id/llm` = 200 | model per bot; context window per model via `PUT /api/context` ("all bots on this model") |
-| older | 404s | controls shown disabled with "needs a newer local-grokbot" |
+| older | 404s | controls shown disabled with "needs a newer Maestro" |
 
 On a layered server the menu shows which layer each value comes from (chat, agent, global, default) and an
 "Applies to" row switches between the bot and this chat. Effort levels come from the effective model
@@ -213,7 +213,7 @@ frame steady and ~370 ms to build once; 120 bots render in ~7 ms (p50). Numbers:
 
 `install.sh` / `install.ps1` put everything in `~/.termbot` (`app/`, `server/`, `data/`, `logs/`, `run/`, `bin/`,
 optionally `node/`, and `install.json`). Order of sources: a prebuilt release archive for the platform
-(Bun-compiled `termbot` and `local-grokbot` executables plus the web UI and skills), else an npm tarball or
+(Bun-compiled `termbot` and `Maestro` executables plus the web UI and skills), else an npm tarball or
 source (zip, tarball, checkout, or the private GitHub repo with a token / `gh auth token`), built with Node
 22.13+ or a checksum-verified private Node. New trees are staged in a temp dir and swapped in, so a failed
 upgrade leaves the old install working; the server is stopped first; data stays in `data/`.

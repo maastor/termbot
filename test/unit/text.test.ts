@@ -98,7 +98,7 @@ describe('format', () => {
   });
 });
 
-describe('avatars match the shared spec (local-grokbot docs/AVATARS.md golden values)', () => {
+describe('avatars match the shared spec (Maestro docs/AVATARS.md golden values)', () => {
   const sha = (g: string[][]) => createHash('sha256').update(g.map((r) => r.join('')).join('/')).digest('hex').slice(0, 16);
   const GOLDEN: [AvatarSource, string, number, string, string, string][] = [
     [{ id: 'abc' }, 'robot', 192, '#59c0d9', '9a47c26098d76406', '66cdaa211983aaa6'],

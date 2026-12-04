@@ -1,4 +1,4 @@
-/** Browser takeover + live view against a fake takeover server (proxying a real local-grokbot). */
+/** Browser takeover + live view against a fake takeover server (proxying a real Maestro). */
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { FakeBrowserServer } from '../harness/fake-browser.js';

@@ -36,7 +36,7 @@ async function exercise(home: string, label: string) {
   // the installed binary, as the user runs it: no server yet → it starts the bundled one
   const p = new Pty({ cmd: [bin], env: { ...env, TERMBOT_ROOT: undefined, TERMBOT_HOME: undefined, XDG_CONFIG_HOME: undefined, XDG_STATE_HOME: undefined } });
   try {
-    await p.waitFor(/Starting local-grokbot|termBot/, 30_000);
+    await p.waitFor(/Starting Maestro|termBot/, 30_000);
     // Fresh server + no coding-agent CLI on PATH: the first-run picker appears. Choose Mock (6 CLIs, all missing, then Mock).
     await p.waitFor(/pick a brain for your bots|Pick a bot to start chatting/, 60_000);
     if (p.screen().includes('pick a brain')) {

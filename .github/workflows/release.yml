@@ -1,14 +1,14 @@
 name: Release
 
-# Self-contained termBot + local-grokbot binaries (Bun --compile; no Node needed) for 5 platforms.
+# Self-contained termBot + Maestro binaries (Bun --compile; no Node needed) for 5 platforms.
 # Run by hand only (Actions → Release → Run workflow): Actions minutes are limited, so tags don't trigger it.
-# Needs the SERVER_REPO_TOKEN secret (read access to maastor/local-grokbot).
+# Needs the SERVER_REPO_TOKEN secret (read access to maastor/maestro).
 
 on:
   workflow_dispatch:
     inputs:
       server_ref:
-        description: local-grokbot ref to bundle (default - the commit in server.pin)
+        description: Maestro ref to bundle (default - the commit in server.pin)
         default: ''
 
 permissions:
@@ -34,22 +34,22 @@ jobs:
         run: echo "ref=$(grep -v '^#' termbot/server.pin | head -1)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
-          repository: maastor/local-grokbot
+          repository: maastor/maestro
           ref: ${{ inputs.server_ref || steps.pin.outputs.ref }}
           token: ${{ secrets.SERVER_REPO_TOKEN }}
-          path: local-grokbot
+          path: maestro
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - uses: oven-sh/setup-bun@v2
       - name: Build the server (API + web UI)
-        working-directory: local-grokbot
+        working-directory: maestro
         run: npm ci && npm run build
       - name: Build termBot
         working-directory: termbot
         run: npm ci && npm run build
       - name: Compile binaries
         working-directory: termbot
-        run: bun scripts/build-binaries.ts --server ../local-grokbot --out ../release
+        run: bun scripts/build-binaries.ts --server ../maestro --out ../release
       - uses: actions/upload-artifact@v4
         with:
           name: release

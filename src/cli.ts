@@ -5,20 +5,20 @@ import { parseArgs } from 'node:util';
 import { Api, cmpVersion, MIN_SERVER } from './api/client.js';
 import { runApp } from './app.js';
 import { DEFAULT_CONFIG, loadConfig, type Config } from './config.js';
-import { DEFAULT_URL, discover, isGrokbotHealth } from './discover.js';
+import { DEFAULT_URL, discover, isMaestroHealth } from './discover.js';
 import { Logger } from './log.js';
 import { migrateLegacyDirs, paths } from './paths.js';
 import { detectCaps, type Caps } from './term/caps.js';
 import { VERSION } from './version.js';
 import { bundledInstalled, serverPaths, start as startServer, status as serverStatus, stop as stopServer, tail } from './server.js';
 
-export const HELP = `termBot ${VERSION} — terminal client for local-grokbot
+export const HELP = `termBot ${VERSION} — terminal client for Maestro
 
 Usage
   termbot [options]              open the app
   termbot doctor [options]       check the install, terminal, config and server; exit 1 on problems
   termbot server start|stop|status|logs
-                                 manage the bundled local-grokbot (installed by the installer)
+                                 manage the bundled Maestro (installed by the installer)
   termbot --help | --version
 
 Options
@@ -142,15 +142,15 @@ export async function doctor(p: Parsed, out: (s: string) => void = (s) => proces
   catch { line('fail', 'state', `${pp.stateDir} is not writable`, 'Fix the folder permissions or set TERMBOT_HOME.'); }
   let url = p.url;
   if (!url && fs.existsSync(sp.entry)) { const st = await serverStatus(); if (st.running && st.healthy && st.url) url = st.url; }
-  if (!url) { url = await discover(); if (url) line('ok', 'discover', `found ${url}`); else { line('fail', 'server', `no server on 127.0.0.1:7777–7787`, bundledInstalled() ? 'termbot server start (or just run termbot: it starts it)' : 'Start it: cd local-grokbot && npm start (or pass --server URL).'); url = null; } }
+  if (!url) { url = await discover(); if (url) line('ok', 'discover', `found ${url}`); else { line('fail', 'server', `no server on 127.0.0.1:7777–7787`, bundledInstalled() ? 'termbot server start (or just run termbot: it starts it)' : 'Start it: cd maestro && npm start (or pass --server URL).'); url = null; } }
   if (url) {
     const api = new Api({ baseUrl: url });
     try {
       const h = await api.health(4000);
-      if (!isGrokbotHealth(h)) line('fail', 'server', `${url} is not a local-grokbot server`);
+      if (!isMaestroHealth(h)) line('fail', 'server', `${url} is not a Maestro server`);
       else {
         const old = cmpVersion(h.version, MIN_SERVER) < 0;
-        line(old ? 'fail' : 'ok', 'server', `${url} · local-grokbot ${h.version} (schema ${h.schemaVersion}) · up ${h.uptimeSec}s`, old ? `Update the server to ${MIN_SERVER}+.` : undefined);
+        line(old ? 'fail' : 'ok', 'server', `${url} · Maestro ${h.version} (schema ${h.schemaVersion}) · up ${h.uptimeSec}s`, old ? `Update the server to ${MIN_SERVER}+.` : undefined);
         const prov = h.checks?.provider;
         line(prov === 'ok' ? 'ok' : 'warn', 'provider', `${h.provider}${h.model ? ` · ${h.model}` : ''}${prov !== 'ok' ? ' (not ready: pick a coding-agent CLI or add an API key in 7 Settings)' : ''}`);
         const agents = await api.agents();
@@ -177,7 +177,7 @@ export async function doctor(p: Parsed, out: (s: string) => void = (s) => proces
         line(ok ? 'ok' : 'fail', 'events', ok ? `live stream connected in ${Date.now() - t0} ms` : 'could not open /api/events', ok ? undefined : 'A proxy may be buffering server-sent events.');
       }
     } catch (e: any) {
-      line('fail', 'server', e.message ?? String(e), e.status === 403 ? "Add this host name to the server's ALLOWED_HOSTS." : 'Start it: cd local-grokbot && npm start');
+      line('fail', 'server', e.message ?? String(e), e.status === 403 ? "Add this host name to the server's ALLOWED_HOSTS." : 'Start it: cd maestro && npm start');
     }
   }
   line('ok', 'log', pp.log);
@@ -189,7 +189,7 @@ export async function serverCmd(sub: string, follow = false, out: (s: string) =>
   const sp = serverPaths();
   if (sub === 'status') {
     const st = await serverStatus();
-    if (!st.installed) { out(`No bundled server in ${sp.dir}. Install termBot with the installer, or run local-grokbot yourself.`); return 1; }
+    if (!st.installed) { out(`No bundled server in ${sp.dir}. Install termBot with the installer, or run Maestro yourself.`); return 1; }
     out(st.running ? `running at ${st.url} (pid ${st.pid})${st.healthy ? '' : ' but NOT answering'}\nlogs: ${st.log}` : `stopped\nlogs: ${st.log}`);
     return st.running && st.healthy ? 0 : 3;
   }

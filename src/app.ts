@@ -142,7 +142,7 @@ export async function runApp(o: AppOpts): Promise<number> {
       term.write(passthrough(osc52(text), o.caps.tmux));
     },
     edit: (text, ext = 'md') => suspendFor(() => {
-      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'grokbot-')), `message.${ext}`);
+      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-')), `message.${ext}`);
       fs.writeFileSync(file, text, { mode: 0o600 });
       const editor = process.env.VISUAL || process.env.EDITOR || (process.platform === 'win32' ? 'notepad' : 'vi');
       const r = spawnSync(`${editor} ${JSON.stringify(file)}`, { stdio: 'inherit', shell: true });

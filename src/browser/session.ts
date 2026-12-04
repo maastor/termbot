@@ -4,6 +4,7 @@
  * drops stale frames instead of queueing them. Frames and input are never logged.
  */
 import { parseServerMsg, type ClientMsg, type FrameMeta, type ServerMsg } from './protocol.js';
+import { OWNER_HEADERS } from '../api/client.js';
 
 export interface WsLike {
   readyState: number;
@@ -33,7 +34,7 @@ export const defaultWs: WsFactory = (url) => {
   const W = (globalThis as any).WebSocket;
   if (!W) throw new Error('This runtime has no WebSocket (needs Node 22+).');
   // The server's owner marker, as on every API call (undici's WebSocket takes headers; it sends no Origin).
-  return new W(url, { headers: { 'x-grokbot': '1' } }) as WsLike;
+  return new W(url, { headers: OWNER_HEADERS }) as WsLike;
 };
 
 export class BrowserSession {

@@ -7,9 +7,9 @@
  *   llm endpoint advertises it (`supports.contextWindow` or a `contextWindow` field), otherwise per
  *   model with `PUT /api/context { model, contextWindow }` (labelled "all bots on this model").
  * - effort: only when the llm endpoint advertises it (`supports.effort` / `efforts` / an `effort` field).
- *   Otherwise the control is shown disabled with "needs a newer local-grokbot".
+ *   Otherwise the control is shown disabled with "needs a newer Maestro".
  *
- * Layered servers (local-grokbot with CLI providers) are detected by `GET /api/llm/capabilities`:
+ * Layered servers (Maestro with CLI providers) are detected by `GET /api/llm/capabilities`:
  * then settings live in chat → agent → global layers (`/api/threads/:threadId/llm`,
  * `/api/agents/:id/llm`), the effective values say which layer they came from, and effort levels are
  * reported per model (`effortLevels: null` = this model has no effort setting).

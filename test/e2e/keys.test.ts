@@ -209,8 +209,8 @@ run('e2e: keymap and screens', () => {
     const s = p.screen();
     expect(s).toMatch(/Model\s+mock/);
     expect(s).toMatch(/Context\s+\d+k/);
-    // older servers: "needs a newer local-grokbot"; layered servers: the mock model has no effort levels
-    expect(s).toMatch(/needs a newer local-grokbot|mock has no effort setting/);
+    // older servers: "needs a newer Maestro"; layered servers: the mock model has no effort levels
+    expect(s).toMatch(/needs a newer Maestro|mock has no effort setting/);
     await p.keys(KEYS.down, KEYS.enter); // Context
     await p.waitFor('Context window for');
     await p.keys(KEYS.down, KEYS.down, KEYS.down, KEYS.enter); // 32k

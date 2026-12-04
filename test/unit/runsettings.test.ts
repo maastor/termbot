@@ -56,7 +56,7 @@ describe('run settings menu', () => {
     expect(o.kind).toBe('picker');
     const txt = view(t.m).toText();
     expect(txt).toContain('Effort');
-    expect(txt).toContain('needs a newer local-grokbot');
+    expect(txt).toContain('needs a newer Maestro');
     t.press('down', 'down', 'enter'); // Effort is disabled: stays open, explains
     expect(t.m.overlays.at(-1)?.kind).toBe('picker');
     expect(t.m.toast?.text).toMatch(/newer/);

@@ -1,6 +1,6 @@
 # termBot test report
 
-Run on 2026-12-04 (Europe/London) on the Linux box (Node 24, Bun 1.4.4) against local-grokbot **main 7154853** (the commit in `server.pin`; mock provider, temporary `DATA_DIR`, random port). The same suites also ran against the older main **d2cfd8e** (no layered settings, CLI providers or identity) to check the feature detection. Regenerate: `npx vitest run --reporter=json --outputFile=.tmp/unit.json`, `TERMBOT_SERVER_DIR=<server> npx vitest run -c vitest.integration.config.ts --reporter=json --outputFile=.tmp/int-main.json`, then `python3 scripts/test-report.py`.
+Run on 2026-12-04 (Europe/London) on the Linux box (Node 24, Bun 1.4.4) against Maestro **main 7154853** (the commit in `server.pin`; mock provider, temporary `DATA_DIR`, random port). The same suites also ran against the older main **d2cfd8e** (no layered settings, CLI providers or identity) to check the feature detection. Regenerate: `npx vitest run --reporter=json --outputFile=.tmp/unit.json`, `TERMBOT_SERVER_DIR=<server> npx vitest run -c vitest.integration.config.ts --reporter=json --outputFile=.tmp/int-main.json`, then `python3 scripts/test-report.py`.
 
 ## Summary
 
@@ -208,7 +208,7 @@ In-process: building a 10k transcript once is ~370 ms, then ~3–5 ms a frame; s
 
 - ✅ pass: runs the bundled server in the background, idempotently, with logs and exit codes scripts can use
 - ✅ pass: says so when no server is installed (status 1, start fails, no stray process)
-- ✅ pass: no server → "Starting local-grokbot…" → connects → picks a CLI with the arrow keys → keeps the server for next time
+- ✅ pass: no server → "Starting Maestro…" → connects → picks a CLI with the arrow keys → keeps the server for next time
 - ✅ pass: --no-autostart: shows the can't-reach screen and starts nothing
 
 **`test/e2e/b2b.test.ts`**
@@ -300,7 +300,7 @@ In-process: building a 10k transcript once is ~370 ms, then ~3–5 ms a frame; s
 
 - ✅ pass: runs the bundled server in the background, idempotently, with logs and exit codes scripts can use
 - ✅ pass: says so when no server is installed (status 1, start fails, no stray process)
-- ⏭ skip: no server → "Starting local-grokbot…" → connects → picks a CLI with the arrow keys → keeps the server for next time
+- ⏭ skip: no server → "Starting Maestro…" → connects → picks a CLI with the arrow keys → keeps the server for next time
 - ✅ pass: --no-autostart: shows the can't-reach screen and starts nothing
 
 **`test/e2e/b2b.test.ts`**

@@ -10,7 +10,7 @@ import { Logger } from '../../src/log.js';
 import { parse, UsageError } from '../../src/cli.js';
 import { Api, ApiError, cmpVersion } from '../../src/api/client.js';
 import { EventStream } from '../../src/api/events.js';
-import { isGrokbotHealth } from '../../src/discover.js';
+import { isMaestroHealth } from '../../src/discover.js';
 import { migrateLegacyDirs, paths } from '../../src/paths.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'gbt-unit-'));
@@ -122,7 +122,10 @@ describe('cli parse', () => {
   it('reads flags, env and normalises the URL', () => {
     expect(parse(['-s', 'localhost:7777/'], env()).url).toBe('http://localhost:7777');
     expect(parse([], env({ TERMBOT_URL: 'http://h:9' })).url).toBe('http://h:9');
+    expect(parse([], env({ MAESTRO_URL: 'http://new:9' })).url).toBe('http://new:9');
     expect(parse([], env({ GROKBOT_URL: 'http://old:9' })).url).toBe('http://old:9');
+    expect(parse([], env({ MAESTRO_URL: 'http://new:9', GROKBOT_URL: 'http://old:9' })).url).toBe('http://new:9');
+    expect(parse([], env({ TERMBOT_URL: 'http://t:9', MAESTRO_URL: 'http://new:9' })).url).toBe('http://t:9');
     expect(parse(['--no-color'], env()).caps.color).toBe(0);
     expect(parse(['--color', '256'], env()).caps.color).toBe(256);
     expect(parse(['--ascii'], env()).caps.unicode).toBe(false);
@@ -165,7 +168,8 @@ describe('api client', () => {
     let seen: RequestInit | undefined;
     const api = new Api({ baseUrl: 'http://h', fetchImpl: (async (_u: string, i: RequestInit) => { seen = i; return new Response('[]'); }) as unknown as typeof fetch });
     expect(await api.agents()).toEqual([]);
-    expect((seen!.headers as Record<string, string>)['x-grokbot']).toBe('1');
+    expect((seen!.headers as Record<string, string>)['x-maestro']).toBe('1');
+    expect((seen!.headers as Record<string, string>)['x-grokbot']).toBe('1'); // servers from before the rename
   });
   it('maps HTTP and network errors', async () => {
     await expect(new Api({ baseUrl: 'http://h', fetchImpl: fake(409, { error: 'busy' }) }).send('a', 'x')).rejects.toMatchObject({ status: 409, message: 'busy' });
@@ -179,8 +183,8 @@ describe('api client', () => {
   it('compares versions and recognises a grokbot health payload', () => {
     expect(cmpVersion('0.10.0', '0.9.9')).toBeGreaterThan(0);
     expect(cmpVersion('1.0.0', '1.0.0')).toBe(0);
-    expect(isGrokbotHealth({ ok: true, version: '0.1.0', schemaVersion: 3, provider: 'mock', model: 'm', checks: {} })).toBe(true);
-    expect(isGrokbotHealth({ ok: true })).toBe(false);
+    expect(isMaestroHealth({ ok: true, version: '0.1.0', schemaVersion: 3, provider: 'mock', model: 'm', checks: {} })).toBe(true);
+    expect(isMaestroHealth({ ok: true })).toBe(false);
   });
 });
 

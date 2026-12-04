@@ -1,4 +1,4 @@
-/** Wire types: the JSON shapes of local-grokbot's API (mirrors web/src/types.ts on the server). */
+/** Wire types: the JSON shapes of Maestro's API (mirrors web/src/types.ts on the server). */
 export interface Agent {
   id: string; name: string; title: string; description: string; systemPrompt: string;
   avatar: string; color: string; createdAt: number; running?: boolean;
@@ -47,7 +47,7 @@ export interface Health {
 }
 
 /**
- * Browser takeover (local-grokbot docs/BROWSER.md, "Takeover"): a bot's browser needs a human (login, 2FA,
+ * Browser takeover (Maestro docs/BROWSER.md, "Takeover"): a bot's browser needs a human (login, 2FA,
  * captcha). The bot waits until you finish (done) or cancel. termBot reads every field defensively.
  */
 export type TakeoverStatus = 'pending' | 'active' | 'done' | 'cancelled' | 'expired';

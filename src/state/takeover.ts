@@ -1,6 +1,6 @@
 /**
  * Browser takeover and the live browser view (client side). Server contract: docs/BROWSER-CLIENT.md, which
- * follows local-grokbot docs/BROWSER.md "Takeover". Everything here is feature-detected: off unless the server
+ * follows Maestro docs/BROWSER.md "Takeover". Everything here is feature-detected: off unless the server
  * advertises 'browser-takeover' (GET /api/health `features`, or GET /api/capabilities), or TERMBOT_TAKEOVER=1.
  */
 import { ApiError } from '../api/client.js';
@@ -169,7 +169,7 @@ export const CARD_KEYS: Record<string, TakeoverAction> = { o: 'open', h: 'headed
 
 // ---- live viewer ---------------------------------------------------------------------------------------------
 export function openViewer(m: Model, ctx: Ctx, agentId: string, t?: Takeover | null) {
-  if (!m.features.takeover) { toast(m, 'This server has no live browser view. Update local-grokbot.', 'info'); return; }
+  if (!m.features.takeover) { toast(m, 'This server has no live browser view. Update Maestro.', 'info'); return; }
   const take = t ?? m.takeovers.find((x) => x.agentId === agentId) ?? null;
   const sess = m.browserSessions[agentId];
   if (!take && !sess) { toast(m, `${agentById(m, agentId)?.name ?? 'This bot'} has no browser open.`, 'info'); return; }

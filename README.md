@@ -2,7 +2,7 @@
 
 ![termBot: pinned bots with pixel avatars, sections, and a streaming chat](docs/screenshots/main.png)
 
-**termBot is a terminal client for [local-grokbot](https://github.com/maastor/local-grokbot).** All your bots
+**termBot is a terminal client for [Maestro](https://github.com/maastor/maestro).** All your bots
 live on one screen: favourites as pixel-art tiles, the rest in sections, unread dots, and a chat with real
 Markdown, tool cards, approvals and bot-to-bot messages. It is a pure client: chats, tools, memory and
 settings stay on the server, so termBot and the web UI can be used side by side.
@@ -62,14 +62,14 @@ settings stay on the server, so termBot and the web UI can be used side by side.
 curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" https://raw.githubusercontent.com/maastor/termbot/main/install.sh | sh && ~/.termbot/bin/termbot
 ```
 
-That installs termBot and the local-grokbot server into `~/.termbot`, puts `termbot` on your PATH and opens
+That installs termBot and the Maestro server into `~/.termbot`, puts `termbot` on your PATH and opens
 it. termBot starts the server in the background, connects, and on first run offers the coding-agent CLIs it
 finds (Claude Code, Cursor, Gemini, Codex, Grok, agy) as your bots' brain, with an offline mock as the
 fallback. The server keeps running for the web UI (`termbot server status` prints its URL).
 
-The installer builds the local-grokbot commit in [`server.pin`](server.pin), the one this termBot was tested
+The installer builds the Maestro commit in [`server.pin`](server.pin), the one this termBot was tested
 against (CI and the release use it too). `TERMBOT_SERVER_REF=main` installs the newest server instead.
-After the server suites pass on a newer commit, `npm run pin -- ../local-grokbot <commit>` moves the pin.
+After the server suites pass on a newer commit, `npm run pin -- ../maestro <commit>` moves the pin.
 
 The repositories are private, hence the token header; with the GitHub CLI signed in, use
 `gh api repos/maastor/termbot/contents/install.sh -H 'Accept: application/vnd.github.raw' | sh` instead (the
@@ -91,7 +91,7 @@ then builds termBot and the server. Re-running it upgrades in place and keeps yo
 | Option (`install.sh` / `install.ps1`) | Environment | Meaning |
 |---|---|---|
 | `--from FILE` / `-From` | `TERMBOT_SOURCE` | Install from a release archive, an `npm pack` tarball, a source zip (e.g. the handoff `termbot.zip`) or a checkout |
-| `--server-from FILE` / `-ServerFrom` | `TERMBOT_SERVER_SOURCE` | local-grokbot source zip, tarball or checkout (e.g. `local-grokbot.zip`) |
+| `--server-from FILE` / `-ServerFrom` | `TERMBOT_SERVER_SOURCE` | Maestro source zip, tarball or checkout (e.g. `maestro.zip`) |
 | `--version TAG` / `-Version` | `TERMBOT_VERSION` | Release to install (default: latest) |
 | `--source` / `-Source` | `TERMBOT_FROM_SOURCE=1` | Skip the prebuilt binaries |
 | `--no-server` / `-NoServer` | `TERMBOT_NO_SERVER=1` | Client only |
@@ -103,7 +103,7 @@ then builds termBot and the server. Re-running it upgrades in place and keeps yo
 Offline, from the handoff files:
 
 ```sh
-sh install.sh --source --from /path/to/termbot.zip --server-from /path/to/local-grokbot.zip
+sh install.sh --source --from /path/to/termbot.zip --server-from /path/to/maestro.zip
 ```
 
 **With npm** (you run the server yourself): `npm install -g github:maastor/termbot`.
@@ -144,8 +144,8 @@ Precedence: flags › environment › config file › defaults.
 Files: `~/.config/termbot/config.json` (settings, mode 0600, migrated from older versions with a `.bak`),
 `~/.local/state/termbot/state.json` (pins, sections, read marks, input history per server) and
 `~/.local/state/termbot/termbot.log` (JSON lines, rotated at 1 MB, secrets redacted). On Windows:
-`%APPDATA%\termbot` and `%LOCALAPPDATA%\termbot`. The pre-release names (`GROKBOT_TUI_*`, `GROKBOT_URL`, the
-`grokbot-tui` folders) are still read.
+`%APPDATA%\termbot` and `%LOCALAPPDATA%\termbot`. Maestro's own names work as aliases (`MAESTRO_URL`; `TERMBOT_*` wins), and the pre-release names
+(`GROKBOT_TUI_*`, `GROKBOT_URL`, the `grokbot-tui` folders) are still read.
 
 ## Keys
 
@@ -198,7 +198,7 @@ bold and reverse video only; `--ascii` replaces box drawing and the pixel avatar
 
 ## Bot-to-bot messages
 
-When a bot uses local-grokbot's agent messaging (for example "ask Shopping: find the cheapest Bambino Plus"),
+When a bot uses Maestro's agent messaging (for example "ask Shopping: find the cheapest Bambino Plus"),
 the sender's chat shows an outgoing card (`Research → Shopping`, status, `▸ reply from Shopping`, expandable
 with `enter`), the target gets an incoming card and an unread dot, and "ask and wait" replies land in the same
 turn. The feature is detected from the server; older servers just don't show cards.
@@ -209,7 +209,7 @@ Run `termbot doctor`. It checks Node, the terminal (colour, Unicode width, tmux)
 finds the server, its version, provider and data, the agent-messaging feature and the live event stream, and
 prints a fix for each problem. It exits 1 if anything failed.
 
-- **Can't reach local-grokbot:** start it (`npm start` in local-grokbot) or point termBot at it with `-s`.
+- **Can't reach Maestro:** start it (`npm start` in Maestro) or point termBot at it with `-s`.
 - **Boxes or emoji look misaligned:** use a font with good Unicode coverage, or `--ascii`.
 - **Links don't open in tmux:** `TERMBOT_LINKS=1` with `set -as terminal-features ',*:hyperlinks'`.
 - **Copy doesn't work:** your terminal needs OSC 52 (in tmux: `set -g set-clipboard on`).
@@ -224,9 +224,9 @@ npm ci
 npm run dev                 # run from source (tsx)
 npm run typecheck
 npm test                    # unit + snapshot tests, no server needed
-npm run test:integration    # integration + pty e2e against a real local-grokbot
+npm run test:integration    # integration + pty e2e against a real Maestro
 npm run screenshots         # regenerate docs/screenshots
-npm run build:binaries -- --server ../local-grokbot --targets linux-x64   # self-contained archives (needs Bun)
+npm run build:binaries -- --server ../maestro --targets linux-x64   # self-contained archives (needs Bun)
 ```
 
 Releases: run the Release workflow by hand (Actions → Release → Run workflow; tags don't trigger it, to save
@@ -235,8 +235,8 @@ Actions minutes). `.github/workflows/release.yml` compiles termBot and the serve
 its own runner (install, start the server, health check, uninstall) and publishes the archives,
 `SHA256SUMS`, `install.sh` and `install.ps1` to the GitHub release.
 
-The integration and e2e suites start a real local-grokbot (mock provider, temporary `DATA_DIR`, random port)
-from `../local-grokbot` or `TERMBOT_SERVER_DIR`, and skip when it isn't built. They always rebuild `dist/`
+The integration and e2e suites start a real Maestro (mock provider, temporary `DATA_DIR`, random port)
+from `../maestro` or `TERMBOT_SERVER_DIR`, and skip when it isn't built. They always rebuild `dist/`
 first. The e2e suites drive the real binary in a pseudo-terminal and read the screen with xterm.js.
 
 CI (`.github/workflows/ci.yml`) is sized for a limited Actions budget. Pushes to main and pull requests run
@@ -247,7 +247,7 @@ run every Monday and on demand (Actions → CI → Run workflow). Run `npm test 
 locally before pushing. The installer
 e2e test (`test/e2e/installer.test.ts`) runs `install.sh` in a clean temporary HOME from a local release
 archive and from an npm tarball, starts termBot, checks that it starts the bundled server and connects, and
-that uninstall removes everything. The server-dependent suites check out the private `maastor/local-grokbot`, which needs a repository
+that uninstall removes everything. The server-dependent suites check out the private `maastor/maestro`, which needs a repository
 secret **`SERVER_REPO_TOKEN`** (a fine-grained token with read access to that repo's contents); without it
 those jobs skip with a notice.
 

@@ -1,4 +1,4 @@
-# termBot installer for Windows. Installs termBot and the local-grokbot server into %USERPROFILE%\.termbot
+# termBot installer for Windows. Installs termBot and the Maestro server into %USERPROFILE%\.termbot
 # and puts `termbot` on your user PATH. Safe to re-run: upgrades in place and keeps your data.
 #
 #   irm https://raw.githubusercontent.com/maastor/termbot/main/install.ps1 | iex
@@ -21,9 +21,9 @@ $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Repo = if ($env:TERMBOT_REPO) { $env:TERMBOT_REPO } else { 'maastor/termbot' }
-$ServerRepo = if ($env:TERMBOT_SERVER_REPO) { $env:TERMBOT_SERVER_REPO } else { 'maastor/local-grokbot' }
-# The local-grokbot commit this termBot is verified against (server.pin; `npm run pin` updates it). TERMBOT_SERVER_REF=main takes the newest.
-$PinnedServerRef = 'c63c981ef4cb80c383ce32954886cbbb6fe5a59c'
+$ServerRepo = if ($env:TERMBOT_SERVER_REPO) { $env:TERMBOT_SERVER_REPO } else { 'maastor/maestro' }
+# The Maestro commit this termBot is verified against (server.pin; `npm run pin` updates it). TERMBOT_SERVER_REF=main takes the newest.
+$PinnedServerRef = '45f6572a6f32a23ac9b81d43c94707e68a4b0c0e'
 $ServerRef = if ($env:TERMBOT_SERVER_REF) { $env:TERMBOT_SERVER_REF } else { $PinnedServerRef }
 $Root = if ($env:TERMBOT_ROOT) { $env:TERMBOT_ROOT } else { Join-Path $HOME '.termbot' }
 $Bin = Join-Path $Root 'bin'
@@ -178,7 +178,7 @@ if (-not $Installed) {
   $Kind = 'source'
   if (-not $NoServer) {
     $ss = Resolve-Src $ServerFrom $ServerRepo $ServerRef 'server'
-    Say 'Building the local-grokbot server (a minute or two)'
+    Say 'Building the Maestro server (a minute or two)'
     $sn = Join-Path $Tmp 'server-new'; Expand-Any $ss $sn
     Push-Location $sn; npm ci --no-audit --no-fund --loglevel=error | Out-Null; npm run build --silent | Out-Null; $code = $LASTEXITCODE; Pop-Location
     if ($code) { Die 'The server build failed. Re-run with -NoServer to install only the client.' }

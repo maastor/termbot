@@ -1,6 +1,6 @@
 /**
  * The browser screencast protocol termBot speaks (the same websocket the web takeover page uses; see
- * docs/BROWSER-CLIENT.md and local-grokbot docs/BROWSER.md "Takeover"). Pure: no I/O here.
+ * docs/BROWSER-CLIENT.md and Maestro docs/BROWSER.md "Takeover"). Pure: no I/O here.
  *
  *  server → client  text JSON  {type:'frame', data:<base64 JPEG>, seq?, metadata:{deviceWidth, deviceHeight, …}}
  *                              {type:'page', url, title?, secure?}   {type:'status', status, reason?}

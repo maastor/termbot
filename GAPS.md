@@ -4,7 +4,7 @@ What termBot doesn't do yet, or does differently from the mockup and the web UI.
 
 ## Not verified
 
-- **Browser takeover against a real server.** local-grokbot's takeover API and screencast socket haven't merged;
+- **Browser takeover against a real server.** Maestro's takeover API and screencast socket haven't merged;
   termBot follows the proposed contract in `docs/BROWSER-CLIENT.md` and is tested against a fake server. The
   feature stays hidden until a server advertises it.
 - **Graphics in real terminals.** kitty, iTerm2 and sixel output is checked byte for byte in unit tests and the
@@ -17,9 +17,9 @@ What termBot doesn't do yet, or does differently from the mockup and the web UI.
 - **Real LLM providers.** Every server test uses the mock provider. Streaming, tool and approval events have the
   same shapes with real providers, but timing and very long outputs are untested.
 - **Layered model settings on main.** The chat/bot/server layers and CLI providers were tested against the
-  `feat/cli-providers` branch (unit, integration and the key e2e suite all pass there). local-grokbot main
+  `feat/cli-providers` branch (unit, integration and the key e2e suite all pass there). Maestro main
   (d2cfd8e) doesn't have `/api/llm/capabilities` yet, so termBot uses the older endpoints there: model per bot,
-  context window per model, effort shown disabled ("needs a newer local-grokbot").
+  context window per model, effort shown disabled ("needs a newer Maestro").
 
 - **Prebuilt binaries other than linux-x64.** Only the linux-x64 archive was built and tested end to end on
   the box (install in a clean HOME, autostart, connect, uninstall). The other four are cross-compiled and
@@ -34,12 +34,12 @@ What termBot doesn't do yet, or does differently from the mockup and the web UI.
 
 - **Binaries are big** (~100 MB each for termBot and the server, ~100 MB per archive compressed) because each
   carries the Bun runtime. `bwrap` and the coding-agent CLIs are not bundled.
-- **Onboarding needs `/api/cli`** (local-grokbot with CLI providers, in main since 52e13d7). Older servers skip
+- **Onboarding needs `/api/cli`** (Maestro with CLI providers, in main since 52e13d7). Older servers skip
   it and keep the mock provider until you add a key in the web UI or 7 Settings.
 - **Identity extras not in termBot yet:** file history browsing, the shared `USER.md` editor, identity-edit
   approval settings, memory import/export (`MEMORY.md`) and bot export/import (`.bot.zip`). Use the web UI.
 
-- **Per-chat equals per-bot.** local-grokbot has one chat per bot, so "this chat" and "this bot" only differ in
+- **Per-chat equals per-bot.** Maestro has one chat per bot, so "this chat" and "this bot" only differ in
   which layer is written (the chat layer sits on top).
 - **Pins, sections and the primary bot are local** (state.json, per server). The server has no API for them;
   the web UI won't show termBot's sections.

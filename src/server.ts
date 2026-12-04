@@ -1,5 +1,5 @@
 /**
- * The bundled local-grokbot installed by install.sh / install.ps1 under ~/.termbot.
+ * The bundled Maestro installed by install.sh / install.ps1 under ~/.termbot.
  *
  *   ~/.termbot/server        server checkout, built (dist/server/index.js)
  *   ~/.termbot/data          server DATA_DIR (kept across upgrades and uninstall --keep-data)
@@ -25,7 +25,9 @@ export function serverPaths(env: NodeJS.ProcessEnv = process.env) {
   const root = rootDir(env);
   const dir = path.resolve(env.TERMBOT_BUNDLED_SERVER || path.join(root, 'server'));
   // Release archives ship a self-contained server binary (Node not needed); source installs ship dist/.
-  const exe = path.join(dir, process.platform === 'win32' ? 'local-grokbot.exe' : 'local-grokbot');
+  // Release archives before the rename shipped the server as local-grokbot[.exe]; both are found.
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const exe = [`maestro${ext}`, `local-grokbot${ext}`].map((n) => path.join(dir, n)).find((f) => fs.existsSync(f)) ?? path.join(dir, `maestro${ext}`);
   const binary = fs.existsSync(exe);
   return { root, dir, binary, exe, entry: binary ? exe : path.join(dir, 'dist', 'server', 'index.js'), data: path.join(root, 'data'), logs: path.join(root, 'logs'), log: path.join(root, 'logs', 'server.log'), run: path.join(root, 'run', 'server.json'), install: path.join(root, 'install.json') };
 }
@@ -79,7 +81,7 @@ function rotate(file: string) {
 /** Start the bundled server (or return the one already running) and wait until it answers. */
 export async function start(env: NodeJS.ProcessEnv = process.env, waitMs = 60_000): Promise<string> {
   const p = serverPaths(env);
-  if (!fs.existsSync(p.entry)) throw new Error(`No bundled server at ${p.dir}. Install it with the termBot installer, or start local-grokbot yourself.`);
+  if (!fs.existsSync(p.entry)) throw new Error(`No bundled server at ${p.dir}. Install it with the termBot installer, or start Maestro yourself.`);
   const cur = readRun(env);
   if (cur && alive(cur.pid) && (await healthy(cur.url))) return cur.url;
   const port = await pickPort(env);

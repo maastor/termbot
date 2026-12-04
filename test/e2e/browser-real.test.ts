@@ -1,8 +1,8 @@
 /**
- * Browser takeover + live view against a REAL local-grokbot that has the takeover API (real Chrome, real screencast
+ * Browser takeover + live view against a REAL Maestro that has the takeover API (real Chrome, real screencast
  * websocket, a fake login site). Skipped unless TERMBOT_BROWSER_SERVER_DIR points at such a checkout and Chrome exists:
  *
- *   TERMBOT_BROWSER_SERVER_DIR=/path/to/local-grokbot npm run test:integration -- test/e2e/browser-real.test.ts
+ *   TERMBOT_BROWSER_SERVER_DIR=/path/to/Maestro npm run test:integration -- test/e2e/browser-real.test.ts
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';

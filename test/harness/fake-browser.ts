@@ -1,5 +1,5 @@
 /**
- * A fake browser-takeover server for tests and screenshots: proxies everything to a real local-grokbot and adds
+ * A fake browser-takeover server for tests and screenshots: proxies everything to a real Maestro and adds
  * the takeover API from docs/BROWSER-CLIENT.md (advertised in /api/health, takeover list, done/cancel/headed,
  * SSE events) plus the screencast websocket, which streams JPEG frames and records what the client sends.
  */
@@ -101,8 +101,8 @@ export class FakeBrowserServer {
   private upgrade(req: http.IncomingMessage, sock: net.Socket) {
     const p = new URL(req.url ?? '/', this.url).pathname;
     if (!/^\/api\/(browser\/takeovers\/[^/]+|agents\/[^/]+\/browser)\/ws$/.test(p)) { sock.end('HTTP/1.1 404 Not Found\r\n\r\n'); return; }
-    // like the real server: an owner API client (x-grokbot) with no Origin
-    if (req.headers['x-grokbot'] !== '1' || req.headers.origin) { sock.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
+    // like the real server: an owner API client (x-maestro, or x-grokbot before the rename) with no Origin
+    if ((req.headers['x-maestro'] ?? req.headers['x-grokbot']) !== '1' || req.headers.origin) { sock.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
     const accept = crypto.createHash('sha1').update(String(req.headers['sec-websocket-key']) + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
     sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     this.sockets.add(sock);

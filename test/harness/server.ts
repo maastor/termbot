@@ -4,8 +4,8 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-/** Where the real local-grokbot checkout is (integration and e2e tests start it). */
-export const SERVER_DIR = path.resolve(process.env.TERMBOT_SERVER_DIR ?? process.env.GROKBOT_SERVER_DIR ?? path.join(path.dirname(new URL(import.meta.url).pathname), '../../../local-grokbot'));
+/** Where the real Maestro checkout is (integration and e2e tests start it). */
+export const SERVER_DIR = path.resolve(process.env.TERMBOT_SERVER_DIR ?? process.env.MAESTRO_SERVER_DIR ?? process.env.GROKBOT_SERVER_DIR ?? (() => { const up = path.join(path.dirname(new URL(import.meta.url).pathname), '../../..'); return fs.existsSync(path.join(up, 'maestro')) ? path.join(up, 'maestro') : path.join(up, 'local-grokbot'); })());
 export const serverAvailable = () => fs.existsSync(path.join(SERVER_DIR, 'dist/server/index.js'));
 
 export async function freePort(): Promise<number> {
@@ -13,7 +13,7 @@ export async function freePort(): Promise<number> {
 }
 
 /**
- * A real local-grokbot server with the mock provider in a temp DATA_DIR. `restart()` keeps the data
+ * A real Maestro server with the mock provider in a temp DATA_DIR. `restart()` keeps the data
  * (for reconnect tests); `stop()` kills it.
  */
 export class TestServer {
@@ -52,7 +52,7 @@ export class TestServer {
   async restart() { await this.stop(); await this.start(); }
   cleanup() { try { fs.rmSync(this.dataDir, { recursive: true, force: true }); } catch { /* ignore */ } }
   async api<T = any>(method: string, p: string, body?: unknown): Promise<T> {
-    const r = await fetch(this.url + p, { method, headers: { 'x-grokbot': '1', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined });
+    const r = await fetch(this.url + p, { method, headers: { 'x-maestro': '1', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined });
     const t = await r.text();
     if (!r.ok) throw new Error(`${method} ${p}: ${r.status} ${t}`);
     return (t ? JSON.parse(t) : undefined) as T;
