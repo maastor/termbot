@@ -383,4 +383,12 @@ describe('templates in the new-bot form', () => {
     expect(plain.top().kind).toBe('form');
     expect(plain.top().title).toBe('New bot');
   });
+  it('the bot form says the robot is the default and which emoji pick a creature', () => {
+    const t = setup({}, { identity: false });
+    t.m.focus = 'bots';
+    t.press('e');
+    expect(t.top().title).toMatch(/Edit/);
+    expect((t.top().fields as never as { key: string; hint?: string }[]).find((f) => f.key === 'avatar')?.hint).toBe('🤖 default robot; 🍄 👻 🐱 🫧 pick a creature');
+    expect(t.screen()).toContain('🤖 default robot; 🍄 👻 🐱 🫧 pick a creature');
+  });
 });
