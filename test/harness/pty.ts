@@ -39,7 +39,8 @@ export class Pty {
     delete env.NO_COLOR; delete env.FORCE_COLOR;
     for (const [k, v] of Object.entries(o.env ?? {})) { if (v === undefined) delete env[k]; else env[k] = v; }
     this.proc = spawn('python3', [path.join(HERE, 'ptyhost.py'), String(this.cols), String(this.rows), ...cmd], { env, stdio: ['pipe', 'pipe', 'inherit'] });
-    this.proc.stdout!.on('data', (d: Buffer) => { const s = d.toString('utf8'); this.raw += s; this.term.write(s); });
+    const dec = new TextDecoder('utf-8');
+    this.proc.stdout!.on('data', (d: Buffer) => { const s = dec.decode(d, { stream: true }); this.raw += s; this.term.write(s); });
     this.exited = new Promise((r) => this.proc.on('exit', (code) => { this.exitCode = code ?? -1; r(this.exitCode); }));
   }
   send(s: string) { this.proc.stdin!.write(JSON.stringify({ write: s }) + '\n'); }

@@ -14,7 +14,7 @@ export function highlight(code: string, lang: string | undefined, syntax: Record
   const l = lang ? ALIAS[lang.toLowerCase()] ?? lang.toLowerCase() : '';
   let html: string;
   try {
-    html = l && hljs.getLanguage(l) ? hljs.highlight(code, { language: l, ignoreIllegals: true }).value : code.length < 20000 && !l ? hljs.highlightAuto(code).value : escapeHtml(code);
+    html = l && hljs.getLanguage(l) ? hljs.highlight(code, { language: l, ignoreIllegals: true }).value : code.length < 20000 && !l ? autoOrPlain(code) : escapeHtml(code);
   } catch { html = escapeHtml(code); }
   const lines: Line[] = [[]];
   const stack: Style[] = [base];
@@ -42,3 +42,9 @@ export function highlight(code: string, lang: string | undefined, syntax: Record
 }
 
 function escapeHtml(s: string) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+/** Guess the language only when highlight.js is confident; prose in a bare fence stays plain. */
+function autoOrPlain(code: string): string {
+  const r = hljs.highlightAuto(code);
+  return r.relevance >= 10 ? r.value : escapeHtml(code);
+}

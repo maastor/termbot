@@ -119,7 +119,7 @@ export function renderMarkdown(src: string, w: number, o: MdOpts): RenderedMd {
           const boxW = Math.max(10, width0 - iw);
           const bg = t.codeBg || undefined;
           const start = out.lines.length;
-          const label = lang || 'code';
+          const label = lang ?? '';
           out.lines.push([...indent, { text: ' '.repeat(Math.max(0, boxW - width(label) - 1)) + label + ' ', style: { bg, fg: t.codeLabel || undefined, dim: !t.codeLabel } }]);
           for (const hl of highlight(code, lang, t.syntax, { bg, fg: t.codeFg || undefined })) {
             for (const l of wrap(hl, boxW - 2, [{ text: ' ', style: { bg } }], [{ text: ' ', style: { bg } }])) {

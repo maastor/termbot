@@ -1,5 +1,5 @@
 import type { Agent, AgentMessage, Message } from '../api/types.js';
-import type { Line, Style } from '../term/style.js';
+import type { Line, Span, Style } from '../term/style.js';
 import { sanitize, width } from '../term/width.js';
 import { avatarLines } from './avatar.js';
 import { clock, dayLabel, sameDay, SPINNER, SPINNER_ASCII, toolSummary } from './format.js';
@@ -224,7 +224,8 @@ function card(m: Message, c: CardSpec, o: TranscriptOpts): Piece {
   const from = o.agentsById.get(c.fromId), to = o.agentsById.get(c.toId);
   const blankSprite = [[{ text: '      ', style: { bg } }], [{ text: '      ', style: { bg } }]];
   const sprite = (a: Agent | undefined) => (a ? avatarLines(a, bg ?? '#000000', o.spriteMode).small : blankSprite);
-  const fs = sprite(from), ts = sprite(to);
+  const fs = sprite(from);
+  void to;
   const pad = (l: Line): Line => { const w = lineWidth(l); return w < W ? [...l, { text: ' '.repeat(W - w), style: { bg } }] : clipLine(l, W); };
   const arrow = o.ascii ? '->' : '→';
   const edge: Style = { fg: (failed ? t.err : t.accent2) || undefined, bg };
@@ -234,19 +235,21 @@ function card(m: Message, c: CardSpec, o: TranscriptOpts): Piece {
   const statusText = c.status === 'running' ? 'working on it' : c.status;
   const right: Line = [{ text: `${icon} ${statusText}`, style: { fg: color || undefined, bg } }, { text: `  ${clock(c.when)} `, style: { fg: t.dim || undefined, bg } }];
   const lines: Line[] = [];
-  const head: Line = [bar, { text: ' ', style: { bg } }, ...fs[0], { text: ' ', style: { bg } }, ...(c.title ? [{ text: c.title, style: { bg, bold: true, fg: (failed ? t.err : t.strong) || undefined } }] : [{ text: c.fromName, style: { bg, bold: true, fg: t.strong || undefined } }, { text: ` ${arrow} `, style: { bg, fg: t.dim || undefined } }, ...ts[0], { text: ' ', style: { bg } }, { text: c.toName, style: { bg, bold: true, fg: t.strong || undefined } }])];
+  const name = (n: string): Span => ({ text: n, style: { bg, bold: true, fg: t.strong || undefined } });
+  const head: Line = [bar, { text: ' ', style: { bg } }, ...fs[0], { text: ' ', style: { bg } }, ...(c.title ? [{ text: c.title, style: { bg, bold: true, fg: (failed ? t.err : t.strong) || undefined } }] : [name(c.fromName), { text: ` ${arrow} `, style: { bg, fg: t.dim || undefined } }, name(c.toName)])];
   const rw = lineWidth(right);
   const hl = clipLine(head, Math.max(10, W - rw - 1));
   lines.push([...hl, { text: ' '.repeat(Math.max(1, W - lineWidth(hl) - rw)), style: { bg } }, ...right]);
-  lines.push(pad([bar, { text: ' ', style: { bg } }, ...fs[1], { text: ' ', style: { bg } }, ...(c.title ? [] : [{ text: ' '.repeat(o.ascii ? 4 : 3), style: { bg } }, ...ts[1]]), { text: c.title ? '' : '', style: { bg } }]));
-  const ind: Line = [bar, { text: '  ', style: { bg } }];
-  for (const l of renderMarkdown(c.body || ' ', W - 4, { theme: t, ascii: o.ascii, base: { fg: t.fg || undefined, bg } }).lines) lines.push(pad([...ind, ...l.map((s) => ({ ...s, style: { bg, ...s.style } }))]));
+  // Body starts beside the sprite's second row, then keeps the same indent.
+  const ind: Line = [bar, { text: ' '.repeat(8), style: { bg } }];
+  const body = renderMarkdown(c.body || ' ', W - 9, { theme: t, ascii: o.ascii, base: { fg: t.fg || undefined, bg } }).lines;
+  body.forEach((l, i) => lines.push(pad([...(i === 0 ? [bar, { text: ' ', style: { bg } }, ...fs[1], { text: ' ', style: { bg } }] : ind), ...l.map((sp) => ({ ...sp, style: { bg, ...sp.style } }))])));
   if (c.note) for (const l of wrap([{ text: c.note, style: { fg: t.warn || undefined, bg, italic: true } }], W - 4, ind, ind)) lines.push(pad(l));
   if (c.error) for (const l of wrap([{ text: c.error, style: { fg: t.err || undefined, bg } }], W - 4, ind, ind)) lines.push(pad(l));
   if (c.reply) {
     const open = !!o.expanded[m.id];
-    lines.push(pad([...ind, { text: `${open ? (o.ascii ? 'v' : '▾') : (o.ascii ? '>' : '▸')} reply from ${c.toName}`, style: { bg, fg: t.accent || undefined, bold: true } }, ...(open ? [] : [{ text: `  ${sanitize(c.reply).replace(/\s+/g, ' ').slice(0, Math.max(0, W - 30))}`, style: { bg, fg: t.dim || undefined } }])]));
-    if (open) for (const l of renderMarkdown(c.reply, W - 6, { theme: t, ascii: o.ascii, base: { fg: t.fg || undefined, bg } }).lines) lines.push(pad([...ind, { text: '  ', style: { bg } }, ...l.map((s) => ({ ...s, style: { bg, ...s.style } }))]));
+    lines.push(pad([...ind, { text: `${open ? (o.ascii ? 'v' : '▾') : (o.ascii ? '>' : '▸')} reply from ${c.toName}`, style: { bg, fg: t.accent || undefined, bold: true } }, ...(open ? [] : [{ text: `  ${sanitize(c.reply).replace(/\s+/g, ' ').slice(0, Math.max(0, W - 34))}`, style: { bg, fg: t.dim || undefined } }])]));
+    if (open) for (const l of renderMarkdown(c.reply, W - 11, { theme: t, ascii: o.ascii, base: { fg: t.fg || undefined, bg } }).lines) lines.push(pad([...ind, { text: '  ', style: { bg } }, ...l.map((s) => ({ ...s, style: { bg, ...s.style } }))]));
   }
   lines.push(pad([bar]));
   return { lines, blocks: [{ kind: 'agent', msgId: m.id, start: 0, end: lines.length, text: c.reply || c.body }] };
