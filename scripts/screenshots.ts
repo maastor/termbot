@@ -4,6 +4,7 @@
  *
  *   npm run build && npm run screenshots [-- --out docs/screenshots --copy /workspace/ui-review/tui]
  */
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -86,6 +87,25 @@ try {
     await open(p, 'Shopping');
     await snap(p, 'narrow');
   }, { cols: 72, rows: 30 });
+  {
+    // First run: no server yet, so termBot starts the bundled one, then offers the CLIs it found (fake `claude` and `codex` on PATH).
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-shots-root-'));
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-shots-'));
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-shots-bin-'));
+    for (const [n, v] of [['claude', '2.1.0 (Claude Code)'], ['codex', 'codex-cli 0.9.0']]) fs.writeFileSync(path.join(bin, n), `#!/bin/sh\ncase "$*" in *--version*) echo "${v}";; esac\n`, { mode: 0o755 });
+    const env: Record<string, string | undefined> = { ...process.env, TERMBOT_HOME: home, TERMBOT_ROOT: root, TERMBOT_BUNDLED_SERVER: path.resolve(process.env.TERMBOT_SERVER_DIR ?? path.join(ROOT, '../local-grokbot')), TERMBOT_SERVER_PORT: String(await freePort()), TERMBOT_NO_UPDATE_CHECK: '1', PATH: `${bin}:${process.env.PATH}` };
+    for (const k of Object.keys(env)) if (/_API_KEY$|^LLM_/.test(k)) delete env[k];
+    const p = new Pty({ cols: 110, rows: 32, env });
+    try {
+      await p.waitFor(/pick a brain for your bots/, 60_000);
+      await sleep(1500); // let the bot list and avatars load behind the picker
+      await snap(p, 'onboarding');
+    } finally {
+      await p.kill();
+      spawnSync(process.execPath, [path.join(ROOT, 'bin/termbot.js'), 'server', 'stop'], { env: env as Record<string, string> });
+      for (const d of [root, home, bin]) fs.rmSync(d, { recursive: true, force: true });
+    }
+  }
   {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-shots-'));
     fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ version: 1, server: `http://127.0.0.1:${await freePort()}` }));

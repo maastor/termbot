@@ -22,7 +22,9 @@ $ProgressPreference = 'SilentlyContinue'
 
 $Repo = if ($env:TERMBOT_REPO) { $env:TERMBOT_REPO } else { 'maastor/termbot' }
 $ServerRepo = if ($env:TERMBOT_SERVER_REPO) { $env:TERMBOT_SERVER_REPO } else { 'maastor/local-grokbot' }
-$ServerRef = if ($env:TERMBOT_SERVER_REF) { $env:TERMBOT_SERVER_REF } else { 'main' }
+# The local-grokbot commit this termBot is verified against (server.pin; `npm run pin` updates it). TERMBOT_SERVER_REF=main takes the newest.
+$PinnedServerRef = '7154853608ee92b8ab2e4fdd4d32d5d2caa80ffb'
+$ServerRef = if ($env:TERMBOT_SERVER_REF) { $env:TERMBOT_SERVER_REF } else { $PinnedServerRef }
 $Root = if ($env:TERMBOT_ROOT) { $env:TERMBOT_ROOT } else { Join-Path $HOME '.termbot' }
 $Bin = Join-Path $Root 'bin'
 

@@ -37,7 +37,14 @@ async function exercise(home: string, label: string) {
   const p = new Pty({ cmd: [bin], env: { ...env, TERMBOT_ROOT: undefined, TERMBOT_HOME: undefined, XDG_CONFIG_HOME: undefined, XDG_STATE_HOME: undefined } });
   try {
     await p.waitFor(/Starting local-grokbot|termBot/, 30_000);
-    await p.waitFor(/Pick a bot to start chatting/, 60_000); // connected: the server's default bot is listed
+    // Fresh server + no coding-agent CLI on PATH: the first-run picker appears. Choose Mock (6 CLIs, all missing, then Mock).
+    await p.waitFor(/pick a brain for your bots|Pick a bot to start chatting/, 60_000);
+    if (p.screen().includes('pick a brain')) {
+      expect(p.screen()).toMatch(/No coding-agent CLIs found/);
+      await p.keys(...Array(6).fill(KEYS.down), KEYS.enter);
+      await p.waitFor(/Using the mock provider/, 8000);
+    }
+    await p.waitFor(/Pick a bot to start chatting/, 20_000); // connected: the server's default bot is listed
     expect(p.screen()).toContain('termBot');
     const st = spawnSync(bin, ['server', 'status'], { env, encoding: 'utf8' });
     expect(st.status, st.stdout).toBe(0);

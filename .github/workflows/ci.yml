@@ -15,7 +15,6 @@ concurrency:
 
 env:
   TERMBOT_NO_UPDATE_CHECK: '1'
-  SERVER_REF: main
 
 jobs:
   unit:
@@ -83,11 +82,15 @@ jobs:
         if: env.HAS_SERVER_TOKEN == 'true'
         with:
           path: termbot
+      - name: Server commit to test against (server.pin)
+        id: pin
+        if: env.HAS_SERVER_TOKEN == 'true'
+        run: echo "ref=$(grep -v '^#' termbot/server.pin | head -1)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         if: env.HAS_SERVER_TOKEN == 'true'
         with:
           repository: maastor/local-grokbot
-          ref: ${{ env.SERVER_REF }}
+          ref: ${{ steps.pin.outputs.ref }}
           token: ${{ secrets.SERVER_REPO_TOKEN }}
           path: local-grokbot
       - uses: actions/setup-node@v4

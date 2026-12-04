@@ -1,0 +1,3 @@
+# local-grokbot commit that this termBot is verified against (all server suites pass). Used by install.sh, install.ps1, CI and the release workflow.
+# Change it with: npm run pin -- <local-grokbot checkout> [ref]
+7154853608ee92b8ab2e4fdd4d32d5d2caa80ffb

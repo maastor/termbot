@@ -9,8 +9,8 @@ on:
   workflow_dispatch:
     inputs:
       server_ref:
-        description: local-grokbot ref to bundle
-        default: main
+        description: local-grokbot ref to bundle (default - the commit in server.pin)
+        default: ''
 
 permissions:
   contents: write
@@ -26,10 +26,13 @@ jobs:
           if [ "$HAS" != true ]; then echo "::error::Add the SERVER_REPO_TOKEN secret to bundle the server."; exit 1; fi
       - uses: actions/checkout@v4
         with: { path: termbot }
+      - name: Server commit to bundle (server.pin)
+        id: pin
+        run: echo "ref=$(grep -v '^#' termbot/server.pin | head -1)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: maastor/local-grokbot
-          ref: ${{ inputs.server_ref || 'main' }}
+          ref: ${{ inputs.server_ref || steps.pin.outputs.ref }}
           token: ${{ secrets.SERVER_REPO_TOKEN }}
           path: local-grokbot
       - uses: actions/setup-node@v4

@@ -28,6 +28,7 @@
     "test:integration": "vitest run -c vitest.integration.config.ts",
     "demo:seed": "tsx scripts/demo-seed.ts",
     "screenshots": "tsx scripts/screenshots.ts",
+    "pin": "tsx scripts/pin-server.ts",
     "test:e2e": "vitest run -c vitest.integration.config.ts test/e2e",
     "test:all": "npm run typecheck && npm test && npm run test:integration",
     "prepare": "tsc -p tsconfig.json",

@@ -25,7 +25,9 @@ NPM_CONFIG_UPDATE_NOTIFIER=false; export NPM_CONFIG_UPDATE_NOTIFIER
 
 REPO="${TERMBOT_REPO:-maastor/termbot}"
 SERVER_REPO="${TERMBOT_SERVER_REPO:-maastor/local-grokbot}"
-SERVER_REF="${TERMBOT_SERVER_REF:-main}"
+# The local-grokbot commit this termBot is verified against (server.pin; `npm run pin` updates it). TERMBOT_SERVER_REF=main takes the newest.
+PINNED_SERVER_REF="7154853608ee92b8ab2e4fdd4d32d5d2caa80ffb"
+SERVER_REF="${TERMBOT_SERVER_REF:-$PINNED_SERVER_REF}"
 ROOT="${TERMBOT_ROOT:-$HOME/.termbot}"
 SOURCE="${TERMBOT_SOURCE:-}"
 SERVER_SOURCE="${TERMBOT_SERVER_SOURCE:-}"
