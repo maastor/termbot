@@ -52,6 +52,8 @@ export function layout(m: Model): Layout {
 export const TILE_W = 14;
 export const TILE_H = 8; // 6 sprite rows + name + gap
 export const ROW_H = 2;
+/** Rows sit flush, like the mockup: the bold name line is the visual separator. */
+export const ROW_GAP = 0;
 
 export interface BotEntry { id: string; kind: 'tile' | 'row'; x: number; y: number; w: number; h: number; col?: number }
 export interface SectionHeader { name: string; y: number; count: number }
@@ -88,7 +90,7 @@ export function botsLayout(m: Model, width: number): BotsLayout {
   const q = m.filter.text.text.trim();
   if (m.filter.active || q) {
     let y = 0;
-    for (const a of m.agents.filter((a) => matchesFilter(a, q))) { entries.push({ id: a.id, kind: 'row', x: 0, y, w: width, h: ROW_H }); y += ROW_H + 1; }
+    for (const a of m.agents.filter((a) => matchesFilter(a, q))) { entries.push({ id: a.id, kind: 'row', x: 0, y, w: width, h: ROW_H }); y += ROW_H + ROW_GAP; }
     return { entries, headers, height: y, gridCols: 1, filtered: true, empty: !entries.length };
   }
   const gridCols = Math.max(1, Math.floor((width + 1) / TILE_W));
@@ -106,7 +108,7 @@ export function botsLayout(m: Model, width: number): BotsLayout {
     if (!members.length) continue;
     headers.push({ name: s, y, count: members.length });
     y += 2;
-    for (const a of members) { entries.push({ id: a.id, kind: 'row', x: 0, y, w: width, h: ROW_H }); y += ROW_H + 1; }
+    for (const a of members) { entries.push({ id: a.id, kind: 'row', x: 0, y, w: width, h: ROW_H }); y += ROW_H + ROW_GAP; }
     y += 0;
   }
   return { entries, headers, height: y, gridCols, filtered: false, empty: !m.agents.length };

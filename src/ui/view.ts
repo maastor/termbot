@@ -358,9 +358,10 @@ function drawChat(f: Frame, m: Model, r: Rect) {
   if (scroll > 0) {
     const below = Math.min(scroll, maxScroll);
     const label = ` ${ascii(m) ? 'v' : '↓'} ${below} more line${below === 1 ? '' : 's'} · end to jump down `;
-    const y = g.body.y + g.body.h - 1;
+    // Sits in the spacer row above the composer when there is one, so no transcript line is hidden.
+    const y = g.input.y - 1 > g.body.y + g.body.h - 1 ? g.input.y - 1 : g.body.y + g.body.h - 1;
     f.fill({ x: g.body.x, y, w: g.body.w, h: 1 }, { bg: C(t.bg) });
-    f.text(g.body.x + Math.max(0, Math.floor((g.body.w - width(label)) / 2)), y, label, { fg: C(t.accent), bg: C(t.raised) });
+    f.text(g.body.x + Math.max(0, Math.floor((g.body.w - width(label)) / 2)), y, label, { fg: C(t.dim) });
   }
   drawInput(f, m, g, agent);
 }
