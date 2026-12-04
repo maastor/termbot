@@ -206,3 +206,19 @@ next key arrive in one read, which no terminal can tell apart from alt+key. Boun
 Each message renders once per width/theme into a cache (60k entries), and the whole transcript is memoised on
 a cheap signature (ids, content lengths, statuses, width, theme, day). A 10,000-message chat costs ~4 ms per
 frame steady and ~370 ms to build once; 120 bots render in ~7 ms (p50). Numbers: TEST-REPORT.md.
+
+## 14. Install, bundled server and binaries
+
+`install.sh` / `install.ps1` put everything in `~/.termbot` (`app/`, `server/`, `data/`, `logs/`, `run/`, `bin/`,
+optionally `node/`, and `install.json`). Order of sources: a prebuilt release archive for the platform
+(Bun-compiled `termbot` and `local-grokbot` executables plus the web UI and skills), else an npm tarball or
+source (zip, tarball, checkout, or the private GitHub repo with a token / `gh auth token`), built with Node
+22.13+ or a checksum-verified private Node. New trees are staged in a temp dir and swapped in, so a failed
+upgrade leaves the old install working; the server is stopped first; data stays in `data/`.
+
+termBot itself (`src/server.ts`) starts the bundled server only when discovery finds nothing and no `--server`
+was given: detached, `HOST=127.0.0.1`, `DATA_DIR=~/.termbot/data`, port 7777–7787 (or
+`TERMBOT_SERVER_PORT`), log `~/.termbot/logs/server.log` (rotated at 5 MB), pid and URL in
+`run/server.json`. It waits for `/api/health`, connects, and never stops the server on exit (the web UI
+uses it). Why Bun and not Node SEA: the server is ESM with top-level await and reads `node:sqlite`; Bun
+compiles it as is and supports `node:sqlite`, while SEA needs a CommonJS single script.

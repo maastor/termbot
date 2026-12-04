@@ -47,6 +47,9 @@ Notify when a reply finishes or an approval is needed while the terminal is unfo
 .B \-\-no\-links
 Do not emit OSC 8 hyperlinks.
 .TP
+.B \-\-no\-autostart
+Never start the bundled server (same as TERMBOT_NO_AUTOSTART=1).
+.TP
 .B \-\-no\-update\-check
 Skip the once\-a\-day release check.
 .TP
@@ -64,6 +67,11 @@ Log render timings (frames, average, p50, p95, slowest) to the log file.
 Checks Node, the terminal (colour, Unicode, tmux), the config and state files, finds the
 server, checks its version, provider and data, the bot\-messaging feature and the live event
 stream. Prints a fix for every problem. Exits 1 if anything failed.
+.TP
+.B server start\fR|\fBstop\fR|\fBrestart\fR|\fBstatus\fR|\fBlogs\fR [\fB\-f\fR]
+Manage the bundled local\-grokbot installed by the installer in ~/.termbot. termbot starts it by itself
+when it finds no server (unless \fB\-\-no\-autostart\fR or a server URL is given) and leaves it running.
+\fBstatus\fR exits 0 when it is running and answering, 3 when stopped.
 .SH KEYS
 .SS Everywhere
 .TP
@@ -167,6 +175,12 @@ Approve, deny, decide later.
 .TP
 .B TERMBOT_URL
 Server URL (same as \-\-server). GROKBOT_URL is also read.
+.TP
+.B TERMBOT_ROOT
+Install folder for the bundled server and binaries (default ~/.termbot).
+.TP
+.B TERMBOT_SERVER_PORT
+Port for the bundled server (default: first free of 7777\(en7787).
 .TP
 .B TERMBOT_HOME
 Keep config, state and log in this one folder.

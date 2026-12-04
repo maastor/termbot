@@ -14,7 +14,21 @@ What termBot doesn't do yet, or does differently from the mockup and the web UI.
   (d2cfd8e) doesn't have `/api/llm/capabilities` yet, so termBot uses the older endpoints there: model per bot,
   context window per model, effort shown disabled ("needs a newer local-grokbot").
 
+- **Prebuilt binaries other than linux-x64.** Only the linux-x64 archive was built and tested end to end on
+  the box (install in a clean HOME, autostart, connect, uninstall). The other four are cross-compiled and
+  verified by the release workflow on native runners, which hasn't run yet (no tag pushed; it needs the
+  `SERVER_REPO_TOKEN` secret).
+- **install.ps1** has only been written against the docs; CI runs it on Windows (npm tarball path). The
+  binary path on Windows is covered by the release workflow only.
+- **No GitHub release exists yet**, so today the one-line installer always takes the source path (builds
+  termBot and the server from the private repos with your token; ~10 s with Node present).
+
 ## Behaviour gaps
+
+- **Binaries are big** (~100 MB each for termBot and the server, ~100 MB per archive compressed) because each
+  carries the Bun runtime. `bwrap` and the coding-agent CLIs are not bundled.
+- **Onboarding needs `/api/cli`** (local-grokbot with CLI providers). On main d2cfd8e it is skipped and the
+  mock provider stays until you add a key in the web UI or 7 Settings.
 
 - **Per-chat equals per-bot.** local-grokbot has one chat per bot, so "this chat" and "this bot" only differ in
   which layer is written (the chat layer sits on top).

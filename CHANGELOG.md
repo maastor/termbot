@@ -23,6 +23,16 @@ First release.
 - Tests: unit and snapshot, integration against a real server, pty e2e, install, 10k-message and 120-bot
   performance; CI on Linux, macOS and Windows.
 
+- One-line installers (`install.sh`, `install.ps1`): prebuilt self-contained binaries from the GitHub release
+  (termBot and the server compiled with Bun, no Node.js needed) or a source/npm install with a private Node;
+  PATH setup, upgrade in place, `--uninstall`, offline installs from the handoff zips.
+- termBot starts the bundled server when it finds none ("Starting local-grokbot…"), and leaves it running for
+  the web UI; `termbot server start|stop|restart|status|logs`, `--no-autostart`.
+- First-run onboarding: pick a detected coding-agent CLI (claude, cursor-agent, gemini, codex, grok, agy) or
+  the mock provider.
+- `termbot doctor` checks the install and the bundled server.
+- Release workflow for linux-x64/arm64, darwin-arm64/x64 and windows-x64, verified on native runners.
+
 ### Changed
 - Renamed from grokbot-tui to termBot. `GROKBOT_TUI_*`, `GROKBOT_URL` and the old config folders are still read.
 
