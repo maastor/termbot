@@ -197,3 +197,17 @@ describe('mouse', () => {
     void before;
   });
 });
+
+describe('views (regression: 4 then n created a bot instead of a memory)', () => {
+  it('switching to a panel view focuses the panel so its keys apply', () => {
+    let m!: Model;
+    m = onlineModel([A, B]);
+    const ctx = fakeCtx(() => m);
+    update(m, { type: 'key', key: key('4', {}, '4') }, ctx);
+    expect(m.view).toBe('memory');
+    update(m, { type: 'key', key: key('n', {}, 'n') }, ctx);
+    const o = m.overlays.at(-1);
+    expect(o?.kind).toBe('form');
+    expect((o as { title: string }).title).not.toMatch(/New bot/);
+  });
+});

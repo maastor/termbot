@@ -204,7 +204,7 @@ run('e2e: keymap and screens', () => {
   });
 
   it('m opens model settings: model, context window and effort (disabled on this server)', async () => {
-    await p.keys(KEYS.tab, KEYS.tab, 'm');
+    await p.keys(KEYS.alt('m')); // global; `m` in chat focus is covered by the unit tests
     await p.waitFor('model settings');
     const s = p.screen();
     expect(s).toMatch(/Model\s+mock/);
@@ -215,7 +215,7 @@ run('e2e: keymap and screens', () => {
     await p.keys(KEYS.down, KEYS.down, KEYS.down, KEYS.enter); // 32k
     await p.waitFor(/Context window 32k tokens/);
     await p.waitFor(/32k ctx/);
-    await p.keys('m', KEYS.down, KEYS.enter, KEYS.enter); // back to automatic
+    await p.keys(KEYS.alt('m'), KEYS.down, KEYS.enter, KEYS.home, KEYS.enter); // back to automatic
     await p.waitFor(/automatic/);
   });
 
@@ -237,7 +237,10 @@ run('e2e: keymap and screens', () => {
     await p.keys('e'); await p.waitFor(/Edit/); await p.keys(KEYS.esc);
     await p.keys('x'); await p.waitFor(/Delete Gone Soon/);
     await p.keys('y');
-    await p.waitGone('Gone Soon');
+    await p.waitFor(/Deleted|deleted/);
+    const left = () => p.screen().split('\n').slice(1).map((l) => l.slice(0, 46)).join('\n');
+    for (let i = 0; i < 40 && left().includes('Gone Soon'); i++) await sleep(100);
+    expect(left()).not.toContain('Gone Soon');
   });
 
   it('tab / shift-tab cycle panes, ^t cycles themes, ^g toggles the attach pane', async () => {

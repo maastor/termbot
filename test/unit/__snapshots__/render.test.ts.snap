@@ -14,9 +14,9 @@ exports[`render snapshots > approval overlay and inline approval bar 1`] = `
 │    ⚠1 Shopping ★       Research        │  ───────────────────────────────── Today ─────────────────────────────────  │
 │                                        │                                                                             │
 │  PERSONAL ORGANIZATION                 │                                                              12:50 PM  You  │
-│                                        │                                    Find me an espresso machine under £400   │
-│  ▄▄▀▀▄▄ Calendar╭─ Pending approvals (1) ──────────────────────────────────────────────────────────╮                 │
-│  █▀▀▀▀█ Dentist │                                                                                  │ ✓ done · 1.2s   │
+│  ▄▄▀▀▄▄ Calendar             12:00 PM  │                                    Find me an espresso machine under £400   │
+│  █▀▀▀▀█ Dentist ╭─ Pending approvals (1) ──────────────────────────────────────────────────────────╮                 │
+│                 │                                                                                  │ ✓ done · 1.2s   │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
@@ -53,9 +53,9 @@ exports[`render snapshots > ascii + no colour keeps the layout and uses no box o
 |     Shopping *         Research        |  --------------------------------- Today ---------------------------------  |
 |                                        |                                                                             |
 |  PERSONAL ORGANIZATION                 |                                                              12:50 PM  You  |
-|                                        |                                    Find me an espresso machine under £400   |
-|    ^^   Calendar             12:00 PM  |                                                                             |
-|  %^%%^% Dentist moved to 14:30      ●  |   > > web_search  espresso under 400                        v done · 1.2s   |
+|    ^^   Calendar             12:00 PM  |                                    Find me an espresso machine under £400   |
+|  %^%%^% Dentist moved to 14:30      ●  |                                                                             |
+|                                        |   > > web_search  espresso under 400                        v done · 1.2s   |
 |                                        |                                                                             |
 |                                        |  Shopping  12:50 PM · grok-4                                                |
 |                                        |  Here are three:                                                            |
@@ -92,9 +92,9 @@ exports[`render snapshots > bot list only (nothing open) 1`] = `
 │     Shopping  ★        Research        │                                                                             │
 │                                        │                                   ▄▄▄▄▄▄                                    │
 │  PERSONAL ORGANIZATION                 │                                 ▄▀█▀▀▀▀▀▀▄                                  │
-│                                        │                                 █▀█▀███▀██                                  │
-│  ▄▄▀▀▄▄ Calendar             12:00 PM  │                                 █▀██▀███▀█                                  │
-│  █▀▀▀▀█ Dentist moved to 14:30      ●  │                                 ███▀▀▀▀███                                  │
+│  ▄▄▀▀▄▄ Calendar             12:00 PM  │                                 █▀█▀███▀██                                  │
+│  █▀▀▀▀█ Dentist moved to 14:30      ●  │                                 █▀██▀███▀█                                  │
+│                                        │                                 ███▀▀▀▀███                                  │
 │                                        │                                 ▀▀▀▀▀▀▀▀▀▀                                  │
 │                                        │                                                                             │
 │                                        │                                                                             │
@@ -131,9 +131,9 @@ exports[`render snapshots > bot-to-bot cards: outgoing, incoming and reply 1`] =
 │     Shopping ★         Research        │  ───────────────────────────────── Today ─────────────────────────────────  │
 │                                        │                                                                             │
 │  PERSONAL ORGANIZATION                 │                                                              11:43 AM  You  │
-│                                        │                                           ask Shopping: cheapest Bambino?   │
-│  ▄▄▀▀▄▄ Calendar             12:00 PM  │                                                                             │
-│  █▀▀▀▀█ Dentist moved to 14:30      ●  │  ▎ ▄▀██▀▄ Research → Shopping                         ✓ replied  12:59 PM   │
+│  ▄▄▀▀▄▄ Calendar             12:00 PM  │                                           ask Shopping: cheapest Bambino?   │
+│  █▀▀▀▀█ Dentist moved to 14:30      ●  │                                                                             │
+│                                        │  ▎ ▄▀██▀▄ Research → Shopping                         ✓ replied  12:59 PM   │
 │                                        │  ▎ █▀██▀█ cheapest Bambino?                                                 │
 │                                        │  ▎        ▸ reply from Shopping  £279 at Currys                             │
 │                                        │  ▎                                                                          │
@@ -209,9 +209,9 @@ exports[`render snapshots > command palette 1`] = `
 │     Shopping  ★       │                                                                      │                       │
 │                       ╰───────────────────────────────────────── ↑↓ · enter run · esc close ─╯                       │
 │  PERSONAL ORGANIZATION                 │                                 ▄▀█▀▀▀▀▀▀▄                                  │
-│                                        │                                 █▀█▀███▀██                                  │
-│  ▄▄▀▀▄▄ Calendar             12:00 PM  │                                 █▀██▀███▀█                                  │
-│  █▀▀▀▀█ Dentist moved to 14:30      ●  │                                 ███▀▀▀▀███                                  │
+│  ▄▄▀▀▄▄ Calendar             12:00 PM  │                                 █▀█▀███▀██                                  │
+│  █▀▀▀▀█ Dentist moved to 14:30      ●  │                                 █▀██▀███▀█                                  │
+│                                        │                                 ███▀▀▀▀███                                  │
 │                                        │                                 ▀▀▀▀▀▀▀▀▀▀                                  │
 │                                        │                                                                             │
 │                                        │                                                                             │
@@ -248,9 +248,9 @@ exports[`render snapshots > help overlay 1`] = `
 │     Shopping │   tab         Next pane                                                                │────────────  │
 │              │   S-tab       Previous pane                                                            │              │
 │  PERSONAL ORG│   :           Command palette                                                          │2:50 PM  You  │
-│              │   ?           This help                                                                │ under £400   │
-│  ▄▄▀▀▄▄ Calen│   1–7         Chat, Tasks, Routines, Memory, Skills, Files, Settings                   │              │
-│  █▀▀▀▀█ Denti│                                                                                        │done · 1.2s   │
+│  ▄▄▀▀▄▄ Calen│   ?           This help                                                                │ under £400   │
+│  █▀▀▀▀█ Denti│   1–7         Chat, Tasks, Routines, Memory, Skills, Files, Settings                   │              │
+│              │                                                                                        │done · 1.2s   │
 │              │ Bots list                                                                              │              │
 │              │   ↑↓ jk       Move                                                                     │              │
 │              │   ←→ hl       Move in the pinned grid                                                  │              │
@@ -287,9 +287,9 @@ exports[`render snapshots > main view with grid, sections, unread and an open ch
 │     Shopping ★         Research        │  ───────────────────────────────── Today ─────────────────────────────────  │
 │                                        │                                                                             │
 │  PERSONAL ORGANIZATION                 │                                                              12:50 PM  You  │
-│                                        │                                    Find me an espresso machine under £400   │
-│  ▄▄▀▀▄▄ Calendar             12:00 PM  │                                                                             │
-│  █▀▀▀▀█ Dentist moved to 14:30      ●  │   ▸ ⌕ web_search  espresso under 400                        ✓ done · 1.2s   │
+│  ▄▄▀▀▄▄ Calendar             12:00 PM  │                                    Find me an espresso machine under £400   │
+│  █▀▀▀▀█ Dentist moved to 14:30      ●  │                                                                             │
+│                                        │   ▸ ⌕ web_search  espresso under 400                        ✓ done · 1.2s   │
 │                                        │                                                                             │
 │                                        │  Shopping  12:50 PM · grok-4                                                │
 │                                        │  Here are three:                                                            │

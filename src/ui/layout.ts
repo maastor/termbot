@@ -107,9 +107,9 @@ export function botsLayout(m: Model, width: number): BotsLayout {
     const members = m.agents.filter((a) => !pinnedSet.has(a.id) && sectionOf(m, a.id) === s);
     if (!members.length) continue;
     headers.push({ name: s, y, count: members.length });
-    y += 2;
+    y += 1; // like the mockup: rows start right under the section label, a blank line ends the section
     for (const a of members) { entries.push({ id: a.id, kind: 'row', x: 0, y, w: width, h: ROW_H }); y += ROW_H + ROW_GAP; }
-    y += 0;
+    y += 1;
   }
   return { entries, headers, height: y, gridCols, filtered: false, empty: !m.agents.length };
 }

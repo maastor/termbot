@@ -722,7 +722,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     m.view = v;
     m.panels.idx = 0; m.panels.scroll = 0;
     if (v === 'chat') { if (m.focus === 'bots' && m.cols < 100) m.focus = 'input'; }
-    else { if (m.focus === 'input' || m.cols < 100) m.focus = 'chat'; loadPanel(m, ctx); }
+    else { m.focus = 'chat'; loadPanel(m, ctx); } // asking for a panel puts the keys there (n, e, x… act on it)
     return;
   }
   if (a.startsWith('open:')) { openAgent(m, a.slice(5), ctx); return; }
@@ -1161,6 +1161,8 @@ function overlayKey(m: Model, k: Key, ctx: Ctx) {
     case 'picker':
       if (k.id === 'up' || k.id === 'k') o.idx = Math.max(0, o.idx - 1);
       else if (k.id === 'down' || k.id === 'j') o.idx = Math.min(o.items.length - 1, o.idx + 1);
+      else if (k.id === 'home' || k.id === 'g') o.idx = 0;
+      else if (k.id === 'end' || k.id === 'G') o.idx = o.items.length - 1;
       else if (k.id === 'enter') { const it = o.items[o.idx]; if (it?.disabled) { toast(m, `${it.label.split(/\s{2,}/)[0].trim()}: ${it.disabled}`, 'info'); return; } close(); if (it) o.pick(it.value); }
       return;
     case 'form': {
