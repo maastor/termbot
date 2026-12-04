@@ -1,0 +1,111 @@
+import type { Agent, AgentMessage, Approval, Health, Memory, Page, Providers, Routine, Settings, Skill, Task, WorkspaceView } from './types.js';
+
+export class ApiError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) { super(message); this.name = 'ApiError'; }
+  get offline() { return this.status === 0; }
+}
+
+export interface ClientOpts { baseUrl: string; timeoutMs?: number; fetchImpl?: typeof fetch; userAgent?: string }
+
+/** Minimum server version this client understands (the /api/health handshake checks it). */
+export const MIN_SERVER = '0.1.0';
+
+export function cmpVersion(a: string, b: string): number {
+  const pa = a.split(/[.-]/).map((x) => parseInt(x, 10) || 0), pb = b.split(/[.-]/).map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < 3; i++) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
+  return 0;
+}
+
+/**
+ * Typed client for local-grokbot. Every call sends `x-grokbot: 1` (the server's CSRF marker) and JSON
+ * bodies; errors become ApiError with the server's `code` and message, or status 0 when unreachable.
+ */
+export class Api {
+  readonly base: string;
+  private f: typeof fetch;
+  constructor(private o: ClientOpts) {
+    this.base = o.baseUrl.replace(/\/+$/, '');
+    this.f = o.fetchImpl ?? fetch;
+  }
+
+  async req<T>(method: string, path: string, body?: unknown, opts: { timeoutMs?: number; raw?: boolean } = {}): Promise<T> {
+    const headers: Record<string, string> = { 'x-grokbot': '1', accept: 'application/json' };
+    if (this.o.userAgent) headers['user-agent'] = this.o.userAgent;
+    if (body !== undefined) headers['content-type'] = 'application/json';
+    let res: Response;
+    try {
+      res = await this.f(this.base + path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(opts.timeoutMs ?? this.o.timeoutMs ?? 15_000) });
+    } catch (e: any) {
+      const reason = e?.name === 'TimeoutError' ? 'timed out' : e?.cause?.code === 'ECONNREFUSED' ? 'connection refused' : e?.cause?.code ?? e?.message ?? 'network error';
+      throw new ApiError(0, 'offline', `Can't reach ${this.base} (${reason})`);
+    }
+    const text = await res.text();
+    let data: any = undefined;
+    try { data = text ? JSON.parse(text) : undefined; } catch { /* non-JSON */ }
+    if (!res.ok) {
+      const msg = data?.error ?? data?.message ?? (text.slice(0, 200) || res.statusText);
+      throw new ApiError(res.status, data?.code ?? `http_${res.status}`, String(msg));
+    }
+    return (data ?? (text as unknown)) as T;
+  }
+  get = <T>(p: string, o?: { timeoutMs?: number }) => this.req<T>('GET', p, undefined, o);
+  post = <T>(p: string, b: unknown = {}) => this.req<T>('POST', p, b);
+  put = <T>(p: string, b: unknown = {}) => this.req<T>('PUT', p, b);
+  patch = <T>(p: string, b: unknown = {}) => this.req<T>('PATCH', p, b);
+  del = <T>(p: string) => this.req<T>('DELETE', p);
+
+  health = (timeoutMs = 4000) => this.get<Health>('/api/health', { timeoutMs });
+  agents = () => this.get<Agent[]>('/api/agents');
+  createAgent = (a: Partial<Agent> & { name: string }) => this.post<Agent>('/api/agents', a);
+  updateAgent = (id: string, a: Partial<Agent>) => this.patch<Agent>(`/api/agents/${enc(id)}`, a);
+  deleteAgent = (id: string) => this.del<{ ok: true }>(`/api/agents/${enc(id)}`);
+  page = (id: string, o: { before?: string; limit?: number } = {}) =>
+    this.get<Page>(`/api/agents/${enc(id)}/messages/page?${new URLSearchParams({ ...(o.before ? { before: o.before } : {}), ...(o.limit ? { limit: String(o.limit) } : {}) })}`);
+  send = (id: string, content: string, attachments?: { type: 'image'; name?: string; dataUrl: string }[]) =>
+    this.post<{ ok: true; threadId: string }>(`/api/agents/${enc(id)}/messages`, { content, ...(attachments?.length ? { attachments } : {}) });
+  stop = (id: string) => this.post<{ stopped: boolean }>(`/api/agents/${enc(id)}/stop`);
+  clear = (id: string) => this.del<{ ok: true }>(`/api/agents/${enc(id)}/messages`);
+  approvals = () => this.get<Approval[]>('/api/approvals');
+  decide = (id: string, approved: boolean) => this.post<{ ok: true }>(`/api/approvals/${enc(id)}`, { approved });
+  tasks = (agentId?: string) => this.get<Task[]>(`/api/tasks${agentId ? `?agentId=${enc(agentId)}` : ''}`);
+  task = (id: string) => this.get<Task & { messages: unknown[] }>(`/api/tasks/${enc(id)}`);
+  createTask = (agentId: string, prompt: string, title?: string) => this.post<{ id: string }>('/api/tasks', { agentId, prompt, ...(title ? { title } : {}) });
+  cancelTask = (id: string) => this.post<{ ok: boolean }>(`/api/tasks/${enc(id)}/cancel`);
+  routines = (agentId?: string) => this.get<Routine[]>(`/api/routines${agentId ? `?agentId=${enc(agentId)}` : ''}`);
+  createRoutine = (r: { agentId: string; name: string; cron: string; prompt: string; enabled?: boolean }) => this.post<Routine>('/api/routines', r);
+  updateRoutine = (id: string, r: Partial<Pick<Routine, 'name' | 'cron' | 'prompt' | 'enabled'>>) => this.patch<Routine>(`/api/routines/${enc(id)}`, r);
+  deleteRoutine = (id: string) => this.del<{ ok: true }>(`/api/routines/${enc(id)}`);
+  runRoutine = (id: string) => this.post<unknown>(`/api/routines/${enc(id)}/run`);
+  memory = (agentId?: string) => this.get<Memory[]>(`/api/memory${agentId ? `?agentId=${enc(agentId)}` : ''}`);
+  addMemory = (content: string, agentId: string | null) => this.post<Memory>('/api/memory', { content, agentId });
+  editMemory = (id: string, content: string) => this.patch<Memory>(`/api/memory/${enc(id)}`, { content });
+  deleteMemory = (id: string) => this.del<{ ok: true }>(`/api/memory/${enc(id)}`);
+  skills = () => this.get<Skill[]>('/api/skills');
+  saveSkill = (name: string, description: string, body: string) => this.put<Skill>(`/api/skills/${enc(name)}`, { description, body });
+  deleteSkill = (name: string) => this.del<{ ok: true }>(`/api/skills/${enc(name)}`);
+  workspace = (path = '.') => this.get<WorkspaceView>(`/api/workspace?path=${enc(path)}`);
+  deleteFile = (path: string) => this.del<{ ok: true }>(`/api/files?path=${enc(path)}`);
+  settings = () => this.get<Settings>('/api/settings');
+  putSettings = (s: Record<string, unknown>) => this.put<Settings>('/api/settings', s);
+  providers = () => this.get<Providers>('/api/providers');
+  putProvider = (id: string, b: { apiKey?: string; clearApiKey?: boolean; baseUrl?: string }) => this.put<unknown>(`/api/providers/${enc(id)}`, b);
+  testProvider = (provider?: string, model?: string) => this.post<{ ok: boolean; error?: string; [k: string]: unknown }>('/api/providers/test', { ...(provider ? { provider } : {}), ...(model ? { model } : {}) });
+  providerModels = (id: string) => this.get<{ models: string[] } | string[]>(`/api/providers/${enc(id)}/models`);
+
+  /** Agent messaging is an optional server feature; `null` means this server doesn't have it. */
+  async agentMessages(o: { agentId?: string; limit?: number } = {}): Promise<{ messages: AgentMessage[]; unread: Record<string, number> } | null> {
+    try {
+      const q = new URLSearchParams({ ...(o.agentId ? { agentId: o.agentId } : {}), limit: String(o.limit ?? 500) });
+      return await this.get<{ messages: AgentMessage[]; unread: Record<string, number> }>(`/api/agent-messages?${q}`);
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 404 || e.status === 405)) return null;
+      throw e;
+    }
+  }
+  agentUnread = () => this.get<Record<string, number>>('/api/agent-messages/unread');
+  markAgentRead = (agentId: string) => this.post<{ marked: number; unread: Record<string, number> }>('/api/agent-messages/read', { agentId });
+  messagingPolicy = (id: string) => this.get<{ accept: 'all' | 'chosen' | 'none'; allowFrom: string[] }>(`/api/agents/${enc(id)}/messaging`);
+  putMessagingPolicy = (id: string, p: { accept: 'all' | 'chosen' | 'none'; allowFrom?: string[] }) => this.put<unknown>(`/api/agents/${enc(id)}/messaging`, p);
+}
+
+const enc = encodeURIComponent;

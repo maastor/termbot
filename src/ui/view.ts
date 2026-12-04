@@ -1,0 +1,497 @@
+import type { Agent, Approval } from '../api/types.js';
+import { Frame, type Rect } from '../term/frame.js';
+import type { Line, Style } from '../term/style.js';
+import { truncate, width } from '../term/width.js';
+import { hints, type KeyCtx } from '../state/keymap.js';
+import { DEFAULT_CHAT, thread, VIEWS, type Model } from '../state/model.js';
+import { avatarLines } from './avatar.js';
+import { shortWhen, SPINNER, SPINNER_ASCII } from './format.js';
+import { botsLayout, layout, MIN_COLS, MIN_ROWS, ROW_H, type Layout } from './layout.js';
+import { drawOverlay } from './overlays.js';
+import { drawPanel } from './panels.js';
+import { buildTranscript, type Transcript } from './transcript.js';
+import { clipLine, lineWidth, wrap } from './wrap.js';
+import type { Theme } from './theme.js';
+
+export const spriteMode = (m: Model): 'color' | 'ascii' => (m.cfg.avatars === 'ascii' || !m.caps.unicode || m.caps.color === 0 ? 'ascii' : m.cfg.avatars === 'color' ? 'color' : 'color');
+export const ascii = (m: Model) => !m.caps.unicode;
+const C = (c: string) => c || undefined;
+
+export function keyCtx(m: Model): KeyCtx {
+  if (m.view !== 'chat' && m.focus !== 'bots') return 'panel';
+  if (m.focus === 'input' && pendingForOpen(m)) return 'approval';
+  return m.focus;
+}
+
+export function pendingForOpen(m: Model): Approval | null {
+  if (!m.openId || m.view !== 'chat') return null;
+  return m.approvals.find((a) => a.agentId === m.openId && a.threadId === thread(m.openId) && !m.dismissedApprovals.has(a.id)) ?? null;
+}
+
+export const unreadOf = (m: Model, id: string) => (m.unread[id] ?? 0) + (m.agentUnread[id] ?? 0);
+export function unreadTotal(m: Model) { return m.agents.reduce((a, x) => a + unreadOf(m, x.id), 0); }
+
+// ---- chat geometry (shared with update for paging and mouse) -------------------------------------
+export interface ChatGeom { header: Rect; tabs: number; body: Rect; input: Rect; bigAvatar: boolean; inputLines: Line[]; inputCursor: { x: number; y: number } | null }
+
+export function inputLayout(m: Model, w: number, agent: Agent | undefined): { lines: Line[]; cursor: { x: number; y: number } } {
+  const t = m.theme;
+  const text = m.input.text;
+  const inner = Math.max(4, w - 4);
+  if (!text) return { lines: [[{ text: `Message ${agent?.name ?? ''}`, style: { fg: C(t.faint), dim: !t.faint } }]], cursor: { x: 0, y: 0 } };
+  // Wrap by characters (keeping the cursor mapping exact): split on \n, then hard-wrap each line.
+  const lines: Line[] = [];
+  let cur = { x: 0, y: 0 };
+  let idx = 0;
+  for (const raw of text.split('\n')) {
+    let row = '';
+    let col = 0;
+    const chars = Array.from(raw);
+    if (!chars.length && m.input.cursor === idx) cur = { x: 0, y: lines.length };
+    for (const ch of chars) {
+      const cw = width(ch) || 1;
+      if (col + cw > inner) { lines.push([{ text: row, style: { fg: C(t.strong) } }]); row = ''; col = 0; }
+      if (idx === m.input.cursor) cur = { x: col, y: lines.length };
+      row += ch; col += cw; idx += ch.length;
+    }
+    if (idx === m.input.cursor) cur = { x: col, y: lines.length };
+    lines.push([{ text: row, style: { fg: C(t.strong) } }]);
+    idx += 1; // the \n
+  }
+  return { lines, cursor: cur };
+}
+
+export function chatGeom(m: Model, r: Rect): ChatGeom {
+  const agent = m.agents.find((a) => a.id === m.openId);
+  const bigAvatar = r.h >= 30 && r.w >= 40;
+  const headerH = bigAvatar ? 7 : 3;
+  const header = { x: r.x, y: r.y, w: r.w, h: headerH };
+  const tabs = r.y + headerH;
+  const il = inputLayout(m, r.w - 2, agent);
+  const maxInput = Math.max(1, Math.min(8, Math.floor(r.h / 4)));
+  const shown = Math.min(maxInput, il.lines.length);
+  const pending = pendingForOpen(m);
+  const ih = pending ? 4 : shown + 2;
+  const input = { x: r.x + 1, y: r.y + r.h - ih, w: r.w - 2, h: ih };
+  const body = { x: r.x + 2, y: tabs + 1, w: r.w - 4, h: Math.max(1, input.y - tabs - 1) };
+  // scroll the composer so the cursor stays visible
+  const start = Math.max(0, Math.min(il.lines.length - shown, il.cursor.y - shown + 1));
+  const lines = il.lines.slice(start, start + shown);
+  const inputCursor = m.focus === 'input' && !pending ? { x: input.x + 2 + il.cursor.x, y: input.y + 1 + il.cursor.y - start } : null;
+  return { header, tabs, body, input, bigAvatar, inputLines: lines, inputCursor };
+}
+
+export function transcriptOf(m: Model, agentId: string, w: number): Transcript {
+  const agent = m.agents.find((a) => a.id === agentId)!;
+  const th = m.threads[agentId];
+  return buildTranscript(th?.messages ?? [], {
+    theme: m.theme, width: w, agent, agentsById: new Map(m.agents.map((a) => [a.id, a])), sentBy: new Map(m.agentMessages.filter((r) => r.senderMessageId).map((r) => [r.senderMessageId!, r])), expanded: m.chat[agentId]?.expanded ?? {},
+    running: m.running.has(thread(agentId)), frame: m.frame, now: m.now, ascii: ascii(m), spriteMode: spriteMode(m),
+  });
+}
+
+// ---- the whole screen --------------------------------------------------------------------------------
+export function view(m: Model): Frame {
+  const t = m.theme;
+  const f = new Frame(m.cols, m.rows, { bg: C(t.bg), fg: C(t.fg) });
+  const L = layout(m);
+  if (L.tooSmall) { tooSmall(f, m); return f; }
+  if (m.conn.state !== 'online' && !m.conn.everOnline) { connectionScreen(f, m); drawOverlays(f, m); return f; }
+  f.box(L.frame, { fg: C(t.frame), bg: C(t.bg) }, { ascii: ascii(m) });
+  if (L.left) drawBots(f, m, L.left, L);
+  if (L.rule !== null) {
+    for (let y = L.frame.y + 1; y < L.footer.y; y++) f.text(L.rule, y, ascii(m) ? '|' : '│', { fg: C(t.rule) });
+    if (!ascii(m)) f.text(L.rule, L.frame.y, '┬', { fg: C(t.frame) });
+  }
+  if (L.right) {
+    if (!m.openId) emptyRight(f, m, L.right);
+    else if (m.view === 'chat') drawChat(f, m, L.right);
+    else drawPanel(f, m, L.right, chatHeaderH(L.right));
+  }
+  if (L.attach && L.attachRule !== null) {
+    for (let y = L.frame.y + 1; y < L.footer.y; y++) f.text(L.attachRule, y, ascii(m) ? '|' : '│', { fg: C(t.rule) });
+    drawAttach(f, m, L.attach);
+  }
+  drawFooter(f, m, L);
+  drawOverlays(f, m);
+  return f;
+}
+
+const chatHeaderH = (r: Rect) => (r.h >= 30 && r.w >= 40 ? 7 : 3);
+
+function drawOverlays(f: Frame, m: Model) {
+  for (let i = 0; i < m.overlays.length; i++) drawOverlay(f, m, m.overlays[i], i === m.overlays.length - 1);
+  if (m.toast && m.now - m.toast.at < 4000) {
+    const t = m.theme;
+    const color = m.toast.kind === 'error' ? t.err : m.toast.kind === 'ok' ? t.ok : t.accent;
+    const icon = m.toast.kind === 'error' ? (ascii(m) ? '!' : '✕') : m.toast.kind === 'ok' ? (ascii(m) ? '*' : '✓') : (ascii(m) ? 'i' : '●');
+    const text = truncate(m.toast.text, Math.max(10, m.cols - 12));
+    const w = width(text) + 6;
+    const x = Math.max(1, m.cols - w - 2), y = 0;
+    const st: Style = { bg: C(t.raised), fg: C(t.strong) };
+    f.fill({ x, y, w, h: 1 }, st);
+    f.line(x, y, [{ text: ` ${icon} `, style: { ...st, fg: C(color), bold: true } }, { text, style: st }, { text: '  ', style: st }], w);
+  }
+}
+
+function tooSmall(f: Frame, m: Model) {
+  const t = m.theme;
+  const msg = [`Terminal too small`, `${m.cols}×${m.rows} — needs at least ${MIN_COLS}×${MIN_ROWS}`, 'Make the window bigger or the font smaller.'];
+  const y0 = Math.max(0, Math.floor(m.rows / 2) - 2);
+  msg.forEach((s, i) => { const tx = truncate(s, m.cols); f.text(Math.max(0, Math.floor((m.cols - width(tx)) / 2)), y0 + i, tx, i ? { fg: C(t.dim) } : { fg: C(t.strong), bold: true }); });
+}
+
+// ---- left pane -------------------------------------------------------------------------------------------
+function drawBots(f: Frame, m: Model, r: Rect, L: Layout) {
+  const t = m.theme;
+  const pad = 2;
+  const inner = { x: r.x + pad, y: r.y, w: r.w - pad * 2, h: r.h };
+  // header
+  const total = unreadTotal(m);
+  if (m.filter.active || m.filter.text.text) {
+    const q = m.filter.text.text;
+    f.text(inner.x, inner.y + 1, '/ ', { fg: C(t.accent), bold: true });
+    f.text(inner.x + 2, inner.y + 1, q || 'filter bots…', q ? { fg: C(t.strong) } : { fg: C(t.faint) }, inner.w - 2);
+    if (m.filter.active) f.cursor = { x: inner.x + 2 + width(q.slice(0, m.filter.text.cursor)), y: inner.y + 1 };
+  } else {
+    f.text(inner.x, inner.y + 1, 'Grok Bot', { fg: C(t.strong), bold: true });
+    const right = total ? `${total} unread` : L.single ? connLabel(m).text : '';
+    if (right) f.text(inner.x + inner.w - width(right), inner.y + 1, right, total ? { fg: C(t.dim) } : { fg: C(connLabel(m).color) });
+  }
+  const list = { x: inner.x, y: inner.y + 3, w: inner.w, h: r.h - 4 };
+  const bl = botsLayout(m, list.w);
+  // keep the cursor visible
+  const cur = bl.entries.find((e) => e.id === m.botCursor);
+  const scroll = Math.max(0, Math.min(m.botScroll, Math.max(0, bl.height - list.h)));
+  const vis = (y: number) => y - scroll;
+  if (bl.empty) {
+    const msg = bl.filtered ? 'No bots match.' : 'No bots yet — press n to create one.';
+    f.text(list.x, list.y + 1, truncate(msg, list.w), { fg: C(t.dim) });
+  }
+  for (const h of bl.headers) {
+    const y = list.y + vis(h.y);
+    if (y < list.y || y >= list.y + list.h) continue;
+    f.text(list.x, y, truncate(h.name.toUpperCase(), list.w - 4), { fg: C(t.dim), bold: true });
+  }
+  for (const e of bl.entries) {
+    const a = m.agents.find((x) => x.id === e.id);
+    if (!a) continue;
+    const y = list.y + vis(e.y);
+    if (y + e.h <= list.y || y >= list.y + list.h) continue;
+    const clip = { top: list.y, bottom: list.y + list.h };
+    if (e.kind === 'tile') drawTile(f, m, a, { x: list.x + e.x, y, w: e.w, h: e.h }, clip, e.id === m.botCursor);
+    else drawRow(f, m, a, { x: list.x, y, w: list.w, h: ROW_H }, clip, e.id === m.botCursor);
+  }
+  // scrollbar
+  if (bl.height > list.h) {
+    const th = Math.max(1, Math.round((list.h * list.h) / bl.height));
+    const ty = Math.round((scroll / Math.max(1, bl.height - list.h)) * (list.h - th));
+    for (let i = 0; i < list.h; i++) f.text(r.x + r.w - 1, list.y + i, i >= ty && i < ty + th ? (ascii(m) ? '#' : '┃') : ' ', { fg: C(t.faint) });
+  }
+  void cur;
+}
+
+function badges(m: Model, a: Agent): Line {
+  const t = m.theme;
+  const out: Line = [];
+  const n = m.approvals.filter((x) => x.agentId === a.id).length;
+  if (n) out.push({ text: `${ascii(m) ? '!' : '⚠'}${n} `, style: { fg: C(t.warn), bold: true } });
+  if (m.running.has(thread(a.id))) out.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} `, style: { fg: C(t.running) } });
+  return out;
+}
+
+function drawTile(f: Frame, m: Model, a: Agent, r: Rect, clip: { top: number; bottom: number }, selected: boolean) {
+  const t = m.theme;
+  const sp = avatarLines(a, t.bg || '#000000', spriteMode(m)).big;
+  const sx = r.x + Math.max(0, Math.floor((r.w - 12) / 2));
+  sp.forEach((l, i) => { const y = r.y + i; if (y >= clip.top && y < clip.bottom) f.line(sx, y, l, 12); });
+  const unread = unreadOf(m, a.id);
+  if (unread && r.y >= clip.top) f.text(sx + 12, r.y, '●', { fg: C(t.unread) });
+  const star = m.local.primary === a.id ? (ascii(m) ? '*' : '★') : '';
+  const b = badges(m, a);
+  const bw = lineWidth(b);
+  const labelW = Math.max(3, r.w - (star ? 2 : 0) - bw);
+  const name = truncate(a.name, labelW);
+  const focused = selected && m.focus === 'bots';
+  const open = a.id === m.openId;
+  const st: Style = focused ? (t.name === 'mono' ? { inverse: true, bold: true } : { bg: C(t.selBg), fg: C(t.selFg), bold: true }) : open ? { fg: C(t.strong), bold: true, underline: true } : { fg: C(t.fg) };
+  const label: Line = [...b, { text: focused ? ` ${name} ` : name, style: st }, ...(star ? [{ text: ` ${star}`, style: { fg: C(t.star) } }] : [])];
+  const lw = lineWidth(label);
+  const y = r.y + 6;
+  if (y >= clip.top && y < clip.bottom) f.line(r.x + Math.max(0, Math.floor((r.w - lw) / 2)), y, label, r.w + 1);
+}
+
+function drawRow(f: Frame, m: Model, a: Agent, r: Rect, clip: { top: number; bottom: number }, selected: boolean) {
+  const t = m.theme;
+  const focused = selected && m.focus === 'bots';
+  const open = a.id === m.openId;
+  const bg = focused ? C(t.selBg) : open ? C(t.raised) : undefined;
+  const mono = t.name === 'mono';
+  if (bg) for (let i = 0; i < r.h; i++) if (r.y + i >= clip.top && r.y + i < clip.bottom) f.fill({ x: r.x - 1, y: r.y + i, w: r.w + 2, h: 1 }, { bg });
+  const sp = avatarLines(a, bg ?? (t.bg || '#000000'), spriteMode(m)).small;
+  const nameX = r.x + 7;
+  const pv = m.previews[a.id];
+  const when = pv ? shortWhen(pv.at, m.now) : '';
+  const b = badges(m, a);
+  const right: Line = [...b, { text: when, style: { fg: C(focused ? t.selFg : t.dim) } }];
+  const rw = lineWidth(right);
+  const star = m.local.primary === a.id ? (ascii(m) ? ' *' : ' ★') : '';
+  const nameSt: Style = { fg: C(focused ? t.selFg : t.strong), bold: true, inverse: mono && focused ? true : undefined };
+  const unread = unreadOf(m, a.id);
+  const draw = (dy: number, fn: (y: number) => void) => { const y = r.y + dy; if (y >= clip.top && y < clip.bottom) fn(y); };
+  draw(0, (y) => {
+    f.line(r.x, y, sp[0], 6);
+    const nm = truncate(a.name, Math.max(3, r.w - 8 - rw - width(star)));
+    f.text(nameX, y, nm, nameSt);
+    if (star) f.text(nameX + width(nm), y, star, { fg: C(t.star) });
+    f.line(r.x + r.w - rw, y, right, rw);
+  });
+  draw(1, (y) => {
+    f.line(r.x, y, sp[1] ?? [], 6);
+    const dotW = unread ? 2 : 0;
+    const text = pv?.text ? (pv.role === 'user' ? `You: ${pv.text}` : pv.text) : a.title || a.description || 'No messages yet';
+    f.text(nameX, y, truncate(text, Math.max(3, r.w - 8 - dotW)), { fg: C(focused ? t.selFg : t.dim), dim: mono });
+    if (unread) f.text(r.x + r.w - 1, y, '●', { fg: C(t.unread) });
+  });
+}
+
+// ---- right pane -----------------------------------------------------------------------------------------
+function connLabel(m: Model): { text: string; color: string } {
+  const t = m.theme;
+  const a = ascii(m);
+  switch (m.conn.state) {
+    case 'online': return { text: `${a ? '*' : '●'} connected`, color: t.ok };
+    case 'retrying': case 'connecting': case 'discovering': {
+      const secs = m.conn.nextRetryAt ? Math.max(0, Math.ceil((m.conn.nextRetryAt - m.now) / 1000)) : 0;
+      return { text: `${a ? 'o' : '◌'} reconnecting${secs ? ` in ${secs}s` : '…'}`, color: t.warn };
+    }
+    default: return { text: `${a ? 'x' : '✕'} offline`, color: t.err };
+  }
+}
+
+function emptyRight(f: Frame, m: Model, r: Rect) {
+  const t = m.theme;
+  const a: Agent = { id: 'grok-bot-empty', name: '', title: '', description: '', systemPrompt: '', avatar: '👻', color: '#86a8ff', createdAt: 0 };
+  const sp = avatarLines(a, t.bg || '#000000', spriteMode(m)).big;
+  const y0 = r.y + Math.max(1, Math.floor(r.h / 2) - 6);
+  const cx = r.x + Math.floor(r.w / 2);
+  sp.forEach((l, i) => f.line(cx - 6, y0 + i, l, 12));
+  const lines = [m.agents.length ? 'Pick a bot to start chatting' : 'Create your first bot', m.agents.length ? 'enter opens the highlighted bot · ^k for everything else' : 'press n to create one'];
+  lines.forEach((s, i) => { const tx = truncate(s, r.w - 2); f.text(cx - Math.floor(width(tx) / 2), y0 + 8 + i, tx, i ? { fg: C(t.dim) } : { fg: C(t.strong), bold: true }); });
+}
+
+export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boolean) {
+  const t = m.theme;
+  const av = avatarLines(agent, t.bg || '#000000', spriteMode(m));
+  const sp = big ? av.big : av.small;
+  const sw = big ? 12 : 6;
+  sp.forEach((l, i) => f.line(r.x + 2, r.y + (big ? 0 : 1) + i, l, sw));
+  const tx = r.x + 2 + sw + 2;
+  const ty = big ? r.y + 2 : r.y + 1;
+  const conn = connLabel(m);
+  const cw = width(conn.text);
+  f.text(r.x + r.w - cw - 2, r.y + (big ? 1 : 0), conn.text, { fg: C(conn.color) });
+  const star = m.local.primary === agent.id ? (ascii(m) ? ' *' : ' ★') : '';
+  f.text(tx, ty, truncate(agent.name, r.w - (tx - r.x) - 2), { fg: C(t.strong), bold: true });
+  if (star) f.text(tx + width(truncate(agent.name, r.w - (tx - r.x) - 2)), ty, star, { fg: C(t.star) });
+  const sub: Line = [];
+  const running = m.running.has(thread(agent.id));
+  if (running) sub.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} working · ^c to stop`, style: { fg: C(t.running) } });
+  else if (agent.title) sub.push({ text: agent.title, style: { fg: C(t.dim) } });
+  const pend = m.approvals.filter((a) => a.agentId === agent.id).length;
+  if (pend) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '!' : '⚠'} ${pend} pending approval${pend > 1 ? 's' : ''}`, style: { fg: C(t.warn) } });
+  f.line(tx, ty + 1, clipLine(sub, r.w - (tx - r.x) - 2));
+  if (big) {
+    const h = m.conn.health;
+    if (h) f.text(tx, ty + 2, truncate(`${h.provider}${h.model ? ` · ${h.model}` : ''}`, r.w - (tx - r.x) - 2), { fg: C(t.faint) });
+  }
+}
+
+export function drawTabs(f: Frame, m: Model, r: Rect, y: number) {
+  const t = m.theme;
+  const a = ascii(m);
+  f.text(r.x, y, (a ? '-' : '─').repeat(r.w), { fg: C(t.rule) });
+  let x = r.x + 2;
+  const names = { chat: 'Chat', tasks: 'Tasks', routines: 'Routines', memory: 'Memory', skills: 'Skills', files: 'Files', settings: 'Settings' } as const;
+  VIEWS.forEach((v, i) => {
+    const active = m.view === v;
+    const label = ` ${i + 1} ${names[v]} `;
+    if (x + width(label) > r.x + r.w - 2) return;
+    f.text(x, y, label, active ? (t.name === 'mono' ? { inverse: true } : { fg: C(t.strong), bold: true, bg: C(t.raised) }) : { fg: C(t.faint) });
+    x += width(label) + 1;
+  });
+}
+
+function drawChat(f: Frame, m: Model, r: Rect) {
+  const t = m.theme;
+  const agent = m.agents.find((a) => a.id === m.openId);
+  if (!agent) return emptyRight(f, m, r);
+  const g = chatGeom(m, r);
+  drawHeader(f, m, g.header, agent, g.bigAvatar);
+  drawTabs(f, m, r, g.tabs);
+  const th = m.threads[agent.id];
+  const cs = m.chat[agent.id] ?? DEFAULT_CHAT();
+  const tr = transcriptOf(m, agent.id, g.body.w);
+  const total = tr.lines.length;
+  const maxScroll = Math.max(0, total - g.body.h);
+  const scroll = Math.min(cs.scroll, maxScroll);
+  const start = Math.max(0, total - g.body.h - scroll);
+  const sel = cs.sel !== null ? tr.blocks[cs.sel] : undefined;
+  if (!th || (!th.loaded && th.loading)) {
+    f.text(g.body.x, g.body.y + 1, 'Loading…', { fg: C(t.dim) });
+  } else if (th.error && !th.messages.length) {
+    f.text(g.body.x, g.body.y + 1, truncate(`Couldn't load this chat: ${th.error}`, g.body.w), { fg: C(t.err) });
+  } else if (!total) {
+    const hello = [`Say hi to ${agent.name}`, agent.description || agent.title || 'Ask anything. Tools, memory and skills are on the server.'];
+    hello.forEach((s, i) => wrap([{ text: s }], g.body.w).forEach((l, j) => f.line(g.body.x, g.body.y + 1 + i * 2 + j, l, g.body.w, i ? { fg: C(t.dim) } : { fg: C(t.strong), bold: true })));
+  }
+  for (let i = 0; i < g.body.h; i++) {
+    const li = start + i;
+    const l = tr.lines[li];
+    if (!l) continue;
+    const inSel = sel && li >= sel.start && li < sel.end && m.focus === 'chat';
+    if (inSel) f.text(g.body.x - 2, g.body.y + i, ascii(m) ? '>' : '▌', { fg: C(t.accent) });
+    f.line(g.body.x, g.body.y + i, l, g.body.w);
+  }
+  if (start === 0 && th?.hasMore) f.text(g.body.x, g.body.y, th.loadingOlder ? 'Loading older messages…' : '↑ older messages · g to load', { fg: C(t.faint), italic: true });
+  if (scroll > 0) {
+    const below = Math.min(scroll, maxScroll);
+    const label = ` ${ascii(m) ? 'v' : '↓'} ${below} more line${below === 1 ? '' : 's'} · end to jump down `;
+    const y = g.body.y + g.body.h - 1;
+    f.fill({ x: g.body.x, y, w: g.body.w, h: 1 }, { bg: C(t.bg) });
+    f.text(g.body.x + Math.max(0, Math.floor((g.body.w - width(label)) / 2)), y, label, { fg: C(t.accent), bg: C(t.raised) });
+  }
+  drawInput(f, m, g, agent);
+}
+
+function drawInput(f: Frame, m: Model, g: ChatGeom, agent: Agent) {
+  const t = m.theme;
+  const pending = pendingForOpen(m);
+  const focused = m.focus === 'input';
+  if (pending) {
+    const st = { fg: C(t.warn) };
+    f.box(g.input, st, { ascii: ascii(m), title: [{ text: `${ascii(m) ? '!' : '⚠'} Approval needed`, style: { fg: C(t.warn), bold: true } }], footerRight: [{ text: 'y approve · n deny · esc later', style: { fg: C(t.dim) } }] });
+    const summary = `${pending.tool}: ${summaryOf(pending)}`;
+    f.text(g.input.x + 2, g.input.y + 1, truncate(summary, g.input.w - 4), { fg: C(t.strong), bold: true });
+    f.text(g.input.x + 2, g.input.y + 2, truncate(pending.reason || 'The bot wants to run a tool that needs your OK.', g.input.w - 4), { fg: C(t.dim) });
+    return;
+  }
+  const border = focused ? t.accent : t.frame;
+  const running = m.running.has(thread(agent.id));
+  const att = m.attachments.length ? [{ text: `${ascii(m) ? '+' : '📎'} ${m.attachments.length} image${m.attachments.length > 1 ? 's' : ''}`, style: { fg: C(t.accent2) } }] : undefined;
+  f.box(g.input, { fg: C(border) }, {
+    ascii: ascii(m),
+    footerRight: [{ text: 'enter send · ^j new line', style: { fg: C(t.dim) } }],
+    ...(att ? { title: att } : {}),
+    ...(running ? { titleRight: [{ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} working · ^c stop`, style: { fg: C(t.running) } }] } : {}),
+  });
+  g.inputLines.forEach((l, i) => f.line(g.input.x + 2, g.input.y + 1 + i, l, g.input.w - 4));
+  if (g.inputCursor && !m.overlays.length) f.cursor = g.inputCursor;
+}
+
+export function summaryOf(a: Approval): string {
+  const args = a.args as any;
+  if (a.tool === 'shell') return `$ ${args?.command ?? ''}`;
+  return Object.values(args ?? {}).map((v) => (typeof v === 'string' ? v : JSON.stringify(v))).join(' ').replace(/\s+/g, ' ');
+}
+
+// ---- attach pane -----------------------------------------------------------------------------------------
+function drawAttach(f: Frame, m: Model, r: Rect) {
+  const t = m.theme;
+  const x = r.x + 2, w = r.w - 3;
+  let y = r.y + 1;
+  f.text(x, y, 'Attach pane', { fg: C(t.strong), bold: true });
+  f.text(x + w - 2, y, '^g', { fg: C(t.faint) });
+  y += 2;
+  const agentId = m.openId;
+  const msgs = agentId ? m.threads[agentId]?.messages ?? [] : [];
+  const cs = agentId ? m.chat[agentId] : undefined;
+  let tool = msgs.slice().reverse().find((x) => x.role === 'tool');
+  if (agentId && cs?.sel != null) {
+    const tr = transcriptOf(m, agentId, Math.max(10, chatGeom(m, { ...r, w: 60 }).body.w));
+    const b = tr.blocks[cs.sel];
+    const sm = b && msgs.find((x) => x.id === b.msgId && x.role === 'tool');
+    if (sm) tool = sm;
+  }
+  const bottom = r.y + r.h - 1;
+  const put = (l: Line) => { if (y < bottom) { f.line(x, y, l, w); y++; } };
+  if (!tool) put([{ text: 'No tool calls in this chat yet.', style: { fg: C(t.dim) } }]);
+  else {
+    put([{ text: tool.name ?? 'tool', style: { fg: C(t.accent2), bold: true } }, { text: `  ${tool.meta?.status ?? 'ok'}`, style: { fg: C(t.dim) } }]);
+    const args = JSON.stringify(tool.meta?.args ?? {}, null, 2).split('\n');
+    for (const a of args.slice(0, 10)) for (const l of wrap([{ text: a, style: { fg: C(t.dim) } }], w)) put(l);
+    put([]);
+    const out = (tool.content || '(no output yet)').split('\n');
+    const tasksRoom = 8;
+    for (const o of out) { if (y >= bottom - tasksRoom) { put([{ text: `… ^o opens the full output`, style: { fg: C(t.faint) } }]); break; } for (const l of wrap([{ text: o || ' ', style: { fg: C(t.codeFg), bg: C(t.codeBg) } }], w)) { if (y >= bottom - tasksRoom) break; put(l); } }
+  }
+  y = Math.max(y + 1, bottom - 7);
+  put([{ text: 'Background tasks', style: { fg: C(t.strong), bold: true } }]);
+  const tasks = (m.panels.tasks ?? []).filter((x) => x.agentId === agentId).slice(0, 5);
+  if (!tasks.length) put([{ text: 'None', style: { fg: C(t.dim) } }]);
+  for (const tk of tasks) put([{ text: `${tk.status === 'running' ? (ascii(m) ? '*' : '●') : tk.status === 'done' ? (ascii(m) ? 'v' : '✓') : (ascii(m) ? '-' : '○')} `, style: { fg: C(tk.status === 'error' ? t.err : tk.status === 'done' ? t.ok : t.running) } }, { text: truncate(tk.title, w - 2), style: { fg: C(t.fg) } }]);
+}
+
+// ---- footer ------------------------------------------------------------------------------------------------
+function drawFooter(f: Frame, m: Model, L: Layout) {
+  const t = m.theme;
+  const ctx = m.overlays.length ? null : keyCtx(m);
+  const items = ctx ? hints(ctx, m.view) : [{ key: 'esc', desc: 'close' }];
+  const parts: Line = [];
+  let w = 0;
+  for (const h of items) {
+    const seg = `${h.key} ${h.desc}`;
+    const add = (parts.length ? 3 : 0) + width(seg);
+    if (w + add > L.footer.w) break;
+    if (parts.length) parts.push({ text: ' · ', style: { fg: C(t.faint) } });
+    parts.push({ text: h.key, style: { fg: C(t.fg), bold: true } }, { text: ` ${h.desc}`, style: { fg: C(t.dim) } });
+    w += add;
+  }
+  f.line(L.footer.x, L.footer.y, parts, L.footer.w);
+  if (m.update?.latest) {
+    const s = ` update ${m.update.latest} available `;
+    if (w + width(s) + 2 < L.footer.w) f.text(L.footer.x + L.footer.w - width(s), L.footer.y, s, { fg: C(t.accent2) });
+  }
+}
+
+// ---- before the first connection ----------------------------------------------------------------------------
+function connectionScreen(f: Frame, m: Model) {
+  const t = m.theme;
+  f.box({ x: 0, y: 0, w: m.cols, h: m.rows }, { fg: C(t.frame) }, { ascii: ascii(m) });
+  const ghost: Agent = { id: m.conn.state === 'incompatible' ? 'oops' : 'grok-bot-offline', name: '', title: '', description: '', systemPrompt: '', avatar: m.conn.state === 'connecting' || m.conn.state === 'discovering' ? '🤖' : '👻', color: '#86a8ff', createdAt: 0 };
+  const sp = avatarLines(ghost, t.bg || '#000000', spriteMode(m)).big;
+  const w = Math.min(76, m.cols - 6);
+  const x = Math.floor((m.cols - w) / 2);
+  let y = Math.max(1, Math.floor(m.rows / 2) - 10);
+  sp.forEach((l, i) => f.line(Math.floor(m.cols / 2) - 6, y + i, l, 12));
+  y += 8;
+  const say = (s: string, st: Style, center = true) => { for (const l of wrap([{ text: s, style: st }], w)) { f.line(center ? Math.floor((m.cols - lineWidth(l)) / 2) : x, y++, l, w); } };
+  const busy = m.conn.state === 'connecting' || m.conn.state === 'discovering';
+  if (busy) {
+    say(m.conn.state === 'discovering' ? 'Looking for Grok Bot on this computer…' : `Connecting to ${m.conn.url}…`, { fg: C(t.strong), bold: true });
+    return;
+  }
+  if (m.conn.state === 'incompatible') {
+    say("This server can't be used", { fg: C(t.err), bold: true }); y++;
+    say(m.conn.error ?? '', { fg: C(t.fg) }); y++;
+    say('s change server · q quit', { fg: C(t.dim) });
+    return;
+  }
+  const secs = m.conn.nextRetryAt ? Math.max(0, Math.ceil((m.conn.nextRetryAt - m.now) / 1000)) : 0;
+  if (m.firstRun) {
+    say('Welcome to Grok Bot for the terminal', { fg: C(t.strong), bold: true }); y++;
+    say("This app is a client for local-grokbot, and it couldn't find one running on this computer.", { fg: C(t.fg) }); y++;
+    const steps = ['1. Start the server:  cd local-grokbot && npm install && npm start', '2. It listens on http://127.0.0.1:7777 by default; this screen connects as soon as it is up.', `3. Running it elsewhere? Press s to enter its URL (saved to your config).`];
+    for (const s of steps) say(s, { fg: C(t.dim) }, false);
+    y++;
+  } else {
+    say(`Can't reach Grok Bot at ${m.conn.url}`, { fg: C(t.err), bold: true }); y++;
+    if (m.conn.error) say(m.conn.error, { fg: C(t.fg) });
+    y++;
+    say('Is the server running? Start it with `npm start` in local-grokbot.', { fg: C(t.dim) });
+    y++;
+  }
+  say(`${secs ? `Retrying in ${secs}s` : 'Retrying…'}   r retry now · s server URL · q quit`, { fg: C(t.accent) });
+}
+
+export type { Theme };

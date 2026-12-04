@@ -1,0 +1,49 @@
+import fs from 'node:fs';
+import { writeJsonAtomic } from './config.js';
+
+/** Client-only, per-server view preferences. The server has no notion of these. */
+export interface ServerLocal {
+  pins: string[];
+  primary: string | null;
+  /** agentId → section name. Agents without one are in DEFAULT_SECTION. */
+  sections: Record<string, string>;
+  sectionOrder: string[];
+  /** agentId → ms of the newest reply the user has seen. */
+  lastRead: Record<string, number>;
+  history: string[];
+  lastOpen: string | null;
+}
+export interface LocalFile { version: 1; servers: Record<string, ServerLocal>; updateCheckedAt?: number; latestVersion?: string }
+
+export const DEFAULT_SECTION = 'Agents';
+export const HISTORY_MAX = 200;
+
+export const emptyLocal = (): ServerLocal => ({ pins: [], primary: null, sections: {}, sectionOrder: [], lastRead: {}, history: [], lastOpen: null });
+
+export function serverKey(url: string) { return url.replace(/\/+$/, '').toLowerCase(); }
+
+export class LocalStore {
+  data: LocalFile = { version: 1, servers: {} };
+  private timer: NodeJS.Timeout | null = null;
+  constructor(private file: string) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (raw && typeof raw === 'object' && raw.servers && typeof raw.servers === 'object') {
+        this.data = { ...raw, version: 1 };
+        for (const [k, v] of Object.entries(this.data.servers)) this.data.servers[k] = { ...emptyLocal(), ...(v as object) };
+      }
+    } catch { /* first run or corrupt: start empty (corrupt file is kept as .bad) */
+      if (fs.existsSync(file)) try { fs.renameSync(file, `${file}.bad`); } catch { /* ignore */ }
+    }
+  }
+  forServer(url: string): ServerLocal {
+    const k = serverKey(url);
+    return (this.data.servers[k] ??= emptyLocal());
+  }
+  /** Debounced atomic write. */
+  save(now = false) {
+    if (this.timer) clearTimeout(this.timer);
+    const write = () => { this.timer = null; try { writeJsonAtomic(this.file, this.data); } catch { /* read-only home: keep in memory */ } };
+    if (now) write(); else this.timer = setTimeout(write, 400);
+  }
+}

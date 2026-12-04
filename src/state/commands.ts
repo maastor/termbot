@@ -1,0 +1,55 @@
+import type { Model } from './model.js';
+
+export interface Command { id: string; label: string; key?: string; group: string }
+
+/** Everything the palette offers. Bots come first as a quick switcher. */
+export function commands(m: Model): Command[] {
+  const out: Command[] = [];
+  for (const a of m.agents) out.push({ id: `open:${a.id}`, label: `${a.name}${a.title ? ` — ${a.title}` : ''}`, group: 'Open bot' });
+  const open = !!m.openId;
+  const add = (id: string, label: string, key?: string, when = true) => { if (when) out.push({ id, label, key, group: 'Actions' }); };
+  add('new-agent', 'New bot', 'n');
+  add('edit-agent', 'Edit this bot', 'e', open);
+  add('rename-agent', 'Rename bot', 'r', open);
+  add('delete-agent', 'Delete bot', 'x', open);
+  add('pin', 'Pin / unpin bot', 'p', open);
+  add('primary', 'Make primary bot ★', '*', open);
+  add('section', 'Move bot to section', 's', open);
+  add('approvals', 'Pending approvals', '^p');
+  add('attach-pane', 'Toggle attach pane', '^g');
+  add('stop', 'Stop the reply', '^c', open);
+  add('retry', 'Retry last message', 'R', open);
+  add('copy-last', 'Copy last reply', 'Y', open);
+  add('clear-chat', 'Clear chat history', undefined, open);
+  add('attach-file', 'Attach an image', '^x', open);
+  add('editor', 'Compose in $EDITOR', '^o', open);
+  add('new-task', 'New background task', undefined, open);
+  add('new-routine', 'New routine', undefined, open);
+  add('add-memory', 'Remember something', undefined);
+  add('view-chat', 'Go to Chat', '1'); add('view-tasks', 'Go to Tasks', '2'); add('view-routines', 'Go to Routines', '3');
+  add('view-memory', 'Go to Memory', '4'); add('view-skills', 'Go to Skills', '5'); add('view-files', 'Go to Files', '6'); add('view-settings', 'Go to Settings', '7');
+  add('theme', 'Switch theme', '^t');
+  add('server', 'Change server URL');
+  add('notify', 'Notifications: cycle off / bell / osc / all');
+  add('reconnect', 'Reconnect now');
+  add('help', 'Keyboard shortcuts', '?');
+  add('quit', 'Quit', '^c ^c');
+  return out;
+}
+
+/** Subsequence fuzzy match score (higher is better), or -1. */
+export function fuzzy(q: string, s: string): number {
+  if (!q) return 0;
+  const a = q.toLowerCase(), b = s.toLowerCase();
+  const i = b.indexOf(a);
+  if (i >= 0) return 1000 - i - (b.length - a.length) * 0.01;
+  let j = 0, score = 0, last = -1;
+  for (let k = 0; k < b.length && j < a.length; k++) if (b[k] === a[j]) { score += last === k - 1 ? 3 : 1; last = k; j++; }
+  return j === a.length ? score : -1;
+}
+
+export function filteredCommands(m: Model, q: string): Command[] {
+  const all = commands(m);
+  if (!q.trim()) return all.filter((c) => c.group !== 'Open bot' || m.agents.length <= 8).concat(m.agents.length > 8 ? [] : []);
+  return all.map((c) => ({ c, s: fuzzy(q.trim(), c.label) })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s).map((x) => x.c);
+}

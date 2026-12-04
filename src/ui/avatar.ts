@@ -25,15 +25,19 @@ const EMOJI_BODY: [RegExp, BodyType][] = [
   [/🍄/u, 'mushroom'], [/👻/u, 'ghost'], [/[🐱😺😸🐈🦁🐯🦊]/u, 'cat'], [/[🤖⚙🛠💻🧑‍💻👾]/u, 'robot'], [/[🫧💧🧪🐸]/u, 'slime'],
 ];
 
+export const SERVER_DEFAULT_AVATAR = '🤖';
+export const SERVER_DEFAULT_COLOR = '#6366f1';
+
 export interface AvatarSource { id: string; avatar?: string; color?: string }
 
 export function creatureFor(a: AvatarSource): Creature {
-  const emoji = a.avatar && !a.avatar.startsWith('data:') ? a.avatar : '';
+  // The server fills in 🤖 and #6366f1 when none were chosen: treat those as "not set".
+  const emoji = a.avatar && !a.avatar.startsWith('data:') && a.avatar !== SERVER_DEFAULT_AVATAR ? a.avatar : '';
   const seed = hash(`${a.id}|${emoji}`);
   const r = rng(seed);
   const forced = EMOJI_BODY.find(([re]) => re.test(emoji))?.[1];
   const body = forced ?? BODY_TYPES[Math.floor(r() * BODY_TYPES.length)];
-  const custom = a.color && /^#[0-9a-f]{6}$/i.test(a.color) ? hexToHsl(a.color) : null;
+  const custom = a.color && /^#[0-9a-f]{6}$/i.test(a.color) && a.color.toLowerCase() !== SERVER_DEFAULT_COLOR ? hexToHsl(a.color) : null;
   // Spread hues over a pleasant set rather than uniform random (avoids muddy olive/brown).
   const HUES = [4, 22, 38, 95, 150, 172, 192, 210, 232, 262, 286, 318, 340];
   const hue = custom && custom[1] > 15 ? custom[0] : HUES[Math.floor(r() * HUES.length)];

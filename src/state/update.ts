@@ -1,0 +1,1094 @@
+import type { Api } from '../api/client.js';
+import { ApiError, cmpVersion, MIN_SERVER } from '../api/client.js';
+import type { StreamStatus } from '../api/events.js';
+import type { Agent, AppEvent, Hello, Message } from '../api/types.js';
+import type { Config, ThemeName } from '../config.js';
+import { DEFAULT_SECTION, HISTORY_MAX, type ServerLocal } from '../localstate.js';
+import type { InputEvent, Key } from '../term/input.js';
+import type { Caps } from '../term/caps.js';
+import { isGrokbotHealth } from '../discover.js';
+import { botsLayout, layout, pinnedAgents, sectionNames, TILE_H } from '../ui/layout.js';
+import { panelItems } from '../ui/panels.js';
+import { previewOf } from '../ui/format.js';
+import { themeByName, THEMES } from '../ui/theme.js';
+import { visible } from '../ui/transcript.js';
+import { chatGeom, keyCtx, pendingForOpen, transcriptOf } from '../ui/view.js';
+import { filteredCommands } from './commands.js';
+import { ed, editKey, insert, vertical, type Editor } from './editor.js';
+import { lookup, lookupNotTyping, type Action } from './keymap.js';
+import { DEFAULT_CHAT, thread, VIEWS, type ChatState, type FormField, type Model, type Overlay, type View } from './model.js';
+
+/** Side effects the update function may request. The runtime implements them; tests fake them. */
+export interface Ctx {
+  api: Api;
+  /** Apply a change later (async results) and redraw. */
+  dispatch(fn: (m: Model) => void): void;
+  persist(): void;
+  saveConfig(c: Config): void;
+  copy(text: string): void;
+  /** Open $EDITOR on `text`; resolves to the edited text or null when unchanged/cancelled. */
+  edit(text: string, ext?: string): Promise<string | null>;
+  page(text: string): Promise<void>;
+  notify(title: string, body: string): void;
+  quit(code?: number): void;
+  /** Point the app at a (new) server URL and reconnect. */
+  connect(url: string): void;
+  reconnectNow(): void;
+  readImage(path: string): Promise<{ name: string; dataUrl: string; size: number }>;
+  log: { info(m: string, f?: Record<string, unknown>): void; warn(m: string, f?: Record<string, unknown>): void; error(m: string, f?: Record<string, unknown>): void };
+}
+
+export interface InitOpts { cfg: Config; caps: Caps; cols: number; rows: number; local: ServerLocal; url: string; firstRun: boolean; now?: number }
+
+export function createModel(o: InitOpts): Model {
+  const theme = o.caps.color === 0 ? THEMES.mono : themeByName(o.cfg.theme);
+  return {
+    cfg: o.cfg, caps: o.caps, theme, cols: o.cols, rows: o.rows, now: o.now ?? Date.now(), frame: 0,
+    conn: { state: o.url ? 'connecting' : 'discovering', attempt: 0, everOnline: false, url: o.url },
+    agents: [], running: new Set(), approvals: [], dismissedApprovals: new Set(), previews: {}, unread: {}, counted: new Set(),
+    local: o.local, focus: 'bots', botCursor: null, botScroll: 0, filter: { active: false, text: ed() },
+    openId: null, view: 'chat', threads: {}, chat: {}, input: ed(), drafts: {}, histIdx: null, histDraft: '', attachments: [],
+    panels: { idx: 0, loading: false, filesPath: '.', scroll: 0 }, attachPane: false, overlays: [], toast: null, quitArmedAt: 0, termFocused: true,
+    features: { agentMessaging: false }, agentMessages: [], agentUnread: {}, update: null, firstRun: o.firstRun,
+  } as Model;
+}
+
+// ---- helpers --------------------------------------------------------------------------------------
+export function toast(m: Model, text: string, kind: 'info' | 'ok' | 'error' = 'info') { m.toast = { text, kind, at: m.now }; }
+const errText = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));
+
+function run<T>(ctx: Ctx, p: Promise<T>, ok?: (m: Model, v: T) => void, err?: (m: Model, e: unknown) => void) {
+  p.then((v) => ctx.dispatch((m) => ok?.(m, v)), (e) => ctx.dispatch((m) => {
+    if (err) return err(m, e);
+    if (e instanceof ApiError && e.offline) toast(m, 'Offline: the server is unreachable. Changes need a connection.', 'error');
+    else toast(m, errText(e), 'error');
+  }));
+}
+
+const chatOf = (m: Model, id: string): ChatState => (m.chat[id] ??= DEFAULT_CHAT());
+const agentById = (m: Model, id: string | null) => (id ? m.agents.find((a) => a.id === id) : undefined);
+const writable = (m: Model) => { if (m.conn.state !== 'online') { toast(m, 'Offline: reconnect to make changes.', 'error'); return false; } return true; };
+
+function setTheme(m: Model, name: ThemeName, ctx: Ctx) {
+  if (m.caps.color === 0) { toast(m, 'Colours are off (NO_COLOR).', 'info'); return; }
+  m.cfg = { ...m.cfg, theme: name };
+  m.theme = themeByName(name);
+  ctx.saveConfig(m.cfg);
+  toast(m, `Theme: ${name}`, 'ok');
+}
+
+// ---- loading ----------------------------------------------------------------------------------------
+export function onHealth(m: Model, h: unknown, ctx: Ctx): boolean {
+  if (!isGrokbotHealth(h)) {
+    m.conn = { ...m.conn, state: 'incompatible', error: `${m.conn.url} answered, but it isn't a local-grokbot server (no version in /api/health).` };
+    return false;
+  }
+  if (cmpVersion(h.version, MIN_SERVER) < 0) {
+    m.conn = { ...m.conn, state: 'incompatible', error: `Server version ${h.version} is older than ${MIN_SERVER}, the oldest this client supports. Update local-grokbot.`, health: h };
+    return false;
+  }
+  m.conn = { ...m.conn, health: h };
+  ctx.log.info('server', { version: h.version, schema: h.schemaVersion });
+  return true;
+}
+
+export function loadAll(m: Model, ctx: Ctx) {
+  run(ctx, ctx.api.agents(), (m, agents) => { setAgents(m, agents, ctx); loadPreviews(m, ctx); });
+  run(ctx, ctx.api.approvals(), (m, a) => { m.approvals = a; });
+  run(ctx, ctx.api.health(), (m, h) => { if (isGrokbotHealth(h)) m.conn.health = h; }, () => {});
+  run(ctx, ctx.api.tasks(), (m, t) => { m.panels.tasks = t; }, () => {});
+  loadAgentMessages(m, ctx);
+  if (m.openId) loadThread(m, m.openId, ctx);
+  if (m.view !== 'chat') loadPanel(m, ctx);
+}
+
+function loadAgentMessages(_m: Model, ctx: Ctx) {
+  run(ctx, ctx.api.agentMessages({ limit: 500 }), (m, r) => {
+    m.features.agentMessaging = !!r;
+    m.agentMessages = r?.messages ?? [];
+    m.agentUnread = r?.unread ?? {};
+    if (r && m.openId && (r.unread[m.openId] ?? 0) > 0) markAgentRead(m, m.openId, ctx);
+  }, () => {});
+}
+
+function markAgentRead(m: Model, agentId: string, ctx: Ctx) {
+  if (!m.features.agentMessaging) return;
+  m.agentUnread[agentId] = 0;
+  run(ctx, ctx.api.markAgentRead(agentId), (m, r) => { m.agentUnread = { ...r.unread }; if (m.openId) m.agentUnread[m.openId] = 0; }, () => {});
+}
+
+function setAgents(m: Model, agents: Agent[], ctx: Ctx) {
+  m.agents = agents;
+  const ids = new Set(agents.map((a) => a.id));
+  // forget local prefs of deleted agents
+  const l = m.local;
+  l.pins = l.pins.filter((id) => ids.has(id));
+  if (l.primary && !ids.has(l.primary)) l.primary = null;
+  for (const k of Object.keys(l.sections)) if (!ids.has(k)) delete l.sections[k];
+  for (const k of Object.keys(l.lastRead)) if (!ids.has(k)) delete l.lastRead[k];
+  if (m.openId && !ids.has(m.openId)) { m.openId = null; m.focus = 'bots'; m.view = 'chat'; }
+  if (!m.botCursor || !ids.has(m.botCursor)) m.botCursor = (l.lastOpen && ids.has(l.lastOpen) ? l.lastOpen : null) ?? firstVisible(m) ?? null;
+  // Restore the last open chat on first load (wide terminals show it next to the list).
+  if (!m.openId && l.lastOpen && ids.has(l.lastOpen) && m.cols >= 100 && !m.conn.everOnline) openAgent(m, l.lastOpen, ctx, false);
+  ctx.persist();
+}
+
+function firstVisible(m: Model): string | null {
+  const bl = botsLayout(m, 40);
+  return bl.entries[0]?.id ?? null;
+}
+
+const PREVIEW_PAGE = 30;
+function loadPreviews(m: Model, ctx: Ctx) {
+  const queue = m.agents.map((a) => a.id);
+  const worker = async () => {
+    for (let id = queue.shift(); id; id = queue.shift()) {
+      const agentId = id;
+      try {
+        const p = await ctx.api.page(agentId, { limit: PREVIEW_PAGE });
+        ctx.dispatch((m) => applyPreview(m, agentId, p.messages));
+      } catch { /* deleted meanwhile, or offline: no preview */ }
+    }
+  };
+  for (let i = 0; i < 6; i++) void worker();
+}
+
+function applyPreview(m: Model, agentId: string, msgs: Message[]) {
+  const last = [...msgs].reverse().find((x) => (x.role === 'user' || x.role === 'assistant') && (x.content || x.meta?.text) && !x.meta?.streaming);
+  if (last) m.previews[agentId] = { text: previewOf(String(last.meta?.text ?? last.content)), at: last.createdAt, role: last.role };
+  else if (!m.previews[agentId]) delete m.previews[agentId];
+  // First time we see this agent: everything so far counts as read.
+  if (m.local.lastRead[agentId] === undefined) { m.local.lastRead[agentId] = last?.createdAt ?? 0; return; }
+  if (agentId === m.openId) { m.unread[agentId] = 0; return; }
+  const since = m.local.lastRead[agentId];
+  let n = 0;
+  for (const x of msgs) if (isReply(x) && x.createdAt > since) { n++; m.counted.add(x.id); }
+  m.unread[agentId] = n;
+}
+
+const isReply = (x: Message) => x.role === 'assistant' && !x.meta?.streaming && !!x.content && x.meta?.kind !== 'summary';
+
+export function loadThread(m: Model, id: string, ctx: Ctx) {
+  const th = (m.threads[id] ??= { messages: [], hasMore: false, oldestId: null, loaded: false, loading: false, loadingOlder: false });
+  th.loading = true;
+  run(ctx, ctx.api.page(id, { limit: 200 }), (m, p) => {
+    const t = m.threads[id];
+    if (!t) return;
+    // Keep anything that streamed in while the page was in flight.
+    const have = new Map(p.messages.map((x) => [x.id, x]));
+    const extra = t.messages.filter((x) => !have.has(x.id) && x.createdAt >= (p.messages[p.messages.length - 1]?.createdAt ?? 0));
+    t.messages = [...p.messages, ...extra].sort(byTime);
+    t.hasMore = p.hasMore; t.oldestId = p.oldestId; t.loaded = true; t.loading = false; t.error = undefined;
+    applyPreview(m, id, t.messages);
+  }, (m, e) => { const t = m.threads[id]; if (t) { t.loading = false; t.error = errText(e); } });
+}
+
+function loadOlder(m: Model, id: string, ctx: Ctx) {
+  const th = m.threads[id];
+  if (!th?.hasMore || !th.oldestId || th.loadingOlder) return;
+  th.loadingOlder = true;
+  run(ctx, ctx.api.page(id, { before: th.oldestId, limit: 200 }), (m, p) => {
+    const t = m.threads[id];
+    if (!t) return;
+    const have = new Set(t.messages.map((x) => x.id));
+    t.messages = [...p.messages.filter((x) => !have.has(x.id)), ...t.messages];
+    t.hasMore = p.hasMore; t.oldestId = p.oldestId ?? t.oldestId; t.loadingOlder = false;
+  }, (m, e) => { const t = m.threads[id]; if (t) t.loadingOlder = false; toast(m, `Couldn't load older messages: ${errText(e)}`, 'error'); });
+}
+
+const byTime = (a: Message, b: Message) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1);
+
+export function loadPanel(m: Model, ctx: Ctx) {
+  const v = m.view;
+  m.panels.loading = true; m.panels.error = undefined;
+  const done = (m: Model) => { m.panels.loading = false; clampPanel(m); };
+  const fail = (m: Model, e: unknown) => { m.panels.loading = false; m.panels.error = errText(e); };
+  switch (v) {
+    case 'tasks': return run(ctx, ctx.api.tasks(), (m, x) => { m.panels.tasks = x; done(m); }, fail);
+    case 'routines': return run(ctx, ctx.api.routines(), (m, x) => { m.panels.routines = x; done(m); }, fail);
+    case 'memory': return run(ctx, ctx.api.memory(), (m, x) => { m.panels.memory = x; done(m); }, fail);
+    case 'skills': return run(ctx, ctx.api.skills(), (m, x) => { m.panels.skills = x; done(m); }, fail);
+    case 'files': return run(ctx, ctx.api.workspace(m.panels.filesPath), (m, x) => { m.panels.files = x; done(m); }, fail);
+    case 'settings': {
+      run(ctx, ctx.api.settings(), (m, x) => { m.panels.settings = x; }, () => {});
+      return run(ctx, ctx.api.providers(), (m, x) => { m.panels.providers = x; done(m); }, fail);
+    }
+    default: m.panels.loading = false;
+  }
+}
+
+function clampPanel(m: Model) { const n = panelItems(m).length; m.panels.idx = Math.max(0, Math.min(m.panels.idx, n - 1)); }
+
+// ---- connection events ------------------------------------------------------------------------------------
+export function onStreamStatus(m: Model, s: StreamStatus) {
+  if (s.state === 'open') { m.conn = { ...m.conn, state: 'online', attempt: 0, error: undefined, nextRetryAt: undefined }; return; }
+  if (s.state === 'retrying') m.conn = { ...m.conn, state: m.conn.everOnline ? 'retrying' : 'offline', attempt: s.attempt, error: s.error ? humanNetError(s.error, m.conn.url) : m.conn.error, nextRetryAt: s.nextRetryMs ? m.now + s.nextRetryMs : undefined };
+  else if (s.state === 'connecting' && !m.conn.everOnline && m.conn.state !== 'offline') m.conn = { ...m.conn, state: 'connecting' };
+}
+
+function humanNetError(e: string, url: string): string {
+  if (/ECONNREFUSED/.test(e)) return `Nothing is listening at ${url} (connection refused).`;
+  if (/ENOTFOUND|EAI_AGAIN/.test(e)) return `The host in ${url} can't be resolved.`;
+  if (/HTTP 403/.test(e)) return `The server refused this client (HTTP 403). If you reach it by a host name, add that name to the server's ALLOWED_HOSTS.`;
+  if (/HTTP 404/.test(e)) return `${url} answered, but has no /api/events. Is it local-grokbot?`;
+  if (/stalled/.test(e)) return 'The connection went quiet; reconnecting.';
+  return e;
+}
+
+export function onHello(m: Model, h: Hello, reconnect: boolean, ctx: Ctx) {
+  const first = !m.conn.everOnline;
+  m.conn = { ...m.conn, state: 'online', everOnline: true, attempt: 0, error: undefined };
+  m.running = new Set(h.running);
+  if (Array.isArray(h.approvals)) m.approvals = h.approvals;
+  if (first) loadAll(m, ctx);
+  else if (reconnect && h.replay !== 'exact') { loadAll(m, ctx); toast(m, 'Reconnected — refreshed everything.', 'ok'); }
+  else if (reconnect) toast(m, 'Reconnected.', 'ok');
+  ctx.log.info('hello', { replay: h.replay, reconnect });
+}
+
+export function onReset(m: Model, ctx: Ctx) { loadAll(m, ctx); }
+
+export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
+  switch (e.type) {
+    case 'message': case 'message_updated': upsertMessage(m, e.message, ctx); break;
+    case 'message_deleted':
+      for (const t of Object.values(m.threads)) t.messages = t.messages.filter((x) => x.id !== e.id);
+      break;
+    case 'delta': {
+      const id = agentOfThread(e.threadId);
+      const t = id ? m.threads[id] : undefined;
+      const msg = t?.messages.find((x) => x.id === e.messageId);
+      if (msg) msg.content += e.text;
+      break;
+    }
+    case 'run_state': {
+      const was = m.running.has(e.threadId);
+      if (e.running) m.running.add(e.threadId); else m.running.delete(e.threadId);
+      const id = agentOfThread(e.threadId);
+      if (was && !e.running && id) {
+        const a = agentById(m, id);
+        if (a && (!m.termFocused || m.openId !== id)) ctx.notify(`${a.name} ${e.error ? 'stopped with an error' : 'replied'}`, m.previews[id]?.text ?? '');
+        if (e.error && m.openId === id) toast(m, e.error, 'error');
+      }
+      break;
+    }
+    case 'approval_request': {
+      if (!m.approvals.some((x) => x.id === e.approval.id)) m.approvals.push(e.approval);
+      const a = agentById(m, e.approval.agentId);
+      if (!m.termFocused || m.openId !== e.approval.agentId) ctx.notify(`${a?.name ?? 'A bot'} needs approval`, `${e.approval.tool}: ${e.approval.reason ?? ''}`);
+      break;
+    }
+    case 'approval_resolved': m.approvals = m.approvals.filter((x) => x.id !== e.id); m.dismissedApprovals.delete(e.id); break;
+    case 'task': {
+      const list = m.panels.tasks ?? [];
+      const i = list.findIndex((x) => x.id === e.task.id);
+      if (i >= 0) list[i] = e.task; else list.unshift(e.task);
+      m.panels.tasks = list;
+      break;
+    }
+    case 'routine': case 'routine_run': if (m.view === 'routines') loadPanel(m, ctx); break;
+    case 'memory_changed': if (m.view === 'memory') loadPanel(m, ctx); break;
+    case 'agents_changed': run(ctx, ctx.api.agents(), (m, a) => setAgents(m, a, ctx)); break;
+    case 'agent_message.created': case 'agent_message.updated': {
+      const r = e.agentMessage;
+      if (!r) break;
+      m.features.agentMessaging = true;
+      const i = m.agentMessages.findIndex((x) => x.id === r.id);
+      if (i >= 0) m.agentMessages[i] = r; else m.agentMessages.push(r);
+      if (m.agentMessages.length > 2000) m.agentMessages.splice(0, m.agentMessages.length - 2000);
+      // Pings: incoming message for a bot that isn't open; a reply that arrived for the sender.
+      const ping = (id: string) => { if (id === m.openId && m.termFocused) markAgentRead(m, id, ctx); else run(ctx, ctx.api.agentUnread(), (m, u) => { m.agentUnread = u; }, () => {}); };
+      if (e.type === 'agent_message.created' && r.readAt == null) ping(r.toAgentId);
+      if (e.type === 'agent_message.updated' && r.replyMessageId && r.replyReadAt == null) ping(r.fromAgentId);
+      break;
+    }
+  }
+}
+
+const agentOfThread = (t: string) => (t.startsWith('agent:') ? t.slice(6) : null);
+
+function upsertMessage(m: Model, msg: Message, ctx: Ctx) {
+  const id = agentOfThread(msg.threadId);
+  if (!id) { if (msg.threadId.startsWith('task:') && m.view === 'tasks') loadPanel(m, ctx); return; }
+  const t = m.threads[id];
+  if (t) {
+    const i = t.messages.findIndex((x) => x.id === msg.id);
+    if (i >= 0) t.messages[i] = msg;
+    else {
+      const last = t.messages[t.messages.length - 1];
+      if (!last || byTime(last, msg) <= 0) t.messages.push(msg); else { t.messages.push(msg); t.messages.sort(byTime); }
+    }
+  }
+  if ((msg.role === 'user' || msg.role === 'assistant') && (msg.content || msg.meta?.text) && !msg.meta?.streaming) {
+    m.previews[id] = { text: previewOf(String(msg.meta?.text ?? msg.content)), at: msg.createdAt, role: msg.role };
+  }
+  if (isReply(msg) && !m.counted.has(msg.id)) {
+    m.counted.add(msg.id);
+    if (id === m.openId && m.termFocused) m.local.lastRead[id] = Math.max(m.local.lastRead[id] ?? 0, msg.createdAt);
+    else if (msg.createdAt > (m.local.lastRead[id] ?? 0)) m.unread[id] = (m.unread[id] ?? 0) + 1;
+    ctx.persist();
+  }
+}
+
+// ---- navigation ------------------------------------------------------------------------------------------
+export function openAgent(m: Model, id: string, ctx: Ctx, focusInput = true) {
+  if (m.openId && m.openId !== id) m.drafts[m.openId] = m.input.text;
+  if (m.openId !== id) { m.input = ed(m.drafts[id] ?? ''); m.histIdx = null; m.attachments = []; }
+  m.openId = id;
+  m.botCursor = id;
+  m.view = 'chat';
+  m.local.lastOpen = id;
+  markRead(m, id);
+  markAgentRead(m, id, ctx);
+  if (!m.threads[id]?.loaded) loadThread(m, id, ctx);
+  chatOf(m, id).scroll = 0;
+  if (focusInput) m.focus = 'input';
+  ctx.persist();
+}
+
+function markRead(m: Model, id: string) {
+  m.unread[id] = 0;
+  const msgs = m.threads[id]?.messages ?? [];
+  const last = Math.max(m.previews[id]?.at ?? 0, msgs[msgs.length - 1]?.createdAt ?? 0, m.local.lastRead[id] ?? 0);
+  m.local.lastRead[id] = last;
+}
+
+function botsListHeight(m: Model): number { const L = layout(m); return L.left ? L.left.h - 4 : m.rows; }
+function botsListWidth(m: Model): number { const L = layout(m); return L.left ? L.left.w - 4 : m.cols - 4; }
+
+function moveBot(m: Model, dir: 'up' | 'down' | 'left' | 'right' | 'top' | 'bottom') {
+  const bl = botsLayout(m, botsListWidth(m));
+  const list = bl.entries;
+  if (!list.length) return;
+  let i = list.findIndex((e) => e.id === m.botCursor);
+  if (i < 0) i = 0;
+  const cur = list[i];
+  if (dir === 'top') i = 0;
+  else if (dir === 'bottom') i = list.length - 1;
+  else if (dir === 'left' || dir === 'right') { if (cur.kind === 'tile') i = Math.max(0, Math.min(list.length - 1, i + (dir === 'left' ? -1 : 1))); if (list[i].kind !== 'tile') i = list.indexOf(cur); }
+  else if (cur.kind === 'tile') {
+    const tiles = list.filter((e) => e.kind === 'tile');
+    const ti = tiles.indexOf(cur);
+    if (dir === 'down') { const nx = ti + bl.gridCols; i = nx < tiles.length ? list.indexOf(tiles[nx]) : Math.min(list.length - 1, list.indexOf(tiles[tiles.length - 1]) + 1); }
+    else { const pv = ti - bl.gridCols; i = pv >= 0 ? list.indexOf(tiles[pv]) : i; }
+  } else {
+    i = Math.max(0, Math.min(list.length - 1, i + (dir === 'down' ? 1 : -1)));
+    if (dir === 'up' && list[i].kind === 'tile' && cur.kind === 'row') {
+      // land on the tile in the same column of the last grid row: just the last tile
+      i = list.filter((e) => e.kind === 'tile').length - 1;
+    }
+  }
+  m.botCursor = list[i].id;
+  ensureBotVisible(m);
+}
+
+export function ensureBotVisible(m: Model) {
+  const bl = botsLayout(m, botsListWidth(m));
+  const e = bl.entries.find((x) => x.id === m.botCursor);
+  const h = botsListHeight(m);
+  if (!e) { m.botScroll = Math.max(0, Math.min(m.botScroll, bl.height - h)); return; }
+  // Show the section header above the first row of a section, too.
+  const top = e.y - (bl.headers.some((x) => x.y === e.y - 2) ? 2 : 0);
+  if (top < m.botScroll) m.botScroll = top;
+  else if (e.y + e.h > m.botScroll + h) m.botScroll = e.y + e.h - h + 1;
+  m.botScroll = Math.max(0, Math.min(m.botScroll, Math.max(0, bl.height - h)));
+}
+
+function cycleFocus(m: Model, dir: 1 | -1) {
+  const order: ('bots' | 'chat' | 'input')[] = m.openId ? ['bots', 'chat', 'input'] : ['bots'];
+  const i = order.indexOf(m.focus);
+  m.focus = order[(i + dir + order.length) % order.length];
+  if (m.focus !== 'bots' && m.view !== 'chat' && m.focus === 'input') m.view = 'chat';
+}
+
+function chatScroll(m: Model, delta: number, ctx: Ctx) {
+  if (!m.openId) return;
+  const g = currentChatGeom(m);
+  if (!g) return;
+  const tr = transcriptOf(m, m.openId, g.body.w);
+  const max = Math.max(0, tr.lines.length - g.body.h);
+  const cs = chatOf(m, m.openId);
+  cs.scroll = Math.max(0, Math.min(max, cs.scroll + delta));
+  if (cs.scroll >= max && delta > 0) loadOlder(m, m.openId, ctx);
+}
+
+export function currentChatGeom(m: Model) {
+  const L = layout(m);
+  return L.right ? chatGeom(m, L.right) : null;
+}
+
+/** Called before each render: keeps a scrolled-up view still while new lines arrive, clamps selection. */
+export function reconcile(m: Model) {
+  if (m.openId && m.view === 'chat') {
+    const g = currentChatGeom(m);
+    if (g) {
+      const tr = transcriptOf(m, m.openId, g.body.w);
+      const cs = chatOf(m, m.openId);
+      if (cs.scroll > 0 && cs.lastTotal && tr.lines.length > cs.lastTotal) cs.scroll += tr.lines.length - cs.lastTotal;
+      cs.lastTotal = tr.lines.length;
+      cs.scroll = Math.min(cs.scroll, Math.max(0, tr.lines.length - g.body.h));
+      if (cs.sel !== null && cs.sel >= tr.blocks.length) cs.sel = tr.blocks.length ? tr.blocks.length - 1 : null;
+    }
+  }
+  ensureBotVisible(m);
+}
+
+function selectBlock(m: Model, dir: 1 | -1) {
+  if (!m.openId) return;
+  const g = currentChatGeom(m);
+  if (!g) return;
+  const tr = transcriptOf(m, m.openId, g.body.w);
+  if (!tr.blocks.length) return;
+  const cs = chatOf(m, m.openId);
+  const total = tr.lines.length;
+  if (cs.sel === null) {
+    // start from the block nearest the bottom of the viewport
+    const bottomLine = total - cs.scroll - 1;
+    let i = tr.blocks.length - 1;
+    while (i > 0 && tr.blocks[i].start > bottomLine) i--;
+    cs.sel = i;
+  } else cs.sel = Math.max(0, Math.min(tr.blocks.length - 1, cs.sel + dir));
+  const b = tr.blocks[cs.sel];
+  // scroll so the block is visible
+  const top = total - g.body.h - cs.scroll;
+  if (b.start < top) cs.scroll = Math.max(0, total - g.body.h - b.start);
+  else if (b.end > top + g.body.h) cs.scroll = Math.max(0, total - b.end);
+}
+
+function selectedBlock(m: Model) {
+  if (!m.openId) return null;
+  const g = currentChatGeom(m);
+  if (!g) return null;
+  const tr = transcriptOf(m, m.openId, g.body.w);
+  const cs = chatOf(m, m.openId);
+  return cs.sel !== null ? tr.blocks[cs.sel] ?? null : null;
+}
+
+function lastReply(m: Model): Message | undefined {
+  const msgs = m.openId ? m.threads[m.openId]?.messages ?? [] : [];
+  return [...msgs].reverse().find((x) => x.role === 'assistant' && x.content && visible(x));
+}
+function lastUser(m: Model): Message | undefined {
+  const msgs = m.openId ? m.threads[m.openId]?.messages ?? [] : [];
+  return [...msgs].reverse().find((x) => x.role === 'user' && x.content && !x.meta?.kind);
+}
+
+// ---- sending -------------------------------------------------------------------------------------------
+function send(m: Model, ctx: Ctx, text?: string) {
+  const id = m.openId;
+  if (!id) return;
+  const content = (text ?? m.input.text).replace(/\s+$/, '');
+  if (!content.trim() && !m.attachments.length) return;
+  if (!text && content.startsWith('/') && slash(m, content, ctx)) return;
+  if (!writable(m)) return;
+  if (m.running.has(thread(id))) { toast(m, `${agentById(m, id)?.name ?? 'The bot'} is still working — ^c stops it.`, 'info'); return; }
+  const atts = m.attachments.map((a) => ({ type: 'image' as const, name: a.name, dataUrl: a.dataUrl }));
+  if (!text) {
+    const h = m.local.history;
+    if (h[h.length - 1] !== content) h.push(content);
+    if (h.length > HISTORY_MAX) h.splice(0, h.length - HISTORY_MAX);
+    m.input = ed(); m.drafts[id] = ''; m.histIdx = null; m.attachments = [];
+  }
+  chatOf(m, id).scroll = 0;
+  chatOf(m, id).sel = null;
+  m.running.add(thread(id)); // optimistic; run_state confirms
+  ctx.persist();
+  run(ctx, ctx.api.send(id, content, atts), undefined, (m, e) => {
+    m.running.delete(thread(id));
+    if (!text && !m.input.text) { m.input = ed(content); m.attachments = atts.map((a) => ({ name: a.name ?? 'image', dataUrl: a.dataUrl, size: a.dataUrl.length })); }
+    toast(m, `Not sent: ${errText(e)}`, 'error');
+  });
+}
+
+function slash(m: Model, s: string, ctx: Ctx): boolean {
+  const [cmd, ...rest] = s.trim().split(/\s+/);
+  const arg = rest.join(' ');
+  const clear = () => { m.input = ed(); };
+  switch (cmd) {
+    case '/clear': clear(); act(m, 'clear-chat', ctx); return true;
+    case '/retry': clear(); act(m, 'retry', ctx); return true;
+    case '/copy': clear(); act(m, 'copy-last', ctx); return true;
+    case '/stop': clear(); stop(m, ctx); return true;
+    case '/help': clear(); m.overlays.push({ kind: 'help', scroll: 0 }); return true;
+    case '/theme': clear(); setTheme(m, (['navy', 'light', 'contrast'].includes(arg) ? arg : nextTheme(m)) as ThemeName, ctx); return true;
+    case '/attach': clear(); if (arg) attachPath(m, arg, ctx); else act(m, 'attach-file', ctx); return true;
+  }
+  return false; // not a command: send as text ("/usr/bin is…")
+}
+
+const nextTheme = (m: Model): ThemeName => (m.cfg.theme === 'navy' ? 'light' : m.cfg.theme === 'light' ? 'contrast' : 'navy');
+
+function stop(m: Model, ctx: Ctx): boolean {
+  const id = m.openId;
+  if (!id || !m.running.has(thread(id))) return false;
+  run(ctx, ctx.api.stop(id), (m) => toast(m, 'Stopped.', 'info'));
+  return true;
+}
+
+function attachPath(m: Model, p: string, ctx: Ctx) {
+  run(ctx, ctx.readImage(p.replace(/^['"]|['"]$/g, '').replace(/\\ /g, ' ')), (m, img) => {
+    if (m.attachments.length >= 4) { toast(m, 'At most 4 images per message.', 'error'); return; }
+    m.attachments.push(img); toast(m, `Attached ${img.name}`, 'ok');
+  });
+}
+
+function decide(m: Model, id: string, approved: boolean, ctx: Ctx) {
+  if (!writable(m)) return;
+  m.approvals = m.approvals.filter((x) => x.id !== id);
+  run(ctx, ctx.api.decide(id, approved), (m) => toast(m, approved ? 'Approved.' : 'Denied.', approved ? 'ok' : 'info'), (m, e) => {
+    if (e instanceof ApiError && e.status === 404) toast(m, 'That approval was already answered, expired or interrupted.', 'info');
+    else { toast(m, `Couldn't send the decision: ${errText(e)}`, 'error'); run(ctx, ctx.api.approvals(), (m, a) => { m.approvals = a; }); }
+  });
+}
+
+// ---- dialogs -------------------------------------------------------------------------------------------
+function field(key: string, label: string, value = '', more: Partial<FormField> = {}): FormField { return { key, label, value: ed(value), ...more }; }
+
+function form(m: Model, title: string, fields: FormField[], submit: (v: Record<string, string>) => void, submitLabel?: string) {
+  m.overlays.push({ kind: 'form', title, fields, idx: 0, submit, submitLabel });
+}
+
+function agentForm(m: Model, ctx: Ctx, a?: Agent) {
+  const fields = [
+    field('name', 'Name', a?.name ?? '', { placeholder: 'e.g. Shopping' }),
+    field('title', 'Title', a?.title ?? '', { placeholder: 'One line under the name', hint: 'optional' }),
+    field('avatar', 'Emoji', a?.avatar && !a.avatar.startsWith('data:') ? a.avatar : '', { hint: 'picks the creature: 🍄 👻 🐱 🤖 🫧, any other emoji = random', placeholder: '🤖' }),
+    field('section', 'Section', a ? m.local.sections[a.id] ?? '' : '', { hint: `local to this terminal · default ${DEFAULT_SECTION}`, placeholder: DEFAULT_SECTION }),
+    field('systemPrompt', 'Instructions', a?.systemPrompt ?? '', { multiline: true, hint: '^j new line · ^o $EDITOR' }),
+  ];
+  form(m, a ? `Edit ${a.name}` : 'New bot', fields, (v) => {
+    const name = v.name.trim();
+    if (!name) { const o = m.overlays[m.overlays.length - 1]; if (o?.kind === 'form') o.error = 'A name is needed.'; return; }
+    if (!writable(m)) return;
+    m.overlays.pop();
+    const body = { name, title: v.title.trim(), avatar: v.avatar.trim(), systemPrompt: v.systemPrompt };
+    const section = v.section.trim();
+    run(ctx, a ? ctx.api.updateAgent(a.id, body) : ctx.api.createAgent({ ...body, description: '' }), (m, saved) => {
+      if (section && section !== DEFAULT_SECTION) m.local.sections[saved.id] = section; else delete m.local.sections[saved.id];
+      const i = m.agents.findIndex((x) => x.id === saved.id);
+      if (i >= 0) m.agents[i] = { ...m.agents[i], ...saved }; else m.agents.push(saved);
+      if (!a) { m.botCursor = saved.id; openAgent(m, saved.id, ctx); toast(m, `Created ${saved.name}`, 'ok'); } else toast(m, 'Saved.', 'ok');
+      ctx.persist();
+    });
+  }, a ? 'save' : 'create');
+}
+
+function confirm(m: Model, title: string, body: string, yes: () => void, danger = false) { m.overlays.push({ kind: 'confirm', title, body, yes, danger }); }
+
+function pickSection(m: Model, a: Agent, ctx: Ctx) {
+  const names = sectionNames(m);
+  const items = [...names.map((s) => ({ label: s, value: s, hint: s === (m.local.sections[a.id] || DEFAULT_SECTION) ? 'current' : '' })), { label: 'New section…', value: '\u0000new' }];
+  m.overlays.push({ kind: 'picker', title: `Move ${a.name} to`, items, idx: 0, pick: (v) => {
+    if (v === '\u0000new') { form(m, 'New section', [field('name', 'Section name', '', { placeholder: 'e.g. Research' })], (r) => { m.overlays.pop(); setSection(m, a, r.name.trim(), ctx); }); return; }
+    setSection(m, a, v, ctx);
+  } });
+}
+function setSection(m: Model, a: Agent, s: string, ctx: Ctx) {
+  if (!s || s === DEFAULT_SECTION) delete m.local.sections[a.id]; else m.local.sections[a.id] = s;
+  if (s && !m.local.sectionOrder.includes(s) && s !== DEFAULT_SECTION) m.local.sectionOrder.push(s);
+  m.local.pins = m.local.pins.filter((x) => x !== a.id);
+  ctx.persist();
+  toast(m, `${a.name} → ${s || DEFAULT_SECTION}`, 'ok');
+}
+
+// ---- actions ---------------------------------------------------------------------------------------------
+function targetAgent(m: Model): Agent | undefined { return agentById(m, m.focus === 'bots' ? m.botCursor : m.openId ?? m.botCursor); }
+
+export function act(m: Model, a: Action | string, ctx: Ctx) {
+  const agent = targetAgent(m);
+  switch (a) {
+    case 'quit': ctx.quit(0); return;
+    case 'palette': m.overlays.push({ kind: 'palette', query: ed(), idx: 0 }); return;
+    case 'help': m.overlays.push({ kind: 'help', scroll: 0 }); return;
+    case 'approvals': m.overlays.push({ kind: 'approvals', idx: 0 }); return;
+    case 'attach-pane':
+      m.attachPane = !m.attachPane;
+      if (m.attachPane && (layout(m).right?.w ?? 0) < 70 && !layout(m).attach) toast(m, 'The attach pane needs a wider terminal (about 130 columns).', 'info');
+      if (m.attachPane) run(ctx, ctx.api.tasks(), (m, t) => { m.panels.tasks = t; }, () => {});
+      return;
+    case 'theme': setTheme(m, nextTheme(m), ctx); return;
+    case 'focus-next': cycleFocus(m, 1); return;
+    case 'focus-prev': cycleFocus(m, -1); return;
+    case 'reconnect': ctx.reconnectNow(); return;
+    case 'server': serverForm(m, ctx); return;
+    case 'notify': {
+      const order = ['off', 'bell', 'osc', 'all'] as const;
+      m.cfg = { ...m.cfg, notify: order[(order.indexOf(m.cfg.notify) + 1) % order.length] };
+      ctx.saveConfig(m.cfg);
+      toast(m, `Notifications: ${m.cfg.notify}`, 'ok');
+      return;
+    }
+    case 'stop': if (!stop(m, ctx)) toast(m, 'Nothing is running.', 'info'); return;
+  }
+  if (a.startsWith('view-')) {
+    const v = a.slice(5) as View;
+    if (!VIEWS.includes(v)) return;
+    if (!m.openId && v !== 'chat' && m.botCursor) openAgent(m, m.botCursor, ctx, false);
+    m.view = v;
+    m.panels.idx = 0; m.panels.scroll = 0;
+    if (v === 'chat') { if (m.focus === 'bots' && m.cols < 100) m.focus = 'input'; }
+    else { if (m.focus === 'input' || m.cols < 100) m.focus = 'chat'; loadPanel(m, ctx); }
+    return;
+  }
+  if (a.startsWith('open:')) { openAgent(m, a.slice(5), ctx); return; }
+  switch (a) {
+    case 'new-agent': agentForm(m, ctx); return;
+    case 'edit-agent': if (agent) agentForm(m, ctx, agent); return;
+    case 'rename-agent': if (agent) form(m, `Rename ${agent.name}`, [field('name', 'Name', agent.name)], (v) => {
+      const name = v.name.trim(); if (!name) return; if (!writable(m)) return; m.overlays.pop();
+      run(ctx, ctx.api.updateAgent(agent.id, { name }), (m, s) => { const i = m.agents.findIndex((x) => x.id === s.id); if (i >= 0) m.agents[i] = { ...m.agents[i], ...s }; toast(m, 'Renamed.', 'ok'); });
+    }, 'rename'); return;
+    case 'delete-agent': if (agent) confirm(m, `Delete ${agent.name}?`, `This deletes ${agent.name}'s chat history, tasks and routines on the server. It can't be undone.`, () => {
+      if (!writable(m)) return;
+      run(ctx, ctx.api.deleteAgent(agent.id), (m) => { m.agents = m.agents.filter((x) => x.id !== agent.id); delete m.threads[agent.id]; if (m.openId === agent.id) { m.openId = null; m.focus = 'bots'; } m.botCursor = firstVisible(m); toast(m, `Deleted ${agent.name}.`, 'ok'); });
+    }, true); return;
+    case 'pin': if (agent) {
+      const l = m.local;
+      if (l.pins.includes(agent.id)) { l.pins = l.pins.filter((x) => x !== agent.id); toast(m, `Unpinned ${agent.name}`, 'info'); }
+      else { l.pins.push(agent.id); toast(m, `Pinned ${agent.name}`, 'ok'); }
+      ctx.persist(); ensureBotVisible(m);
+    } return;
+    case 'primary': if (agent) {
+      m.local.primary = m.local.primary === agent.id ? null : agent.id;
+      if (m.local.primary && !m.local.pins.includes(agent.id)) m.local.pins.unshift(agent.id);
+      ctx.persist();
+      toast(m, m.local.primary ? `${agent.name} is your primary bot ★` : 'No primary bot.', 'ok');
+    } return;
+    case 'section': if (agent) pickSection(m, agent, ctx); return;
+    case 'retry': {
+      const u = lastUser(m);
+      if (!u) { toast(m, 'Nothing to retry.', 'info'); return; }
+      send(m, ctx, u.content); return;
+    }
+    case 'copy-last': {
+      const r = lastReply(m);
+      if (!r) { toast(m, 'No reply to copy yet.', 'info'); return; }
+      ctx.copy(r.content); toast(m, 'Copied the last reply.', 'ok'); return;
+    }
+    case 'clear-chat': if (m.openId) { const id = m.openId; const name = agentById(m, id)?.name ?? 'this bot'; confirm(m, 'Clear chat history?', `Deletes every message in the chat with ${name} on the server.`, () => {
+      if (!writable(m)) return;
+      run(ctx, ctx.api.clear(id), (m) => { const t = m.threads[id]; if (t) { t.messages = []; t.hasMore = false; t.oldestId = null; } delete m.previews[id]; toast(m, 'Chat cleared.', 'ok'); });
+    }, true); } return;
+    case 'attach-file': form(m, 'Attach an image', [field('path', 'File path', '', { placeholder: '~/Pictures/screenshot.png', hint: 'png, jpg, gif or webp · up to 8 MB' })], (v) => { m.overlays.pop(); if (v.path.trim()) attachPath(m, v.path.trim(), ctx); }, 'attach'); return;
+    case 'editor': {
+      const id = m.openId;
+      run(ctx, ctx.edit(m.input.text, 'md'), (m, text) => { if (text !== null && m.openId === id) { m.input = ed(text.replace(/\n$/, '')); m.focus = 'input'; } });
+      return;
+    }
+    case 'new-task': if (m.openId) newTask(m, ctx); return;
+    case 'new-routine': if (m.openId) newRoutine(m, ctx); return;
+    case 'add-memory': form(m, 'Remember', [field('content', 'Fact', '', { multiline: true, placeholder: 'e.g. I prefer window seats' }), field('scope', 'Only for this bot? (y/n)', 'n')], (v) => {
+      if (!v.content.trim() || !writable(m)) return; m.overlays.pop();
+      run(ctx, ctx.api.addMemory(v.content.trim(), /^y/i.test(v.scope) ? m.openId : null), (m) => { toast(m, 'Remembered.', 'ok'); if (m.view === 'memory') loadPanel(m, ctx); });
+    }, 'save'); return;
+  }
+}
+
+function serverForm(m: Model, ctx: Ctx) {
+  form(m, 'Server', [field('url', 'Grok Bot server URL', m.conn.url, { placeholder: 'http://127.0.0.1:7777', hint: 'saved to your config' })], (v) => {
+    let url = v.url.trim();
+    if (!url) return;
+    if (!/^https?:\/\//.test(url)) url = `http://${url}`;
+    try { new URL(url); } catch { const o = m.overlays[m.overlays.length - 1]; if (o?.kind === 'form') o.error = 'That is not a valid URL.'; return; }
+    m.overlays.pop();
+    m.cfg = { ...m.cfg, server: url };
+    ctx.saveConfig(m.cfg);
+    ctx.connect(url);
+  }, 'connect');
+}
+
+function newTask(m: Model, ctx: Ctx) {
+  const id = m.openId!;
+  form(m, 'New background task', [field('title', 'Title', '', { hint: 'optional' }), field('prompt', 'What should the bot do?', '', { multiline: true })], (v) => {
+    if (!v.prompt.trim() || !writable(m)) return; m.overlays.pop();
+    run(ctx, ctx.api.createTask(id, v.prompt.trim(), v.title.trim() || undefined), (m) => { toast(m, 'Task started.', 'ok'); m.view = 'tasks'; loadPanel(m, ctx); });
+  }, 'start');
+}
+function newRoutine(m: Model, ctx: Ctx) {
+  const id = m.openId!;
+  form(m, 'New routine', [field('name', 'Name'), field('cron', 'Schedule (cron)', '0 9 * * 1-5', { hint: 'min hour day month weekday' }), field('prompt', 'Prompt', '', { multiline: true })], (v) => {
+    if (!v.name.trim() || !v.prompt.trim() || !writable(m)) return;
+    run(ctx, ctx.api.createRoutine({ agentId: id, name: v.name.trim(), cron: v.cron.trim(), prompt: v.prompt }), (m) => { m.overlays.pop(); toast(m, 'Routine saved.', 'ok'); m.view = 'routines'; loadPanel(m, ctx); }, (m, e) => { const o = m.overlays[m.overlays.length - 1]; if (o?.kind === 'form') o.error = errText(e); });
+  }, 'save');
+}
+
+function runCode(m: Model, ctx: Ctx) {
+  let b = selectedBlock(m);
+  if (!b || b.kind !== 'code') {
+    if (!m.openId) return;
+    const g = currentChatGeom(m);
+    const tr = g ? transcriptOf(m, m.openId, g.body.w) : null;
+    b = tr ? [...tr.blocks].reverse().find((x) => x.kind === 'code') ?? null : null;
+  }
+  if (!b?.code) { toast(m, 'No code block to run. Select one with [ and ].', 'info'); return; }
+  const lang = b.code.lang.toLowerCase();
+  const code = b.code.code;
+  let cmd: string;
+  if (!lang || /^(sh|bash|shell|zsh|console)$/.test(lang)) cmd = code.split('\n').map((l) => l.replace(/^\$\s+/, '')).join('\n');
+  else if (/^(py|python|python3)$/.test(lang)) cmd = `python3 - <<'GROKBOT_EOF'\n${code}\nGROKBOT_EOF`;
+  else if (/^(js|javascript|node|mjs)$/.test(lang)) cmd = `node --input-type=module - <<'GROKBOT_EOF'\n${code}\nGROKBOT_EOF`;
+  else if (/^(ts|typescript)$/.test(lang)) cmd = `npx --yes tsx - <<'GROKBOT_EOF'\n${code}\nGROKBOT_EOF`;
+  else { toast(m, `Don't know how to run ${lang} code.`, 'info'); return; }
+  m.input = ed(`run: ${cmd}`);
+  m.focus = 'input';
+  toast(m, 'Review the command, then enter sends it to the bot (its shell tool asks for approval as usual).', 'info');
+}
+
+// ---- input dispatch ------------------------------------------------------------------------------------
+export function update(m: Model, ev: InputEvent, ctx: Ctx) {
+  if (ev.type === 'focus') { m.termFocused = ev.focused; if (ev.focused && m.openId) { markRead(m, m.openId); markAgentRead(m, m.openId, ctx); } return; }
+  if (ev.type === 'paste') return paste(m, ev.text);
+  if (ev.type === 'mouse') return mouse(m, ev, ctx);
+  return key(m, ev.key, ctx);
+}
+
+function paste(m: Model, text: string) {
+  const o = m.overlays[m.overlays.length - 1];
+  if (o?.kind === 'form') { const f = o.fields[o.idx]; f.value = insert(f.value, f.multiline ? text : text.replace(/\n/g, ' ')); return; }
+  if (o?.kind === 'palette') { o.query = insert(o.query, text.replace(/\n/g, ' ')); o.idx = 0; return; }
+  if (o) return;
+  if (m.filter.active) { m.filter.text = insert(m.filter.text, text.replace(/\n/g, ' ')); return; }
+  if (!m.openId) return;
+  m.focus = 'input';
+  m.view = 'chat';
+  m.input = insert(m.input, text);
+}
+
+function mouse(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, ctx: Ctx) {
+  if (m.overlays.length) {
+    const o = m.overlays[m.overlays.length - 1];
+    if (ev.action === 'wheelup' || ev.action === 'wheeldown') {
+      const d = ev.action === 'wheelup' ? -3 : 3;
+      if (o.kind === 'help' || o.kind === 'detail') o.scroll = Math.max(0, o.scroll + d);
+      else if (o.kind === 'palette' || o.kind === 'picker' || o.kind === 'approvals') o.idx = Math.max(0, o.idx + Math.sign(d));
+    }
+    return;
+  }
+  const L = layout(m);
+  const inside = (r: { x: number; y: number; w: number; h: number } | null) => !!r && ev.x >= r.x && ev.x < r.x + r.w && ev.y >= r.y && ev.y < r.y + r.h;
+  if (ev.action === 'wheelup' || ev.action === 'wheeldown') {
+    const d = ev.action === 'wheelup' ? -1 : 1;
+    if (inside(L.left)) { const bl = botsLayout(m, botsListWidth(m)); m.botScroll = Math.max(0, Math.min(Math.max(0, bl.height - botsListHeight(m)), m.botScroll + d * 3)); }
+    else if (inside(L.right)) { if (m.view === 'chat') chatScroll(m, -d * 3, ctx); else { m.panels.idx = Math.max(0, m.panels.idx + d); clampPanel(m); } }
+    return;
+  }
+  if (ev.action !== 'down') return;
+  if (inside(L.left) && L.left) {
+    const list = { x: L.left.x + 2, y: L.left.y + 3 };
+    const bl = botsLayout(m, botsListWidth(m));
+    const rx = ev.x - list.x, ry = ev.y - list.y + m.botScroll;
+    const hit = bl.entries.find((e) => rx >= e.x && rx < e.x + Math.max(e.w, 1) && ry >= e.y && ry < e.y + e.h + (e.kind === 'tile' ? 1 : 0));
+    if (hit) { m.botCursor = hit.id; openAgent(m, hit.id, ctx, true); }
+    else m.focus = 'bots';
+    return;
+  }
+  if (inside(L.right) && m.openId) {
+    const g = currentChatGeom(m);
+    if (m.view === 'chat' && g && inside(g.input)) m.focus = 'input';
+    else m.focus = 'chat';
+  }
+}
+
+function key(m: Model, k: Key, ctx: Ctx) {
+  if (m.toast && k.id !== 'ctrl+c') m.toast = m.now - m.toast.at > 1500 ? null : m.toast;
+  // Before the first connection only a few keys mean anything.
+  if (!m.conn.everOnline && m.conn.state !== 'online') {
+    if (m.overlays.length) return overlayKey(m, k, ctx);
+    if (k.id === 'q' || k.id === 'ctrl+c' || k.id === 'escape') { ctx.quit(m.conn.state === 'incompatible' ? 2 : 1); return; }
+    if (k.id === 'r') ctx.reconnectNow();
+    if (k.id === 's') serverForm(m, ctx);
+    return;
+  }
+  if (k.id === 'ctrl+c') return ctrlC(m, ctx);
+  m.quitArmedAt = 0;
+  if (m.overlays.length) return overlayKey(m, k, ctx);
+  if (m.filter.active) return filterKey(m, k, ctx);
+  const ctxName = keyCtx(m);
+  const typing = ctxName === 'input' || ctxName === 'approval';
+  const globalA = lookup('global', k.id);
+  if (globalA && !(typing && k.id === 'tab' && false)) return act(m, globalA, ctx);
+  if (!typing) { const na = lookupNotTyping(k.id); if (na) return act(m, na, ctx); }
+  const a = lookup(ctxName, k.id, m.view);
+  if (ctxName === 'input') return inputKey(m, k, a, ctx);
+  if (!a) return;
+  if (ctxName === 'approval') {
+    const p = pendingForOpen(m);
+    if (!p) return;
+    if (a === 'approve') decide(m, p.id, true, ctx);
+    else if (a === 'deny') decide(m, p.id, false, ctx);
+    else if (a === 'later') { m.dismissedApprovals.add(p.id); toast(m, 'Left pending. ^p shows every approval.', 'info'); }
+    return;
+  }
+  if (ctxName === 'bots') return botsAction(m, a, ctx);
+  if (ctxName === 'chat') return chatAction(m, a, ctx);
+  if (ctxName === 'panel') return panelAction(m, a, ctx);
+}
+
+function ctrlC(m: Model, ctx: Ctx) {
+  if (m.overlays.length) { m.overlays.pop(); m.quitArmedAt = m.now; return; }
+  if (stop(m, ctx)) { m.quitArmedAt = m.now; return; }
+  if (m.focus === 'input' && m.input.text) { m.input = ed(); m.quitArmedAt = m.now; toast(m, 'Cleared. ^c again to quit.', 'info'); return; }
+  if (m.filter.active || m.filter.text.text) { m.filter = { active: false, text: ed() }; m.quitArmedAt = m.now; return; }
+  if (m.quitArmedAt && m.now - m.quitArmedAt < 1500) { ctx.quit(0); return; }
+  m.quitArmedAt = m.now;
+  toast(m, 'Press ^c again to quit.', 'info');
+}
+
+function botsAction(m: Model, a: Action, ctx: Ctx) {
+  switch (a) {
+    case 'up': case 'down': case 'left': case 'right': case 'top': case 'bottom': moveBot(m, a); return;
+    case 'open': if (m.botCursor) openAgent(m, m.botCursor, ctx); return;
+    case 'filter': m.filter = { active: true, text: m.filter.text }; return;
+    default: act(m, a, ctx);
+  }
+}
+
+function filterKey(m: Model, k: Key, ctx: Ctx) {
+  const visibleIds = () => botsLayout(m, botsListWidth(m)).entries.map((e) => e.id);
+  if (k.id === 'escape') { m.filter = { active: false, text: ed() }; ensureBotVisible(m); return; }
+  if (k.id === 'enter') {
+    m.filter.active = false;
+    const ids = visibleIds();
+    const id = ids.includes(m.botCursor ?? '') ? m.botCursor : ids[0];
+    m.filter.text = ed();
+    if (id) openAgent(m, id, ctx);
+    return;
+  }
+  if (k.id === 'up' || k.id === 'down' || k.id === 'ctrl+n' || k.id === 'ctrl+p') { moveBot(m, k.id === 'up' || k.id === 'ctrl+p' ? 'up' : 'down'); return; }
+  const e = editKey(m.filter.text, k.id, k.text);
+  if (e) { m.filter.text = e; const ids = visibleIds(); if (!ids.includes(m.botCursor ?? '')) m.botCursor = ids[0] ?? m.botCursor; m.botScroll = 0; ensureBotVisible(m); }
+}
+
+function chatAction(m: Model, a: Action, ctx: Ctx) {
+  const g = currentChatGeom(m);
+  const page = Math.max(1, (g?.body.h ?? 10) - 2);
+  switch (a) {
+    case 'escape': m.focus = 'bots'; if (m.openId) chatOf(m, m.openId).sel = null; return;
+    case 'up': return chatScroll(m, 1, ctx);
+    case 'down': return chatScroll(m, -1, ctx);
+    case 'page-up': return chatScroll(m, page, ctx);
+    case 'page-down': return chatScroll(m, -page, ctx);
+    case 'half-up': return chatScroll(m, Math.ceil(page / 2), ctx);
+    case 'half-down': return chatScroll(m, -Math.ceil(page / 2), ctx);
+    case 'top': if (m.openId) { chatScroll(m, 1e9, ctx); loadOlder(m, m.openId, ctx); } return;
+    case 'bottom': if (m.openId) { chatOf(m, m.openId).scroll = 0; chatOf(m, m.openId).sel = null; } return;
+    case 'prev-block': return selectBlock(m, -1);
+    case 'next-block': return selectBlock(m, 1);
+    case 'toggle-block': {
+      const b = selectedBlock(m);
+      if (!b || !m.openId) { selectBlock(m, -1); return; }
+      if (b.kind === 'tool' || b.kind === 'agent') { const cs = chatOf(m, m.openId); cs.expanded = { ...cs.expanded, [b.msgId]: !cs.expanded[b.msgId] }; }
+      else m.overlays.push({ kind: 'detail', title: b.kind === 'code' ? `Code (${b.code?.lang || 'text'})` : 'Message', text: b.kind === 'code' ? b.text : b.text, markdown: b.kind === 'message', scroll: 0 });
+      return;
+    }
+    case 'copy-block': { const b = selectedBlock(m); if (!b) return act(m, 'copy-last', ctx); ctx.copy(b.text); toast(m, `Copied ${b.kind === 'code' ? 'code' : b.kind === 'tool' ? 'tool output' : 'message'}.`, 'ok'); return; }
+    case 'pager': { const b = selectedBlock(m) ?? (() => { const r = lastReply(m); return r ? { text: r.content } : null; })(); if (b) run(ctx, ctx.page(b.text)); return; }
+    case 'run-code': return runCode(m, ctx);
+    case 'focus-input': m.focus = 'input'; return;
+    default: act(m, a, ctx);
+  }
+}
+
+function inputKey(m: Model, k: Key, a: Action | null, ctx: Ctx) {
+  switch (a) {
+    case 'escape': m.focus = 'bots'; return;
+    case 'send': return send(m, ctx);
+    case 'newline': m.input = insert(m.input, '\n'); return;
+    case 'page-up': case 'page-down': return chatAction(m, a, ctx);
+    case 'run-code': return runCode(m, ctx);
+    case 'editor': case 'attach-file': return act(m, a, ctx);
+  }
+  if (k.id === 'up' || k.id === 'down') {
+    const v = vertical(m.input, k.id === 'up' ? -1 : 1);
+    if (v) { m.input = v; return; }
+    history(m, k.id === 'up' ? -1 : 1);
+    return;
+  }
+  const e = editKey(m.input, k.id, k.text, true);
+  if (e) { m.input = e; m.histIdx = null; }
+}
+
+function history(m: Model, dir: -1 | 1) {
+  const h = m.local.history;
+  if (!h.length) return;
+  if (m.histIdx === null) { if (dir > 0) return; m.histDraft = m.input.text; m.histIdx = h.length; }
+  const n = m.histIdx + dir;
+  if (n < 0) return;
+  if (n >= h.length) { m.histIdx = null; m.input = ed(m.histDraft); return; }
+  m.histIdx = n;
+  m.input = ed(h[n]);
+}
+
+function panelAction(m: Model, a: Action, ctx: Ctx) {
+  const items = panelItems(m);
+  const sel = items[Math.min(m.panels.idx, items.length - 1)];
+  const v = m.view;
+  switch (a) {
+    case 'escape':
+      if (v === 'files' && m.panels.files?.type === 'file') return panelAction(m, 'panel-up-dir', ctx);
+      m.view = 'chat'; m.focus = m.cols >= 100 ? 'input' : 'input'; return;
+    case 'up': if (v === 'files' && m.panels.files?.type === 'file') { m.panels.scroll = Math.max(0, m.panels.scroll - 1); return; } m.panels.idx = Math.max(0, m.panels.idx - 1); return;
+    case 'down': if (v === 'files' && m.panels.files?.type === 'file') { m.panels.scroll++; return; } m.panels.idx = Math.min(items.length - 1, m.panels.idx + 1); return;
+    case 'panel-refresh': loadPanel(m, ctx); return;
+  }
+  if (!sel && a !== 'panel-new' && a !== 'panel-up-dir') return;
+  switch (v) {
+    case 'tasks':
+      if (a === 'panel-new') return newTask(m, ctx);
+      if (a === 'open') { m.overlays.push({ kind: 'detail', title: 'Task', text: sel.detail, markdown: true, scroll: 0 }); return; }
+      if (a === 'panel-cancel') { if (!writable(m)) return; run(ctx, ctx.api.cancelTask(sel.key), (m, r) => { toast(m, r.ok ? 'Cancelled.' : 'It had already finished.', 'info'); loadPanel(m, ctx); }); }
+      return;
+    case 'routines': {
+      const r = m.panels.routines?.find((x) => x.id === sel?.key);
+      if (a === 'panel-new') return newRoutine(m, ctx);
+      if (!r) return;
+      if (a === 'open') { m.overlays.push({ kind: 'detail', title: r.name, text: sel.detail, markdown: true, scroll: 0 }); return; }
+      if (!writable(m)) return;
+      if (a === 'panel-toggle') run(ctx, ctx.api.updateRoutine(r.id, { enabled: !r.enabled }), (m) => { toast(m, r.enabled ? 'Paused.' : 'Enabled.', 'ok'); loadPanel(m, ctx); });
+      if (a === 'panel-run') run(ctx, ctx.api.runRoutine(r.id), (m) => { toast(m, `Running ${r.name}…`, 'ok'); loadPanel(m, ctx); });
+      if (a === 'panel-delete') confirm(m, `Delete routine ${r.name}?`, 'Its schedule and run history are removed.', () => run(ctx, ctx.api.deleteRoutine(r.id), (m) => { toast(m, 'Deleted.', 'ok'); loadPanel(m, ctx); }), true);
+      if (a === 'panel-edit') form(m, `Edit ${r.name}`, [field('name', 'Name', r.name), field('cron', 'Schedule (cron)', r.cron), field('prompt', 'Prompt', r.prompt, { multiline: true })], (vals) => {
+        run(ctx, ctx.api.updateRoutine(r.id, { name: vals.name.trim(), cron: vals.cron.trim(), prompt: vals.prompt }), (m) => { m.overlays.pop(); toast(m, 'Saved.', 'ok'); loadPanel(m, ctx); }, (m, e) => { const o = m.overlays[m.overlays.length - 1]; if (o?.kind === 'form') o.error = errText(e); });
+      });
+      return;
+    }
+    case 'memory': {
+      if (a === 'panel-new') return act(m, 'add-memory', ctx);
+      const mem = m.panels.memory?.find((x) => x.id === sel?.key);
+      if (!mem) return;
+      if (a === 'open') { m.overlays.push({ kind: 'detail', title: 'Memory', text: mem.content, scroll: 0 }); return; }
+      if (!writable(m)) return;
+      if (a === 'panel-delete') confirm(m, 'Forget this?', mem.content.slice(0, 200), () => run(ctx, ctx.api.deleteMemory(mem.id), (m) => { toast(m, 'Forgotten.', 'ok'); loadPanel(m, ctx); }), true);
+      if (a === 'panel-edit') run(ctx, ctx.edit(mem.content, 'md'), (m, text) => { if (text?.trim()) run(ctx, ctx.api.editMemory(mem.id, text.trim()), (m) => { toast(m, 'Saved.', 'ok'); loadPanel(m, ctx); }); });
+      return;
+    }
+    case 'skills': {
+      if (a === 'panel-new') return form(m, 'New skill', [field('name', 'Name', '', { hint: 'letters, digits, - and _' }), field('description', 'Description')], (vals) => {
+        if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(vals.name.trim())) { const o = m.overlays[m.overlays.length - 1]; if (o?.kind === 'form') o.error = 'Use letters, digits, - and _ (max 64).'; return; }
+        m.overlays.pop();
+        run(ctx, ctx.edit(`# ${vals.name.trim()}\n\nSteps the bot should follow…\n`, 'md'), (m, body) => {
+          run(ctx, ctx.api.saveSkill(vals.name.trim(), vals.description.trim(), body ?? `# ${vals.name.trim()}\n`), (m) => { toast(m, 'Skill saved.', 'ok'); loadPanel(m, ctx); });
+        });
+      }, 'next');
+      const s = m.panels.skills?.find((x) => x.name === sel?.key);
+      if (!s) return;
+      if (a === 'open') { m.overlays.push({ kind: 'detail', title: s.name, text: s.body, markdown: true, scroll: 0 }); return; }
+      if (!writable(m)) return;
+      if (a === 'panel-delete') confirm(m, `Delete skill ${s.name}?`, 'Bots can no longer load it.', () => run(ctx, ctx.api.deleteSkill(s.name), (m) => { toast(m, 'Deleted.', 'ok'); loadPanel(m, ctx); }), true);
+      if (a === 'panel-edit') run(ctx, ctx.edit(s.body, 'md'), (m, body) => { if (body !== null) run(ctx, ctx.api.saveSkill(s.name, s.description, body), (m) => { toast(m, 'Saved.', 'ok'); loadPanel(m, ctx); }); });
+      return;
+    }
+    case 'files': {
+      const cur = m.panels.filesPath;
+      if (a === 'panel-up-dir') {
+        if (cur === '.' || cur === '') return;
+        m.panels.filesPath = cur.includes('/') ? cur.slice(0, cur.lastIndexOf('/')) || '.' : '.';
+        m.panels.idx = 0; m.panels.scroll = 0; loadPanel(m, ctx); return;
+      }
+      const view = m.panels.files;
+      if (!view || view.type !== 'dir' || !sel) return;
+      const entry = view.entries.find((e) => e.name === sel.key);
+      const p = cur === '.' ? sel.key : `${cur}/${sel.key}`;
+      if (a === 'open' && entry) { m.panels.filesPath = p; m.panels.idx = 0; m.panels.scroll = 0; loadPanel(m, ctx); return; }
+      if (a === 'panel-delete' && entry && writable(m)) confirm(m, `Delete ${p}${entry.dir ? '/' : ''}?`, entry.dir ? 'The folder and everything in it is deleted from the workspace.' : 'The file is deleted from the workspace.', () => run(ctx, ctx.api.deleteFile(p), (m) => { toast(m, 'Deleted.', 'ok'); loadPanel(m, ctx); }), true);
+      return;
+    }
+    case 'settings': {
+      const prov = m.panels.providers?.providers.find((x) => x.id === sel?.key);
+      if (!prov) return;
+      if (!writable(m)) return;
+      if (a === 'panel-provider' || a === 'open') run(ctx, ctx.api.putSettings({ provider: prov.id }), (m) => { toast(m, `Default provider: ${prov.label}`, 'ok'); loadPanel(m, ctx); run(ctx, ctx.api.health(), (m, h) => { m.conn.health = h; }, () => {}); });
+      if (a === 'panel-model') {
+        const models = (prov.models as string[] | undefined) ?? [];
+        const setModel = (model: string) => run(ctx, ctx.api.putSettings({ model }), (m) => { toast(m, `Default model: ${model || 'provider default'}`, 'ok'); loadPanel(m, ctx); run(ctx, ctx.api.health(), (m, h) => { m.conn.health = h; }, () => {}); });
+        run(ctx, ctx.api.providerModels(prov.id), (m, r) => {
+          const list = Array.isArray(r) ? r : r.models ?? models;
+          if (list.length) m.overlays.push({ kind: 'picker', title: `${prov.label} models`, items: [...list.slice(0, 200).map((x) => ({ label: x, value: x })), { label: 'Type a model name…', value: '\u0000custom' }], idx: 0, pick: (v) => {
+            if (v === '\u0000custom') form(m, 'Model', [field('model', 'Model name', m.panels.settings?.model ?? '')], (vals) => { m.overlays.pop(); setModel(vals.model.trim()); });
+            else setModel(v);
+          } });
+          else form(m, 'Model', [field('model', 'Model name', m.panels.settings?.model ?? '')], (vals) => { m.overlays.pop(); setModel(vals.model.trim()); });
+        }, () => form(m, 'Model', [field('model', 'Model name', m.panels.settings?.model ?? '')], (vals) => { m.overlays.pop(); setModel(vals.model.trim()); }));
+      }
+      if (a === 'panel-key') form(m, `${prov.label} API key`, [field('key', 'API key', '', { mask: true, hint: 'stored on the server, never shown again' })], (vals) => {
+        m.overlays.pop();
+        const k = vals.key.trim();
+        run(ctx, ctx.api.putProvider(prov.id, k ? { apiKey: k } : { clearApiKey: true }), (m) => { toast(m, k ? 'Key saved.' : 'Key cleared.', 'ok'); loadPanel(m, ctx); });
+      }, 'save');
+      return;
+    }
+  }
+}
+
+function overlayKey(m: Model, k: Key, ctx: Ctx) {
+  const o = m.overlays[m.overlays.length - 1];
+  const close = () => { m.overlays.pop(); };
+  if (k.id === 'escape' && o.kind !== 'form') return close();
+  switch (o.kind) {
+    case 'help': case 'detail': {
+      const page = m.rows - 6;
+      if (k.id === 'down' || k.id === 'j') o.scroll++;
+      else if (k.id === 'up' || k.id === 'k') o.scroll = Math.max(0, o.scroll - 1);
+      else if (k.id === 'pagedown' || k.id === 'space') o.scroll += page;
+      else if (k.id === 'pageup') o.scroll = Math.max(0, o.scroll - page);
+      else if (k.id === 'g' || k.id === 'home') o.scroll = 0;
+      else if (k.id === 'G' || k.id === 'end') o.scroll = 1e6;
+      else if (k.id === 'y' && o.kind === 'detail') { ctx.copy(o.text); toast(m, 'Copied.', 'ok'); }
+      else if (k.id === 'q' || k.id === '?' || k.id === 'enter') close();
+      return;
+    }
+    case 'palette': {
+      const cmds = filteredCommands(m, o.query.text);
+      if (k.id === 'up' || k.id === 'ctrl+p') { o.idx = Math.max(0, o.idx - 1); return; }
+      if (k.id === 'down' || k.id === 'ctrl+n' || k.id === 'tab') { o.idx = Math.min(cmds.length - 1, o.idx + 1); return; }
+      if (k.id === 'enter') { const c = cmds[Math.min(o.idx, cmds.length - 1)]; close(); if (c) act(m, c.id, ctx); return; }
+      const e = editKey(o.query, k.id, k.text);
+      if (e) { o.query = e; o.idx = 0; }
+      return;
+    }
+    case 'approvals': {
+      const list = m.approvals;
+      const a = list[Math.min(o.idx, list.length - 1)];
+      if (k.id === 'up' || k.id === 'k') o.idx = Math.max(0, o.idx - 1);
+      else if (k.id === 'down' || k.id === 'j') o.idx = Math.min(list.length - 1, o.idx + 1);
+      else if (a && (k.id === 'y' || k.id === 'n')) { decide(m, a.id, k.id === 'y', ctx); if (!m.approvals.length) close(); else o.idx = Math.min(o.idx, m.approvals.length - 1); }
+      else if (a && k.id === 'enter') { close(); m.dismissedApprovals.delete(a.id); openAgent(m, a.agentId, ctx); if (a.taskId) { m.view = 'tasks'; m.focus = 'chat'; loadPanel(m, ctx); } }
+      else if (k.id === 'q') close();
+      return;
+    }
+    case 'confirm':
+      if (k.id === 'y' || (k.id === 'enter' && !o.danger)) { close(); o.yes(); }
+      else if (k.id === 'n' || k.id === 'q') close();
+      return;
+    case 'picker':
+      if (k.id === 'up' || k.id === 'k') o.idx = Math.max(0, o.idx - 1);
+      else if (k.id === 'down' || k.id === 'j') o.idx = Math.min(o.items.length - 1, o.idx + 1);
+      else if (k.id === 'enter') { close(); const it = o.items[o.idx]; if (it) o.pick(it.value); }
+      return;
+    case 'form': {
+      const f = o.fields[o.idx];
+      if (k.id === 'escape') return close();
+      if (k.id === 'tab' || (k.id === 'down' && !f.multiline)) { o.idx = (o.idx + 1) % o.fields.length; return; }
+      if (k.id === 'shift+tab' || (k.id === 'up' && !f.multiline)) { o.idx = (o.idx - 1 + o.fields.length) % o.fields.length; return; }
+      if (k.id === 'enter') {
+        o.error = undefined;
+        o.submit(Object.fromEntries(o.fields.map((x) => [x.key, x.value.text])));
+        return;
+      }
+      if (k.id === 'ctrl+o' && f.multiline) { run(ctx, ctx.edit(f.value.text, 'md'), (_m, text) => { if (text !== null) f.value = ed(text.replace(/\n$/, '')); }); return; }
+      if (f.multiline && (k.id === 'up' || k.id === 'down')) { const v = vertical(f.value, k.id === 'up' ? -1 : 1); if (v) f.value = v; return; }
+      const e = editKey(f.value, k.id, k.text, !!f.multiline);
+      if (e) { f.value = e; o.error = undefined; }
+      return;
+    }
+  }
+}
+
+export function tick(m: Model, now: number) {
+  m.now = now;
+  m.frame++;
+  if (m.toast && now - m.toast.at > 4000) m.toast = null;
+}
+
+export type { Editor, Overlay };
+export { pinnedAgents, TILE_H };

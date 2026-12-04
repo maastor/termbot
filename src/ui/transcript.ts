@@ -1,0 +1,272 @@
+import type { Agent, AgentMessage, Message } from '../api/types.js';
+import type { Line, Style } from '../term/style.js';
+import { sanitize, width } from '../term/width.js';
+import { avatarLines } from './avatar.js';
+import { clock, dayLabel, sameDay, SPINNER, SPINNER_ASCII, toolSummary } from './format.js';
+import { renderMarkdown, type CodeBlock } from './markdown.js';
+import type { Theme } from './theme.js';
+import { clipLine, lineWidth, wrap } from './wrap.js';
+
+export type BlockKind = 'message' | 'tool' | 'code' | 'agent';
+export interface Block { kind: BlockKind; msgId: string; start: number; end: number; text: string; code?: CodeBlock; toolName?: string }
+export interface Transcript { lines: Line[]; blocks: Block[] }
+
+export interface TranscriptOpts {
+  theme: Theme;
+  width: number;
+  agent: Agent;
+  agentsById: Map<string, Agent>;
+  /** Agent-messaging records keyed by senderMessageId (outgoing cards). */
+  sentBy?: Map<string, AgentMessage>;
+  expanded: Record<string, boolean>;
+  running: boolean;
+  frame: number;
+  now: number;
+  ascii: boolean;
+  spriteMode: 'color' | 'ascii';
+}
+
+interface Piece { lines: Line[]; blocks: Block[] }
+const cache = new Map<string, Piece>();
+
+const TOOL_ICON: Record<string, string> = {
+  shell: '❯', read_file: '◧', write_file: '✎', list_files: '▤', web_search: '⌕', web_fetch: '⇣', remember: '✦', recall: '✦', forget: '✧',
+  spawn_task: '⇉', load_skill: '◆', save_skill: '◆', create_routine: '⟳', send_to_agent: '✉', list_agents: '☰', read_agent_transcript: '☰',
+};
+
+/** Whether a message shows in the transcript (assistant tool-call stubs and system rows don't). */
+export function visible(m: Message): boolean {
+  if (m.role === 'system') return false;
+  if (m.role === 'assistant' && !m.content && !m.meta?.streaming && m.toolCalls?.length) return false;
+  return true;
+}
+
+export function isAgentMessage(m: Message): boolean {
+  const k = m.meta?.kind;
+  return k === 'agent_message' || k === 'agent_reply';
+}
+
+export function toolStatus(m: Message): string { return m.meta?.status ?? 'ok'; }
+
+/**
+ * Render a thread to lines + selectable blocks. Settled messages are cached per
+ * (id, content length, status, width, expanded, theme); only live ones re-render each frame.
+ */
+export function buildTranscript(messages: Message[], o: TranscriptOpts): Transcript {
+  const t = o.theme;
+  const lines: Line[] = [];
+  const blocks: Block[] = [];
+  const vis = messages.filter(visible);
+  let prev: Message | null = null;
+  for (let i = 0; i < vis.length; i++) {
+    const m = vis[i];
+    if (!prev || !sameDay(prev.createdAt, m.createdAt)) {
+      if (lines.length) lines.push([]);
+      const label = ` ${dayLabel(m.createdAt, o.now)} `;
+      const side = Math.max(2, Math.floor((o.width - width(label)) / 2));
+      lines.push([{ text: (o.ascii ? '-' : '─').repeat(side), style: { fg: t.rule || undefined } }, { text: label, style: { fg: t.dim || undefined } }, { text: (o.ascii ? '-' : '─').repeat(Math.max(0, o.width - side - width(label))), style: { fg: t.rule || undefined } }]);
+      lines.push([]);
+    }
+    const header = isAgentMessage(m) ? false : m.role === 'user' || m.role === 'tool' ? m.role === 'user' : !prev || prev.role === 'user' || m.createdAt - prev.createdAt > 10 * 60_000 || !sameDay(prev.createdAt, m.createdAt);
+    const rec = m.role === 'tool' && m.name === 'send_to_agent' ? o.sentBy?.get(m.id) : undefined;
+    const live = (m.role === 'assistant' && !!m.meta?.streaming && o.running) || (m.role === 'tool' && toolStatus(m) === 'running' && !rec) || (!!rec && (rec.status === 'queued' || rec.status === 'running'));
+    const key = `${rec ? `${rec.status}|${rec.reply?.length ?? 0}|${rec.updatedAt}|` : ''}${m.id}|${m.content.length}|${m.meta?.status ?? ''}|${m.meta?.streaming ? 1 : 0}|${o.width}|${o.expanded[m.id] ? 1 : 0}|${t.name}|${header ? 1 : 0}|${o.ascii ? 1 : 0}|${m.meta?.reply?.length ?? ''}`;
+    let piece = live ? undefined : cache.get(key);
+    if (!piece) {
+      piece = rec ? outgoingCard(m, rec, o) : renderMessage(m, header, o);
+      if (!live) { if (cache.size > 4000) cache.clear(); cache.set(key, piece); }
+    }
+    const base = lines.length;
+    if (prev && (m.role !== prev.role || header || isAgentMessage(m))) lines.push([]);
+    const off = lines.length;
+    lines.push(...piece.lines);
+    for (const b of piece.blocks) blocks.push({ ...b, start: b.start + off, end: b.end + off });
+    void base;
+    prev = m;
+  }
+  if (o.running && (!vis.length || vis[vis.length - 1].role === 'user' || (vis[vis.length - 1].role === 'tool' && toolStatus(vis[vis.length - 1]) !== 'awaiting_approval'))) {
+    lines.push([]);
+    lines.push(thinking(o));
+  }
+  return { lines, blocks };
+}
+
+function thinking(o: TranscriptOpts): Line {
+  const t = o.theme;
+  const sp = (o.ascii ? SPINNER_ASCII : SPINNER)[o.frame % (o.ascii ? 4 : 10)];
+  const dots = '.'.repeat((Math.floor(o.frame / 3) % 3) + 1);
+  return [{ text: `${sp} `, style: { fg: t.running || undefined } }, { text: `${o.agent.name} is thinking${dots}`, style: { fg: t.dim || undefined, italic: true } }];
+}
+
+function renderMessage(m: Message, header: boolean, o: TranscriptOpts): Piece {
+  if (m.role === 'user') return userBubble(m, o);
+  if (m.role === 'tool') return toolCard(m, o);
+  if (isAgentMessage(m)) return agentCard(m, o);
+  return assistant(m, header, o);
+}
+
+function userBubble(m: Message, o: TranscriptOpts): Piece {
+  const t = o.theme;
+  const mono = t.name === 'mono';
+  const maxW = Math.max(16, Math.min(o.width - 6, Math.floor(o.width * 0.72)));
+  const kind = m.meta?.kind;
+  const tag = kind === 'task_brief' ? 'Task brief' : kind === 'routine_prompt' ? 'Routine prompt' : kind === 'agent_request' ? 'From another bot' : null;
+  const head: Line = [...(tag ? [{ text: `${tag} · `, style: { fg: t.accent2 || undefined } }] : []), { text: clock(m.createdAt), style: { fg: t.dim || undefined } }, { text: '  You', style: { fg: t.strong || undefined, bold: true } }];
+  const lines: Line[] = [[{ text: ' '.repeat(Math.max(0, o.width - lineWidth(head))) }, ...head]];
+  const style: Style = mono ? { inverse: true } : { bg: t.userBg, fg: t.userFg };
+  const body = wrap([{ text: sanitize(m.content) || ' ', style }], maxW - 2);
+  for (const a of m.attachments ?? []) body.push([{ text: `${o.ascii ? '[img]' : '🖼'} ${a.name ?? 'image'}`, style }]);
+  const bw = Math.min(maxW, Math.max(...body.map(lineWidth)) + 2);
+  for (const l of body) {
+    const pad = bw - 2 - lineWidth(l);
+    lines.push([{ text: ' '.repeat(Math.max(0, o.width - bw)) }, { text: ' ', style }, ...l.map((s) => ({ ...s, style })), { text: ' '.repeat(Math.max(0, pad)) + ' ', style }]);
+  }
+  return { lines, blocks: [{ kind: 'message', msgId: m.id, start: 0, end: lines.length, text: m.content }] };
+}
+
+function assistant(m: Message, header: boolean, o: TranscriptOpts): Piece {
+  const t = o.theme;
+  const lines: Line[] = [];
+  const blocks: Block[] = [];
+  const isError = m.meta?.kind === 'error';
+  const notice = m.meta?.kind === 'task_result' || m.meta?.kind === 'routine_result';
+  if (m.meta?.kind === 'summary') {
+    const label = ` Earlier conversation compacted · ${m.meta.coveredMessages ?? '?'} messages summarised `;
+    lines.push([{ text: o.ascii ? '~ ' : '⋯ ', style: { fg: t.faint || undefined } }, { text: label, style: { fg: t.dim || undefined, italic: true } }]);
+    return { lines, blocks: [{ kind: 'message', msgId: m.id, start: 0, end: 1, text: m.content }] };
+  }
+  if (header) {
+    lines.push([{ text: o.agent.name, style: { fg: t.accent || undefined, bold: true } }, { text: `  ${clock(m.createdAt)}`, style: { fg: t.dim || undefined } }, ...(m.meta?.model ? [{ text: ` · ${m.meta.model}`, style: { fg: t.faint || undefined } }] : [])]);
+  }
+  if (notice) lines.push([{ text: m.meta?.kind === 'task_result' ? `${o.ascii ? '>>' : '⇉'} Background task finished` : `${o.ascii ? '@' : '⟳'} Routine finished`, style: { fg: t.accent2 || undefined, bold: true } }]);
+  const bodyW = Math.max(10, o.width - (notice ? 2 : 0));
+  const base: Style = isError ? { fg: t.err || undefined } : { fg: t.fg || undefined };
+  const content = m.content || (m.meta?.streaming ? '' : '_(empty reply)_');
+  const md = renderMarkdown(content, bodyW, { theme: t, ascii: o.ascii, base });
+  const off = lines.length;
+  const bar: Line = notice ? [{ text: o.ascii ? '| ' : '▏ ', style: { fg: t.accent2 || undefined } }] : [];
+  for (const l of md.lines) lines.push([...bar, ...l]);
+  if (m.meta?.streaming && o.running) {
+    const last = lines[lines.length - 1] ?? [];
+    if (!content) lines.push([...bar, { text: `${(o.ascii ? SPINNER_ASCII : SPINNER)[o.frame % (o.ascii ? 4 : 10)]} `, style: { fg: t.running || undefined } }, { text: 'writing…', style: { fg: t.dim || undefined, italic: true } }]);
+    else last.push({ text: o.ascii ? '_' : '▍', style: { fg: t.accent || undefined } });
+  }
+  if (isError && (m.meta?.code === 'auth' || m.meta?.code === 'not_found')) lines.push([{ text: 'Check the provider key and model in Settings (7).', style: { fg: t.dim || undefined } }]);
+  if (isError && m.meta?.code === 'context_length') lines.push([{ text: 'The conversation is too long for this model: clear it (palette → Clear chat) or pick a larger model.', style: { fg: t.dim || undefined } }]);
+  blocks.push({ kind: 'message', msgId: m.id, start: 0, end: lines.length, text: m.content });
+  for (const c of md.code) blocks.push({ kind: 'code', msgId: m.id, start: off + c.line, end: off + c.line + c.height, text: c.code, code: c });
+  return { lines, blocks };
+}
+
+export function statusView(status: string, t: Theme, ascii: boolean, frame: number): { icon: string; label: string; color: string | undefined } {
+  switch (status) {
+    case 'running': return { icon: (ascii ? SPINNER_ASCII : SPINNER)[frame % (ascii ? 4 : 10)], label: 'running', color: t.running || undefined };
+    case 'awaiting_approval': return { icon: ascii ? '!' : '⚠', label: 'needs approval', color: t.warn || undefined };
+    case 'error': return { icon: ascii ? 'x' : '✕', label: 'failed', color: t.err || undefined };
+    case 'denied': return { icon: ascii ? '-' : '⊘', label: 'denied', color: t.err || undefined };
+    case 'expired': return { icon: ascii ? '-' : '⌛', label: 'expired', color: t.dim || undefined };
+    case 'interrupted': return { icon: ascii ? '-' : '◌', label: 'interrupted', color: t.dim || undefined };
+    default: return { icon: ascii ? 'v' : '✓', label: 'done', color: t.ok || undefined };
+  }
+}
+
+function toolCard(m: Message, o: TranscriptOpts): Piece {
+  const t = o.theme;
+  const status = toolStatus(m);
+  const st = statusView(status, t, o.ascii, o.frame);
+  const waiting = status === 'awaiting_approval';
+  const open = !!o.expanded[m.id] || waiting;
+  const bg = t.raised || undefined;
+  const W = o.width;
+  const name = m.name ?? 'tool';
+  const icon = o.ascii ? '>' : TOOL_ICON[name] ?? '⚙';
+  const caret = open ? (o.ascii ? 'v' : '▾') : (o.ascii ? '>' : '▸');
+  const right: Line = [{ text: `${st.icon} ${st.label}`, style: { fg: st.color, bg } }, ...(m.meta?.durationMs != null ? [{ text: ` · ${(m.meta.durationMs / 1000).toFixed(1)}s`, style: { fg: t.dim || undefined, bg } }] : []), { text: ' ', style: { bg } }];
+  const leftL: Line = [{ text: ` ${caret} `, style: { fg: t.dim || undefined, bg } }, { text: `${icon} `, style: { fg: (waiting ? t.warn : t.accent2) || undefined, bg } }, { text: name, style: { fg: t.strong || undefined, bold: true, bg } }, { text: '  ' + sanitize(toolSummary(name, m.meta?.args)).replace(/\s+/g, ' '), style: { fg: t.dim || undefined, bg } }];
+  const rw = lineWidth(right);
+  const clipped = clipLine(leftL, Math.max(8, W - rw - 1));
+  const gap = Math.max(1, W - lineWidth(clipped) - rw);
+  const lines: Line[] = [[...clipped, { text: ' '.repeat(gap), style: { bg } }, ...right]];
+  const pad = (l: Line): Line => { const w = lineWidth(l); return w < W ? [...l, { text: ' '.repeat(W - w), style: { bg } }] : l; };
+  if (open) {
+    const inner = W - 4;
+    const ind: Line = [{ text: '   ', style: { bg } }];
+    if (waiting && m.meta?.reason) for (const l of wrap([{ text: sanitize(String(m.meta.reason)), style: { fg: t.warn || undefined, bg } }], inner, ind, ind)) lines.push(pad(l));
+    const args = m.meta?.args ? JSON.stringify(m.meta.args, null, 2) : '';
+    if (args && args !== '{}') {
+      const argLines = args.split('\n');
+      for (const raw of argLines.slice(0, 12)) for (const l of wrap([{ text: sanitize(raw), style: { fg: t.dim || undefined, bg } }], inner, ind, ind)) lines.push(pad(l));
+      if (argLines.length > 12) lines.push(pad([...ind, { text: `… ${argLines.length - 12} more lines`, style: { fg: t.faint || undefined, bg } }]));
+    }
+    if (waiting) lines.push(pad([...ind, { text: 'y', style: { fg: t.ok || undefined, bold: true, bg } }, { text: ' approve   ', style: { fg: t.dim || undefined, bg } }, { text: 'n', style: { fg: t.err || undefined, bold: true, bg } }, { text: ' deny', style: { fg: t.dim || undefined, bg } }]));
+    else if (m.content) {
+      lines.push(pad([{ text: '', style: { bg } }]));
+      const out = sanitize(m.content).split('\n');
+      const LIMIT = 24;
+      for (const raw of out.slice(0, LIMIT)) for (const l of wrap([{ text: raw || ' ', style: { fg: t.codeFg || undefined, bg } }], inner, ind, ind)) lines.push(pad(l));
+      if (out.length > LIMIT) lines.push(pad([...ind, { text: `… ${out.length - LIMIT} more lines · ^g attach pane or ^o pager`, style: { fg: t.faint || undefined, bg } }]));
+      if (m.meta?.fullOutput) lines.push(pad([...ind, { text: `Full output saved in Files: ${m.meta.fullOutput}`, style: { fg: t.faint || undefined, bg } }]));
+    }
+    lines.push(pad([{ text: '', style: { bg } }]));
+  }
+  return { lines, blocks: [{ kind: 'tool', msgId: m.id, start: 0, end: lines.length, text: m.content, toolName: name }] };
+}
+
+// ---- bot-to-bot cards (docs/API.md "Agent messaging") ---------------------------------------------
+interface CardSpec { fromId: string; fromName: string; toId: string; toName: string; when: number; status: string; body: string; reply?: string | null; error?: string | null; note?: string | null; title?: string; failed?: boolean }
+
+function card(m: Message, c: CardSpec, o: TranscriptOpts): Piece {
+  const t = o.theme;
+  const W = o.width;
+  const bg = t.raised || undefined;
+  const failed = c.failed || c.status === 'failed' || c.status === 'rejected';
+  const color = failed ? t.err : c.status === 'replied' ? t.ok : t.running;
+  const from = o.agentsById.get(c.fromId), to = o.agentsById.get(c.toId);
+  const blankSprite = [[{ text: '      ', style: { bg } }], [{ text: '      ', style: { bg } }]];
+  const sprite = (a: Agent | undefined) => (a ? avatarLines(a, bg ?? '#000000', o.spriteMode).small : blankSprite);
+  const fs = sprite(from), ts = sprite(to);
+  const pad = (l: Line): Line => { const w = lineWidth(l); return w < W ? [...l, { text: ' '.repeat(W - w), style: { bg } }] : clipLine(l, W); };
+  const arrow = o.ascii ? '->' : '→';
+  const edge: Style = { fg: (failed ? t.err : t.accent2) || undefined, bg };
+  const bar = { text: o.ascii ? '|' : '▎', style: edge };
+  const live = c.status === 'queued' || c.status === 'running';
+  const icon = live ? (o.ascii ? SPINNER_ASCII : SPINNER)[o.frame % (o.ascii ? 4 : 10)] : failed ? (o.ascii ? 'x' : '✕') : c.status === 'replied' ? (o.ascii ? 'v' : '✓') : (o.ascii ? '*' : '●');
+  const statusText = c.status === 'running' ? 'working on it' : c.status;
+  const right: Line = [{ text: `${icon} ${statusText}`, style: { fg: color || undefined, bg } }, { text: `  ${clock(c.when)} `, style: { fg: t.dim || undefined, bg } }];
+  const lines: Line[] = [];
+  const head: Line = [bar, { text: ' ', style: { bg } }, ...fs[0], { text: ' ', style: { bg } }, ...(c.title ? [{ text: c.title, style: { bg, bold: true, fg: (failed ? t.err : t.strong) || undefined } }] : [{ text: c.fromName, style: { bg, bold: true, fg: t.strong || undefined } }, { text: ` ${arrow} `, style: { bg, fg: t.dim || undefined } }, ...ts[0], { text: ' ', style: { bg } }, { text: c.toName, style: { bg, bold: true, fg: t.strong || undefined } }])];
+  const rw = lineWidth(right);
+  const hl = clipLine(head, Math.max(10, W - rw - 1));
+  lines.push([...hl, { text: ' '.repeat(Math.max(1, W - lineWidth(hl) - rw)), style: { bg } }, ...right]);
+  lines.push(pad([bar, { text: ' ', style: { bg } }, ...fs[1], { text: ' ', style: { bg } }, ...(c.title ? [] : [{ text: ' '.repeat(o.ascii ? 4 : 3), style: { bg } }, ...ts[1]]), { text: c.title ? '' : '', style: { bg } }]));
+  const ind: Line = [bar, { text: '  ', style: { bg } }];
+  for (const l of renderMarkdown(c.body || ' ', W - 4, { theme: t, ascii: o.ascii, base: { fg: t.fg || undefined, bg } }).lines) lines.push(pad([...ind, ...l.map((s) => ({ ...s, style: { bg, ...s.style } }))]));
+  if (c.note) for (const l of wrap([{ text: c.note, style: { fg: t.warn || undefined, bg, italic: true } }], W - 4, ind, ind)) lines.push(pad(l));
+  if (c.error) for (const l of wrap([{ text: c.error, style: { fg: t.err || undefined, bg } }], W - 4, ind, ind)) lines.push(pad(l));
+  if (c.reply) {
+    const open = !!o.expanded[m.id];
+    lines.push(pad([...ind, { text: `${open ? (o.ascii ? 'v' : '▾') : (o.ascii ? '>' : '▸')} reply from ${c.toName}`, style: { bg, fg: t.accent || undefined, bold: true } }, ...(open ? [] : [{ text: `  ${sanitize(c.reply).replace(/\s+/g, ' ').slice(0, Math.max(0, W - 30))}`, style: { bg, fg: t.dim || undefined } }])]));
+    if (open) for (const l of renderMarkdown(c.reply, W - 6, { theme: t, ascii: o.ascii, base: { fg: t.fg || undefined, bg } }).lines) lines.push(pad([...ind, { text: '  ', style: { bg } }, ...l.map((s) => ({ ...s, style: { bg, ...s.style } }))]));
+  }
+  lines.push(pad([bar]));
+  return { lines, blocks: [{ kind: 'agent', msgId: m.id, start: 0, end: lines.length, text: c.reply || c.body }] };
+}
+
+const nameOf = (o: TranscriptOpts, id: string, fallback?: string) => o.agentsById.get(id)?.name ?? fallback ?? 'deleted bot';
+
+/** Outgoing: the sender's send_to_agent tool message, joined with its AgentMessage record. */
+function outgoingCard(m: Message, r: AgentMessage, o: TranscriptOpts): Piece {
+  return card(m, { fromId: r.fromAgentId, fromName: nameOf(o, r.fromAgentId), toId: r.toAgentId, toName: nameOf(o, r.toAgentId), when: r.createdAt, status: r.status, body: r.message, reply: r.reply, error: r.error, note: r.note }, o);
+}
+
+/** Incoming (meta.kind agent_message) and reply (meta.kind agent_reply) cards. */
+function agentCard(m: Message, o: TranscriptOpts): Piece {
+  const meta = m.meta ?? {};
+  const fromId = String(meta.fromAgentId ?? '');
+  const fromName = nameOf(o, fromId, meta.fromAgentName);
+  if (meta.kind === 'agent_reply') {
+    const failed = meta.status === 'failed';
+    return card(m, { fromId, fromName, toId: m.agentId, toName: o.agent.name, when: m.createdAt, status: String(meta.status ?? 'replied'), body: String(meta.text ?? m.content), title: failed ? `${fromName} couldn't answer` : `Reply from ${fromName}`, failed }, o);
+  }
+  return card(m, { fromId, fromName, toId: m.agentId, toName: o.agent.name, when: m.createdAt, status: 'message', body: String(meta.text ?? m.content) }, o);
+}

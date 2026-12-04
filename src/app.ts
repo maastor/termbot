@@ -1,0 +1,265 @@
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Api, ApiError } from './api/client.js';
+import { EventStream } from './api/events.js';
+import { saveConfig, type Config } from './config.js';
+import { DEFAULT_URL, discover } from './discover.js';
+import { LocalStore } from './localstate.js';
+import type { Logger } from './log.js';
+import type { Model } from './state/model.js';
+import { act, createModel, onEvent, onHealth, onHello, onReset, onStreamStatus, reconcile, tick, update, type Ctx } from './state/update.js';
+import type { Caps } from './term/caps.js';
+import { InputParser } from './term/input.js';
+import { Output } from './term/output.js';
+import { osc52, osc9, passthrough, Terminal } from './term/terminal.js';
+import { view } from './ui/view.js';
+import { VERSION } from './version.js';
+import { cmpVersion } from './api/client.js';
+
+export interface AppOpts {
+  cfg: Config;
+  configFile: string;
+  stateFile: string;
+  caps: Caps;
+  log: Logger;
+  /** Explicit URL (flag/env/config); null = discover. */
+  url: string | null;
+  firstRun: boolean;
+  stdin?: NodeJS.ReadStream;
+  stdout?: NodeJS.WriteStream;
+  /** Render statistics to the log every N frames (perf tests). */
+  perf?: boolean;
+}
+
+const MAX_IMAGE = 8 * 1024 * 1024;
+const MIME: [number[], string][] = [[[0x89, 0x50, 0x4e, 0x47], 'image/png'], [[0xff, 0xd8, 0xff], 'image/jpeg'], [[0x47, 0x49, 0x46, 0x38], 'image/gif'], [[0x52, 0x49, 0x46, 0x46], 'image/webp']];
+
+export async function readImage(p: string) {
+  const file = path.resolve(p.replace(/^~(?=$|\/|\\)/, os.homedir()));
+  let st: fs.Stats;
+  try { st = fs.statSync(file); } catch { throw new Error(`No such file: ${p}`); }
+  if (!st.isFile()) throw new Error(`Not a file: ${p}`);
+  if (st.size > MAX_IMAGE) throw new Error(`${path.basename(file)} is ${(st.size / 1048576).toFixed(1)} MB; the limit is 8 MB.`);
+  const buf = fs.readFileSync(file);
+  const mime = MIME.find(([sig]) => sig.every((b, i) => buf[i] === b))?.[1];
+  if (!mime || (mime === 'image/webp' && buf.subarray(8, 12).toString() !== 'WEBP')) throw new Error(`${path.basename(file)} isn't a PNG, JPEG, GIF or WebP image.`);
+  return { name: path.basename(file), dataUrl: `data:${mime};base64,${buf.toString('base64')}`, size: st.size };
+}
+
+export async function runApp(o: AppOpts): Promise<number> {
+  const stdin = o.stdin ?? process.stdin;
+  const stdout = o.stdout ?? process.stdout;
+  const term = new Terminal(stdin, stdout, o.cfg.mouse);
+  const out = new Output(o.caps);
+  const parser = new InputParser();
+  const store = new LocalStore(o.stateFile);
+  const log = o.log;
+  let url = o.url ?? '';
+  let api = new Api({ baseUrl: url || DEFAULT_URL, userAgent: `grokbot-tui/${VERSION}` });
+  let stream: EventStream | null = null;
+  let healthTimer: NodeJS.Timeout | null = null;
+  let healthAttempt = 0;
+  let exitCode = 0;
+  let finished: (code: number) => void = () => {};
+  const done = new Promise<number>((r) => { finished = r; });
+
+  const m: Model = createModel({ cfg: o.cfg, caps: o.caps, ...term.size, local: store.forServer(url || DEFAULT_URL), url: url || '', firstRun: o.firstRun });
+
+  // ---- rendering ----
+  let renderQueued = false;
+  let lastRender = 0;
+  let frames = 0, slowest = 0, totalMs = 0;
+  const render = () => {
+    renderQueued = false;
+    lastRender = Date.now();
+    const t0 = performance.now();
+    m.now = Date.now();
+    reconcile(m);
+    const f = view(m);
+    term.write(out.render(f));
+    const dt = performance.now() - t0;
+    frames++; totalMs += dt; slowest = Math.max(slowest, dt);
+    if (o.perf && frames % 50 === 0) log.info('render', { frames, avgMs: +(totalMs / frames).toFixed(2), slowestMs: +slowest.toFixed(2) });
+  };
+  const requestRender = () => {
+    if (renderQueued) return;
+    renderQueued = true;
+    const wait = Math.max(0, 16 - (Date.now() - lastRender));
+    setTimeout(render, wait);
+  };
+
+  const quit = (code = 0) => { exitCode = code; finished(code); };
+
+  const ctx: Ctx = {
+    get api() { return api; },
+    dispatch(fn) { try { fn(m); } catch (e) { log.error('dispatch failed', { err: e as Error }); } requestRender(); },
+    persist() { store.save(); },
+    saveConfig(c) { try { saveConfig(o.configFile, c); } catch (e) { log.warn('config save failed', { err: e as Error }); } },
+    copy(text) {
+      if (text.length > 100_000) { m.toast = { text: 'Too long for the terminal clipboard (100 KB); use ^o and copy from the pager.', kind: 'error', at: Date.now() }; return; }
+      term.write(passthrough(osc52(text), o.caps.tmux));
+    },
+    edit: (text, ext = 'md') => suspendFor(() => {
+      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'grokbot-')), `message.${ext}`);
+      fs.writeFileSync(file, text, { mode: 0o600 });
+      const editor = process.env.VISUAL || process.env.EDITOR || (process.platform === 'win32' ? 'notepad' : 'vi');
+      const r = spawnSync(`${editor} ${JSON.stringify(file)}`, { stdio: 'inherit', shell: true });
+      const next = fs.readFileSync(file, 'utf8');
+      fs.rmSync(path.dirname(file), { recursive: true, force: true });
+      if (r.error || r.status !== 0) return null;
+      return next === text ? null : next;
+    }),
+    page: (text) => suspendFor(() => {
+      const pager = process.env.PAGER || (process.platform === 'win32' ? 'more' : 'less -R');
+      spawnSync(pager, { stdio: ['pipe', 'inherit', 'inherit'], input: text, shell: true });
+    }),
+    notify(title, body) {
+      const mode = m.cfg.notify;
+      if (mode === 'off') return;
+      if (mode === 'bell' || mode === 'all') term.write('\x07');
+      if (mode === 'osc' || mode === 'all') term.write(passthrough(osc9(body ? `${title}: ${body}` : title), o.caps.tmux));
+    },
+    quit,
+    connect(next) { connectTo(next); },
+    reconnectNow() {
+      if (stream && m.conn.everOnline) stream.kick();
+      else { if (healthTimer) clearTimeout(healthTimer); healthAttempt = 0; void checkHealth(); }
+    },
+    readImage,
+    log,
+  };
+
+  async function suspendFor<T>(fn: () => T): Promise<T> {
+    term.restore();
+    try { return fn(); }
+    finally { term.enter(); out.reset(); requestRender(); }
+  }
+
+  // ---- connection ----
+  function connectTo(next: string) {
+    stream?.close(); stream = null;
+    if (healthTimer) clearTimeout(healthTimer);
+    url = next;
+    api = new Api({ baseUrl: url, userAgent: `grokbot-tui/${VERSION}` });
+    m.local = store.forServer(url);
+    m.conn = { state: 'connecting', attempt: 0, everOnline: false, url };
+    m.agents = []; m.threads = {}; m.openId = null; m.focus = 'bots'; m.previews = {}; m.unread = {}; m.approvals = [];
+    healthAttempt = 0;
+    log.info('connect', { url });
+    void checkHealth();
+    requestRender();
+  }
+
+  async function checkHealth() {
+    if (!url) {
+      m.conn = { ...m.conn, state: 'discovering' };
+      requestRender();
+      const found = await discover();
+      if (found) { log.info('discovered', { url: found }); connectTo(found); return; }
+      m.conn = { ...m.conn, url: DEFAULT_URL };
+      return scheduleHealth(new ApiError(0, 'offline', `No server found on 127.0.0.1:7777–7787.`));
+    }
+    try {
+      const h = await api.health();
+      if (!onHealth(m, h, ctx)) { requestRender(); return; }
+      healthAttempt = 0;
+      stream = new EventStream(url, {
+        hello: (h, reconnect) => ctx.dispatch((m) => onHello(m, h, reconnect, ctx)),
+        event: (e) => ctx.dispatch((m) => onEvent(m, e, ctx)),
+        reset: () => ctx.dispatch((m) => onReset(m, ctx)),
+        status: (s) => ctx.dispatch((m) => { onStreamStatus(m, s); if (s.state === 'retrying') log.warn('stream retry', { attempt: s.attempt, error: s.error }); }),
+      });
+      stream.start();
+    } catch (e) {
+      scheduleHealth(e);
+    }
+  }
+
+  function scheduleHealth(e: unknown) {
+    healthAttempt++;
+    const delay = Math.min(10_000, 1000 * 2 ** Math.min(healthAttempt - 1, 4));
+    const msg = e instanceof ApiError ? (e.status === 403 ? `${e.message} (add this host to the server's ALLOWED_HOSTS)` : e.message) : String(e);
+    m.conn = { ...m.conn, state: 'offline', attempt: healthAttempt, error: msg, nextRetryAt: Date.now() + delay };
+    log.warn('health failed', { attempt: healthAttempt, error: msg });
+    requestRender();
+    healthTimer = setTimeout(() => { healthTimer = null; void checkHealth(); }, delay);
+  }
+
+  // ---- input ----
+  let escTimer: NodeJS.Timeout | null = null;
+  const handle = (evs: ReturnType<InputParser['feed']>) => {
+    for (const ev of evs) {
+      m.now = Date.now();
+      if (ev.type === 'key' && ev.key.id === 'ctrl+z' && process.platform !== 'win32') { suspendProcess(); continue; }
+      if (ev.type === 'key' && ev.key.id === 'ctrl+l') { out.reset(); }
+      try { update(m, ev, ctx); } catch (e) { log.error('update failed', { err: e as Error }); m.toast = { text: `Internal error: ${(e as Error).message}`, kind: 'error', at: Date.now() }; }
+    }
+    requestRender();
+  };
+  const onData = (d: string) => {
+    if (escTimer) { clearTimeout(escTimer); escTimer = null; }
+    handle(parser.feed(d));
+    if (parser.pending) escTimer = setTimeout(() => { escTimer = null; handle(parser.flush()); }, 30);
+  };
+  const onResize = () => { const s = term.size; m.cols = s.cols; m.rows = s.rows; out.reset(); render(); };
+
+  function suspendProcess() {
+    term.restore();
+    process.once('SIGCONT', () => { term.enter(); out.reset(); requestRender(); });
+    process.kill(process.pid, 'SIGTSTP');
+  }
+
+  // ---- lifecycle ----
+  const restore = () => term.restore();
+  const onSignal = (sig: NodeJS.Signals) => { log.info('signal', { sig }); quit(sig === 'SIGTERM' ? 143 : 129); };
+  process.on('exit', restore);
+  process.on('SIGTERM', onSignal);
+  process.on('SIGHUP', onSignal);
+  process.on('SIGINT', onSignal);
+
+  term.enter();
+  stdin.on('data', onData);
+  stdout.on('resize', onResize);
+  const ticker = setInterval(() => {
+    tick(m, Date.now());
+    const animating = m.running.size > 0 || !!m.toast || m.conn.state !== 'online' || m.agentMessages.some((r) => r.status === 'running' || r.status === 'queued');
+    if (animating || m.frame % 300 === 0) requestRender();
+  }, 100);
+  render();
+  if (url) void checkHealth(); else void checkHealth();
+  void updateCheck(o, store, (latest) => ctx.dispatch((m) => { m.update = { latest }; }), log);
+
+  const code = await done;
+  clearInterval(ticker);
+  if (healthTimer) clearTimeout(healthTimer);
+  (stream as EventStream | null)?.close();
+  stdin.off('data', onData);
+  stdout.off('resize', onResize);
+  store.save(true);
+  term.restore();
+  stdin.pause();
+  process.off('SIGTERM', onSignal); process.off('SIGHUP', onSignal); process.off('SIGINT', onSignal);
+  log.info('exit', { code, frames, avgMs: frames ? +(totalMs / frames).toFixed(2) : 0, slowestMs: +slowest.toFixed(2) });
+  void act;
+  return exitCode || code;
+}
+
+/** Once a day, ask the release feed for a newer version. Silent on any failure; off with --no-update-check. */
+async function updateCheck(o: AppOpts, store: LocalStore, found: (v: string) => void, log: Logger) {
+  if (!o.cfg.updateCheck || process.env.CI || process.env.GROKBOT_NO_UPDATE_CHECK) return;
+  const d = store.data;
+  const fresh = d.updateCheckedAt && Date.now() - d.updateCheckedAt < 24 * 3600_000;
+  if (fresh) { if (d.latestVersion && cmpVersion(d.latestVersion, VERSION) > 0) found(d.latestVersion); return; }
+  try {
+    const r = await fetch(o.cfg.updateUrl, { headers: { accept: 'application/vnd.github+json', 'user-agent': `grokbot-tui/${VERSION}` }, signal: AbortSignal.timeout(4000) });
+    d.updateCheckedAt = Date.now();
+    if (r.ok) {
+      const j: any = await r.json();
+      const v = String(j.tag_name ?? j.version ?? '').replace(/^v/, '');
+      if (v) { d.latestVersion = v; if (cmpVersion(v, VERSION) > 0) found(v); }
+    }
+    store.save();
+  } catch (e) { log.debug('update check failed', { err: e as Error }); }
+}

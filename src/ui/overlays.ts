@@ -1,0 +1,177 @@
+import { Frame, type Rect } from '../term/frame.js';
+import type { Line, Style } from '../term/style.js';
+import { truncate, width } from '../term/width.js';
+import { filteredCommands } from '../state/commands.js';
+import { KEYMAP, NOT_TYPING, type KeyCtx } from '../state/keymap.js';
+import type { Model, Overlay } from '../state/model.js';
+import { avatarLines } from './avatar.js';
+import { ago } from './format.js';
+import { renderMarkdown } from './markdown.js';
+import { ascii, spriteMode, summaryOf } from './view.js';
+import { clipLine, lineWidth, wrap } from './wrap.js';
+
+const C = (c: string) => c || undefined;
+
+export function overlayRect(m: Model, w: number, h: number, top = false): Rect {
+  const W = Math.min(w, m.cols - 4), H = Math.min(h, m.rows - 2);
+  return { x: Math.floor((m.cols - W) / 2), y: top ? Math.max(1, Math.floor(m.rows * 0.12)) : Math.floor((m.rows - H) / 2), w: W, h: H };
+}
+
+function panel(f: Frame, m: Model, r: Rect, title: string, footer?: string, accent?: string) {
+  const t = m.theme;
+  const bg = C(t.raised) ?? C(t.bg);
+  f.fill(r, { bg, fg: C(t.fg) });
+  // soft shadow
+  if (t.name !== 'mono') for (let y = r.y + 1; y <= r.y + r.h && y < m.rows; y++) { const c = f.get(r.x + r.w, y); if (c) f.set(r.x + r.w, y, c.ch, { ...c.style, bg: '#05070f', fg: t.faint || undefined }); }
+  f.box(r, { fg: C(accent ?? t.accent), bg }, { ascii: ascii(m), title: [{ text: title, style: { fg: C(t.strong), bold: true, bg } }], ...(footer ? { footerRight: [{ text: footer, style: { fg: C(t.dim), bg } }] } : {}) });
+  return bg;
+}
+
+export function drawOverlay(f: Frame, m: Model, o: Overlay, top: boolean) {
+  switch (o.kind) {
+    case 'help': return help(f, m, o.scroll);
+    case 'palette': return palette(f, m, o, top);
+    case 'approvals': return approvals(f, m, o.idx);
+    case 'form': return form(f, m, o, top);
+    case 'confirm': {
+      const r = overlayRect(m, 60, 8);
+      const bg = panel(f, m, r, o.title, 'y yes · n no · esc cancel', o.danger ? m.theme.err : undefined);
+      wrap([{ text: o.body, style: { fg: C(m.theme.fg), bg } }], r.w - 4).slice(0, r.h - 3).forEach((l, i) => f.line(r.x + 2, r.y + 2 + i, l, r.w - 4));
+      return;
+    }
+    case 'picker': {
+      const r = overlayRect(m, 56, Math.min(o.items.length + 4, 22));
+      const bg = panel(f, m, r, o.title, 'enter pick · esc cancel');
+      listInto(f, m, { x: r.x + 1, y: r.y + 2, w: r.w - 2, h: r.h - 3 }, o.items.map((it) => ({ label: it.label, hint: it.hint })), o.idx, bg);
+      return;
+    }
+    case 'detail': {
+      const r = overlayRect(m, 100, m.rows - 2);
+      const bg = panel(f, m, r, truncate(o.title, r.w - 8), '↑↓ scroll · y copy · esc close');
+      const lines = o.markdown ? renderMarkdown(o.text, r.w - 4, { theme: m.theme, ascii: ascii(m), base: { fg: C(m.theme.fg), bg } }).lines : o.text.split('\n').flatMap((s) => wrap([{ text: s || ' ', style: { fg: C(m.theme.fg), bg } }], r.w - 4));
+      const h = r.h - 3;
+      const s = Math.max(0, Math.min(o.scroll, lines.length - h));
+      for (let i = 0; i < h && s + i < lines.length; i++) f.line(r.x + 2, r.y + 2 + i, lines[s + i], r.w - 4, { bg });
+      if (lines.length > h) f.text(r.x + r.w - 10, r.y, ` ${Math.round(((s + h) / lines.length) * 100)}% `, { fg: C(m.theme.dim), bg });
+      return;
+    }
+  }
+}
+
+function listInto(f: Frame, m: Model, r: Rect, items: { label: string; hint?: string; group?: string }[], idx: number, bg: string | undefined) {
+  const t = m.theme;
+  const start = Math.max(0, Math.min(idx - Math.floor(r.h / 2), items.length - r.h));
+  for (let i = 0; i < r.h && start + i < items.length; i++) {
+    const it = items[start + i];
+    const sel = start + i === idx;
+    const st: Style = sel ? (t.name === 'mono' ? { inverse: true } : { bg: C(t.selBg), fg: C(t.selFg) }) : { bg, fg: C(t.fg) };
+    f.fill({ x: r.x, y: r.y + i, w: r.w, h: 1 }, st);
+    const hint = it.hint ?? '';
+    f.text(r.x + 2, r.y + i, truncate(it.label, r.w - width(hint) - 6), { ...st, bold: sel });
+    if (hint) f.text(r.x + r.w - width(hint) - 2, r.y + i, hint, { ...st, fg: sel ? st.fg : C(t.dim) });
+  }
+}
+
+function palette(f: Frame, m: Model, o: Extract<Overlay, { kind: 'palette' }>, top: boolean) {
+  const t = m.theme;
+  const cmds = filteredCommands(m, o.query.text);
+  const r = overlayRect(m, 72, Math.min(cmds.length + 5, 24), true);
+  const bg = panel(f, m, r, 'Commands', '↑↓ · enter run · esc close');
+  f.text(r.x + 2, r.y + 1, ascii(m) ? '>' : '❯', { fg: C(t.accent), bold: true, bg });
+  f.text(r.x + 4, r.y + 1, o.query.text || 'Type a command or a bot name…', o.query.text ? { fg: C(t.strong), bg } : { fg: C(t.faint), bg }, r.w - 6);
+  if (top) f.cursor = { x: r.x + 4 + width(o.query.text.slice(0, o.query.cursor)), y: r.y + 1 };
+  f.text(r.x + 1, r.y + 2, (ascii(m) ? '-' : '─').repeat(r.w - 2), { fg: C(t.rule), bg });
+  if (!cmds.length) { f.text(r.x + 3, r.y + 3, 'Nothing matches.', { fg: C(t.dim), bg }); return; }
+  listInto(f, m, { x: r.x + 1, y: r.y + 3, w: r.w - 2, h: r.h - 4 }, cmds.map((c) => ({ label: c.group === 'Open bot' ? `${ascii(m) ? '@' : '◉'} ${c.label}` : c.label, hint: c.key ?? (c.group === 'Open bot' ? 'open' : '') })), Math.min(o.idx, cmds.length - 1), bg);
+}
+
+const CTX_TITLE: Record<KeyCtx, string> = { global: 'Everywhere', bots: 'Bots list', chat: 'Chat transcript', input: 'Message box', approval: 'Approval bar', panel: 'Tasks · Routines · Memory · Skills · Files · Settings' };
+
+export function helpLines(m: Model, w: number): Line[] {
+  const t = m.theme;
+  const out: Line[] = [];
+  const groups: KeyCtx[] = ['global', 'bots', 'chat', 'input', 'approval', 'panel'];
+  for (const g of groups) {
+    out.push([{ text: CTX_TITLE[g], style: { fg: C(t.accent), bold: true } }]);
+    const rows = [...KEYMAP, ...(g === 'global' ? NOT_TYPING : [])].filter((b) => b.ctx === g && b.label);
+    for (const b of rows) {
+      const view = b.views ? `  (${b.views.join(', ')})` : '';
+      out.push(clipLine([{ text: `  ${b.label.padEnd(12)}`, style: { fg: C(t.strong), bold: true } }, { text: b.desc, style: { fg: C(t.fg) } }, { text: view, style: { fg: C(t.faint) } }], w));
+    }
+    out.push([]);
+  }
+  out.push([{ text: 'Slash commands in the message box', style: { fg: C(t.accent), bold: true } }]);
+  for (const [k, d] of [['/clear', 'Clear chat history'], ['/retry', 'Send your last message again'], ['/copy', 'Copy the last reply'], ['/stop', 'Stop the reply'], ['/attach <path>', 'Attach an image'], ['/theme [navy|light|contrast]', 'Switch theme'], ['/help', 'This screen']]) out.push(clipLine([{ text: `  ${k.padEnd(30)}`, style: { fg: C(t.strong) } }, { text: d, style: { fg: C(t.fg) } }], w));
+  out.push([]);
+  out.push([{ text: 'Mouse: wheel scrolls the pane under the pointer; click a bot to open it.', style: { fg: C(t.dim) } }]);
+  return out;
+}
+
+function help(f: Frame, m: Model, scroll: number) {
+  const r = overlayRect(m, 90, m.rows - 2);
+  const bg = panel(f, m, r, 'Keyboard shortcuts', '↑↓ scroll · esc close');
+  const lines = helpLines(m, r.w - 4);
+  const h = r.h - 3;
+  const s = Math.max(0, Math.min(scroll, lines.length - h));
+  for (let i = 0; i < h && s + i < lines.length; i++) f.line(r.x + 2, r.y + 2 + i, lines[s + i], r.w - 4, { bg });
+}
+
+function approvals(f: Frame, m: Model, idx: number) {
+  const t = m.theme;
+  const list = m.approvals;
+  const r = overlayRect(m, 84, Math.min(Math.max(list.length * 4 + 4, 8), m.rows - 2));
+  const bg = panel(f, m, r, `Pending approvals (${list.length})`, 'y approve · n deny · enter open chat · esc close', t.warn);
+  if (!list.length) { f.text(r.x + 3, r.y + 2, 'Nothing is waiting for you.', { fg: C(t.dim), bg }); return; }
+  const per = 4;
+  const visible = Math.floor((r.h - 3) / per);
+  const start = Math.max(0, Math.min(idx - visible + 1, list.length - visible));
+  for (let i = 0; i < visible && start + i < list.length; i++) {
+    const a = list[start + i];
+    const sel = start + i === idx;
+    const y = r.y + 2 + i * per;
+    const st: Style = sel ? { bg: C(t.selBg) ?? bg, fg: C(t.selFg), inverse: t.name === 'mono' ? true : undefined } : { bg, fg: C(t.fg) };
+    f.fill({ x: r.x + 1, y, w: r.w - 2, h: 3 }, st);
+    const agent = m.agents.find((x) => x.id === a.agentId);
+    if (agent) { const sp = avatarLines(agent, (sel ? t.selBg : t.raised) || '#000000', spriteMode(m)).small; f.line(r.x + 2, y, sp[0], 6); f.line(r.x + 2, y + 1, sp[1], 6); }
+    const where = a.taskId ? ' · background task' : a.routineRunId ? ' · routine' : '';
+    f.line(r.x + 10, y, [{ text: agent?.name ?? 'Unknown bot', style: { ...st, bold: true } }, { text: `  wants to use ${a.tool}${where}`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }], r.w - 22);
+    const exp = `expires ${ago(a.expiresAt, m.now)}`;
+    f.text(r.x + r.w - width(exp) - 3, y, exp, { ...st, fg: sel ? st.fg : C(t.faint) });
+    f.text(r.x + 10, y + 1, truncate(summaryOf(a), r.w - 13), { ...st, fg: sel ? st.fg : C(t.warn) });
+    f.text(r.x + 10, y + 2, truncate(a.reason || '', r.w - 13), { ...st, fg: sel ? st.fg : C(t.dim) });
+  }
+}
+
+function form(f: Frame, m: Model, o: Extract<Overlay, { kind: 'form' }>, top: boolean) {
+  const t = m.theme;
+  const heights = o.fields.map((fl) => (fl.multiline ? 5 : 1) + 2);
+  const r = overlayRect(m, 70, heights.reduce((a, b) => a + b, 0) + 4 + (o.error ? 1 : 0));
+  const bg = panel(f, m, r, o.title, `tab next field · enter ${o.submitLabel ?? 'save'} · esc cancel`);
+  let y = r.y + 2;
+  o.fields.forEach((fl, i) => {
+    const active = i === o.idx;
+    f.line(r.x + 2, y, [{ text: fl.label, style: { fg: C(active ? t.accent : t.dim), bold: active, bg } }, ...(fl.hint ? [{ text: `  ${fl.hint}`, style: { fg: C(t.faint), bg } }] : [])], r.w - 4);
+    y++;
+    const h = fl.multiline ? 5 : 1;
+    const fieldBg = C(t.bg) ?? bg;
+    f.fill({ x: r.x + 2, y, w: r.w - 4, h }, { bg: fieldBg });
+    const shown = fl.mask ? '•'.repeat(Array.from(fl.value.text).length) : fl.value.text;
+    if (!shown && fl.placeholder) f.text(r.x + 3, y, truncate(fl.placeholder, r.w - 6), { fg: C(t.faint), bg: fieldBg });
+    const lines = shown.split('\n');
+    // keep cursor line visible
+    const before = (fl.mask ? '•'.repeat(Array.from(fl.value.text.slice(0, fl.value.cursor)).length) : fl.value.text.slice(0, fl.value.cursor)).split('\n');
+    const cy = before.length - 1;
+    const s = Math.max(0, cy - h + 1);
+    for (let k = 0; k < h && s + k < lines.length; k++) {
+      const ln = lines[s + k];
+      const cx = width(before[before.length - 1]);
+      const off = k + s === cy ? Math.max(0, cx - (r.w - 8)) : 0;
+      f.text(r.x + 3, y + k, Array.from(ln).slice(off).join(''), { fg: C(t.strong), bg: fieldBg }, r.w - 6);
+    }
+    if (active && top) { const cx = width(before[before.length - 1]); f.cursor = { x: r.x + 3 + Math.min(cx, r.w - 8), y: y + cy - s }; }
+    y += h + 1;
+  });
+  if (o.error) f.text(r.x + 2, y, truncate(o.error, r.w - 4), { fg: C(t.err), bg });
+}
+
+export { lineWidth };
