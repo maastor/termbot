@@ -8,6 +8,9 @@ import { avatarLines } from './avatar.js';
 import { ago } from './format.js';
 import { renderMarkdown } from './markdown.js';
 import { ascii, spriteMode, summaryOf } from './view.js';
+import { kindsText, policyLine, digestOf } from '../state/approvals.js';
+import { buildTree } from '../state/botmsg.js';
+import { statusGlyph, badges } from './badges.js';
 import { qrLines } from './browser.js';
 import { security } from '../browser/protocol.js';
 import { clipLine, lineWidth, wrap } from './wrap.js';
@@ -34,6 +37,7 @@ export function drawOverlay(f: Frame, m: Model, o: Overlay, top: boolean) {
     case 'help': return help(f, m, o.scroll);
     case 'palette': return palette(f, m, o, top);
     case 'approvals': return approvals(f, m, o.idx);
+    case 'chains': return chains(f, m, o);
     case 'qr': {
       const lines = qrLines(o.url, ascii(m));
       const qw = lines.length ? lineWidth(lines[0]) : 0;
@@ -143,9 +147,17 @@ function approvals(f: Frame, m: Model, idx: number) {
   const items = [...m.approvals.map((a) => ({ kind: 'approval' as const, a })), ...takeovers.map((tk) => ({ kind: 'takeover' as const, tk }))];
   const r = overlayRect(m, 84, Math.min(Math.max(items.length * 4 + 4, 8), m.rows - 2));
   const sel0 = items[Math.min(idx, items.length - 1)];
-  const footer = sel0?.kind === 'takeover' ? 'o open · h window · v view · c link · d done · x cancel · enter chat' : 'y approve · n deny · enter open chat · esc close';
+  const pol = m.features.approvalPolicy;
+  const footer = sel0?.kind === 'takeover' ? 'o open · h window · v view · c link · d done · x cancel · enter chat' : pol ? 'y once · A always (bot) · g always (all) · Y/N all like this · B/D all · esc' : 'y approve · n deny · enter open chat · esc close';
   const bg = panel(f, m, r, `${m.features.takeover ? 'Waiting for you' : 'Pending approvals'} (${items.length})`, footer, t.warn);
   if (!items.length) { f.text(r.x + 3, r.y + 2, 'Nothing is waiting for you.', { fg: C(t.dim), bg }); return; }
+  if (pol) {
+    const ag = sel0?.kind === 'approval' ? sel0.a.agentId : null;
+    const lvl = ag ? policyLine(m, ag) : null;
+    const dg = m.approvals.length > 1 ? `${m.approvals.length} waiting · ${digestOf(m)}` : '';
+    const line = [dg, lvl ? `${ascii(m) ? '' : '🛡 '}${lvl}` : ''].filter(Boolean).join('   ·   ');
+    if (line) f.text(r.x + 3, r.y + 1, truncate(line, r.w - 6), { fg: C(t.dim), bg });
+  }
   const per = 4;
   const visible = Math.floor((r.h - 3) / per);
   const start = Math.max(0, Math.min(idx - visible + 1, items.length - visible));
@@ -165,7 +177,7 @@ function approvals(f: Frame, m: Model, idx: number) {
       const exp = `expires ${ago(a.expiresAt, m.now)}`;
       f.text(r.x + r.w - width(exp) - 3, y, exp, { ...st, fg: sel ? st.fg : C(t.faint) });
       f.text(r.x + 10, y + 1, truncate(summaryOf(a), r.w - 13), { ...st, fg: sel ? st.fg : C(t.warn) });
-      f.text(r.x + 10, y + 2, truncate(a.reason || '', r.w - 13), { ...st, fg: sel ? st.fg : C(t.dim) });
+      f.text(r.x + 10, y + 2, truncate(a.kinds?.length ? `always asks: ${kindsText(a)}${a.reason ? ` · ${a.reason}` : ''}` : a.reason || '', r.w - 13), { ...st, fg: sel ? st.fg : C(a.kinds?.length ? t.warn : t.dim) });
     } else {
       const tk = it.tk;
       f.line(r.x + 10, y, [{ text: agent?.name ?? 'Unknown bot', style: { ...st, bold: true } }, { text: `  needs you in the browser`, style: { ...st, fg: sel ? st.fg : C(t.warn) } }], r.w - 13);
@@ -209,3 +221,44 @@ function form(f: Frame, m: Model, o: Extract<Overlay, { kind: 'form' }>, top: bo
 }
 
 export { lineWidth };
+
+function chains(f: Frame, m: Model, o: Extract<Overlay, { kind: 'chains' }>) {
+  const t = m.theme;
+  const A = ascii(m);
+  const name = (id: string) => m.agents.find((a) => a.id === id)?.name ?? 'a bot';
+  const r = overlayRect(m, 100, Math.min(m.rows - 2, 26));
+  const detail = !!o.chain;
+  const bg = panel(f, m, r, detail ? 'Bot chain' : 'Bot chains', detail ? 'x cancel · t work thread · a answer · g go to bot · r refresh · esc back' : 'enter open · r refresh · esc close', t.accent2);
+  const inner = r.w - 6;
+  if (o.error) { f.text(r.x + 3, r.y + 2, truncate(o.error, inner), { fg: C(t.err), bg }); return; }
+  const rows = detail ? o.chain!.messages : o.chains;
+  if (!rows) { f.text(r.x + 3, r.y + 2, 'Loading…', { fg: C(t.dim), bg }); return; }
+  if (!rows.length) { f.text(r.x + 3, r.y + 2, 'No bot has messaged another bot yet.', { fg: C(t.dim), bg }); return; }
+  const sel = detail ? o.nodeIdx : o.idx;
+  const visible = r.h - 4;
+  const start = Math.max(0, Math.min(sel - visible + 1, rows.length - visible));
+  const selSt: Style = { bg: C(t.selBg) ?? bg, fg: C(t.selFg), inverse: t.name === 'mono' ? true : undefined };
+  const nodes = detail ? buildTree(o.chain!.messages) : [];
+  for (let i = 0; i < visible && start + i < rows.length; i++) {
+    const idx = start + i;
+    const y = r.y + 2 + i;
+    const st: Style = idx === sel ? selSt : { bg, fg: C(t.fg) };
+    f.fill({ x: r.x + 1, y, w: r.w - 2, h: 1 }, st);
+    if (detail) {
+      const n = nodes[idx];
+      const x = n.r;
+      const color = x.status === 'replied' ? t.ok : ['failed', 'rejected', 'cancelled', 'expired'].includes(x.status) ? t.err : t.running;
+      const bd = badges(x, A);
+      const lead = `${'  '.repeat(Math.min(n.depth, 6))}${n.depth ? (A ? '`- ' : '└ ') : ''}`;
+      const left: Line = [{ text: lead, style: { ...st, fg: idx === sel ? st.fg : C(t.faint) } }, { text: `${statusGlyph(x.status, A)} `, style: { ...st, fg: idx === sel ? st.fg : C(color) } }, { text: `${name(x.fromAgentId)} ${A ? '->' : '→'} ${name(x.toAgentId)}`, style: { ...st, bold: true } }, ...(bd.length ? [{ text: `  ${bd.join(' ')}`, style: { ...st, fg: idx === sel ? st.fg : C(x.priority === 'urgent' ? t.err : t.warn) } }] : []), { text: `  ${x.status}${x.attempts && x.attempts > 1 ? ` (try ${x.attempts})` : ''}  `, style: { ...st, fg: idx === sel ? st.fg : C(t.dim) } }, { text: (x.message || '').replace(/\s+/g, ' '), style: { ...st, fg: idx === sel ? st.fg : C(t.dim) } }];
+      f.line(r.x + 3, y, clipLine(left, inner));
+    } else {
+      const c = o.chains![idx];
+      const agents = c.agents.map(name).join(', ');
+      const flag = c.active ? (A ? '* ' : '● ') : c.problems ? (A ? 'x ' : '✕ ') : (A ? 'v ' : '✓ ');
+      const right = `${c.messages} msg${c.messages === 1 ? '' : 's'} · ${ago(c.updatedAt, m.now)}`;
+      f.text(r.x + r.w - width(right) - 3, y, right, { ...st, fg: idx === sel ? st.fg : C(t.faint) });
+      f.line(r.x + 3, y, clipLine([{ text: flag, style: { ...st, fg: idx === sel ? st.fg : C(c.active ? t.running : c.problems ? t.err : t.ok) } }, { text: agents, style: { ...st, bold: true } }, { text: `  ${(c.root?.message || '').replace(/\s+/g, ' ')}`, style: { ...st, fg: idx === sel ? st.fg : C(t.dim) } }], inner - width(right) - 2));
+    }
+  }
+}

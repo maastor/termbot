@@ -20,6 +20,7 @@ export function commands(m: Model): Command[] {
   add('pick-context', 'Context window…', undefined, open);
   add('pick-effort', 'Effort…', undefined, open);
   add('approvals', 'Pending approvals', '^p');
+  add('chains', 'Bot chains (who asked whom)', 'C', m.features.messagingV2);
   add('attach-pane', 'Toggle attach pane', '^g');
   add('stop', 'Stop the reply', '^c', open);
   add('retry', 'Retry last message', 'R', open);

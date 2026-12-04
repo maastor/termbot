@@ -1,4 +1,4 @@
-import type { Agent, AgentMessage, Approval, Health, Takeover, IdentityFile, IdentityView, Memory, MemoryType, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView } from './types.js';
+import type { Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, Memory, MemoryType, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView } from './types.js';
 
 /**
  * The server's CSRF marker. Maestro reads `x-maestro`; servers from before the rename only know `x-grokbot`, so both
@@ -142,6 +142,16 @@ export class Api {
       throw e;
     }
   }
+  /** Bot messaging v2 (docs/BOT-MESSAGING.md): chains, trees, cancel, mailbox. 404 on older servers. */
+  chains = (o: { agentId?: string; limit?: number } = {}) => this.get<{ chains: Chain[] }>(`/api/agent-messages/chains?${new URLSearchParams({ ...(o.agentId ? { agentId: o.agentId } : {}), limit: String(o.limit ?? 30) })}`);
+  chain = (id: string) => this.get<{ chainId: string; messages: AgentMessage[] }>(`/api/agent-messages/chains/${enc(id)}`);
+  cancelAgentMessage = (id: string, reason?: string) => this.post<AgentMessage>(`/api/agent-messages/${enc(id)}/cancel`, reason ? { reason } : {});
+  mailbox = (agentId: string) => this.get<Mailbox>(`/api/agents/${enc(agentId)}/mailbox`);
+  threadMessages = (threadId: string) => this.get<Message[] | { messages: Message[] }>(`/api/threads/${enc(threadId)}/messages`);
+  /** Approval policy (docs/APPROVALS.md): the level in effect, decisions that can be remembered, and bulk decisions. */
+  approvalPolicy = (agentId?: string, threadId?: string) => this.get<ApprovalPolicy>(`/api/approvals/policy?${new URLSearchParams({ ...(agentId ? { agentId } : {}), ...(threadId ? { threadId } : {}) })}`);
+  decideWith = (id: string, approved: boolean, remember?: 'agent' | 'global') => this.post<{ ok: true; rule?: unknown }>(`/api/approvals/${enc(id)}/decide`, { approved, ...(remember ? { remember } : {}) });
+  decideBulk = (ids: string[], approved: boolean) => this.post<{ ok: true; resolved: string[] }>('/api/approvals/bulk', { ids, approved });
   agentUnread = () => this.get<Record<string, number>>('/api/agent-messages/unread');
   markAgentRead = (agentId: string) => this.post<{ marked: number; unread: Record<string, number> }>('/api/agent-messages/read', { agentId });
   messagingPolicy = (id: string) => this.get<{ accept: 'all' | 'chosen' | 'none'; allowFrom: string[] }>(`/api/agents/${enc(id)}/messaging`);

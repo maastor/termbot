@@ -1,4 +1,5 @@
 import type { Agent, AgentMessage, Message } from '../api/types.js';
+import { badges } from './badges.js';
 import type { Line, Span, Style } from '../term/style.js';
 import { sanitize, width } from '../term/width.js';
 import { avatarLines } from './avatar.js';
@@ -220,13 +221,13 @@ function toolCard(m: Message, o: TranscriptOpts): Piece {
 }
 
 // ---- bot-to-bot cards (docs/API.md "Agent messaging") ---------------------------------------------
-interface CardSpec { fromId: string; fromName: string; toId: string; toName: string; when: number; status: string; body: string; reply?: string | null; error?: string | null; note?: string | null; title?: string; failed?: boolean }
+interface CardSpec { fromId: string; fromName: string; toId: string; toName: string; when: number; status: string; body: string; reply?: string | null; error?: string | null; note?: string | null; title?: string; failed?: boolean; intent?: string; priority?: string }
 
 function card(m: Message, c: CardSpec, o: TranscriptOpts): Piece {
   const t = o.theme;
   const W = o.width;
   const bg = t.raised || undefined;
-  const failed = c.failed || c.status === 'failed' || c.status === 'rejected';
+  const failed = c.failed || c.status === 'failed' || c.status === 'rejected' || c.status === 'cancelled' || c.status === 'expired';
   const color = failed ? t.err : c.status === 'replied' ? t.ok : t.running;
   const from = o.agentsById.get(c.fromId), to = o.agentsById.get(c.toId);
   const blankSprite = [[{ text: '      ', style: { bg } }], [{ text: '      ', style: { bg } }]];
@@ -240,7 +241,8 @@ function card(m: Message, c: CardSpec, o: TranscriptOpts): Piece {
   const live = c.status === 'queued' || c.status === 'running';
   const icon = live ? (o.ascii ? SPINNER_ASCII : SPINNER)[o.frame % (o.ascii ? 4 : 10)] : failed ? (o.ascii ? 'x' : '✕') : c.status === 'replied' ? (o.ascii ? 'v' : '✓') : (o.ascii ? '*' : '●');
   const statusText = c.status === 'running' ? 'working on it' : c.status;
-  const right: Line = [{ text: `${icon} ${statusText}`, style: { fg: color || undefined, bg } }, { text: `  ${clock(c.when)} `, style: { fg: t.dim || undefined, bg } }];
+  const bd = badges(c, o.ascii);
+  const right: Line = [...(bd.length ? [{ text: `${bd.join(' · ')}  `, style: { fg: (c.priority === 'urgent' ? t.err : t.warn) || undefined, bg, bold: true } }] : []), { text: `${icon} ${statusText}`, style: { fg: color || undefined, bg } }, { text: `  ${clock(c.when)} `, style: { fg: t.dim || undefined, bg } }];
   const lines: Line[] = [];
   const name = (n: string): Span => ({ text: n, style: { bg, bold: true, fg: t.strong || undefined } });
   const head: Line = [bar, { text: ' ', style: { bg } }, ...fs[0], { text: ' ', style: { bg } }, ...(c.title ? [{ text: c.title, style: { bg, bold: true, fg: (failed ? t.err : t.strong) || undefined } }] : [name(c.fromName), { text: ` ${arrow} `, style: { bg, fg: t.dim || undefined } }, name(c.toName)])];
@@ -266,7 +268,7 @@ const nameOf = (o: TranscriptOpts, id: string, fallback?: string) => o.agentsByI
 
 /** Outgoing: the sender's send_to_agent tool message, joined with its AgentMessage record. */
 function outgoingCard(m: Message, r: AgentMessage, o: TranscriptOpts): Piece {
-  return card(m, { fromId: r.fromAgentId, fromName: nameOf(o, r.fromAgentId), toId: r.toAgentId, toName: nameOf(o, r.toAgentId), when: r.createdAt, status: r.status, body: r.message, reply: r.reply, error: r.error, note: r.note }, o);
+  return card(m, { fromId: r.fromAgentId, fromName: nameOf(o, r.fromAgentId), toId: r.toAgentId, toName: nameOf(o, r.toAgentId), when: r.createdAt, status: r.status, body: r.message, reply: r.reply, error: r.error, note: r.note, intent: r.intent, priority: r.priority }, o);
 }
 
 /** Incoming (meta.kind agent_message) and reply (meta.kind agent_reply) cards. */
@@ -278,5 +280,5 @@ function agentCard(m: Message, o: TranscriptOpts): Piece {
     const failed = meta.status === 'failed';
     return card(m, { fromId, fromName, toId: m.agentId, toName: o.agent.name, when: m.createdAt, status: String(meta.status ?? 'replied'), body: String(meta.text ?? m.content), title: failed ? `${fromName} couldn't answer` : `Reply from ${fromName}`, failed }, o);
   }
-  return card(m, { fromId, fromName, toId: m.agentId, toName: o.agent.name, when: m.createdAt, status: 'message', body: String(meta.text ?? m.content) }, o);
+  return card(m, { fromId, fromName, toId: m.agentId, toName: o.agent.name, when: m.createdAt, status: 'message', body: String(meta.text ?? m.content), intent: typeof meta.intent === 'string' ? meta.intent : undefined, priority: typeof meta.priority === 'string' ? meta.priority : undefined }, o);
 }

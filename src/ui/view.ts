@@ -10,6 +10,8 @@ import { runLabel } from '../state/runsettings.js';
 import { botsLayout, layout, MIN_COLS, MIN_ROWS, ROW_H, type Layout } from './layout.js';
 import { drawOverlay } from './overlays.js';
 import { drawPanel } from './panels.js';
+import { peerLabel } from '../state/botmsg.js';
+import { kindsText, policyLine } from '../state/approvals.js';
 import { CARD_H, drawTakeoverCard, drawViewer } from './browser.js';
 import { takeoverForOpen } from '../state/takeover.js';
 import { buildTranscript, type Transcript } from './transcript.js';
@@ -334,13 +336,16 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
   const running = m.running.has(thread(agent.id));
   if (running) sub.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} working · ^c to stop`, style: { fg: C(t.running) } });
   else if (agent.title) sub.push({ text: agent.title, style: { fg: C(t.dim) } });
+  const peer = m.features.messagingV2 ? peerLabel(m.peers[agent.id]) : null;
+  if (peer && !running) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '*' : '●'} ${peer}`, style: { fg: C(t.accent2) } });
   const pend = m.approvals.filter((a) => a.agentId === agent.id).length;
   if (pend) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '!' : '⚠'} ${pend} pending approval${pend > 1 ? 's' : ''}`, style: { fg: C(t.warn) } });
   if (m.features.takeover && m.takeovers.some((x) => x.agentId === agent.id)) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '||' : '⏸'} waiting for you in the browser`, style: { fg: C(t.warn), bold: true } });
   f.line(tx, ty + 1, clipLine(sub, r.w - (tx - r.x) - 2));
   {
     const h = m.conn.health;
-    const label = runLabel(m.runSettings[agent.id], h ? { provider: h.provider, model: h.model } : undefined);
+    const level = policyLine(m, agent.id);
+    const label = [runLabel(m.runSettings[agent.id], h ? { provider: h.provider, model: h.model } : undefined), level ? `${ascii(m) ? '' : '🛡 '}approvals: ${level}` : ''].filter(Boolean).join('  ·  ');
     if (label) {
       const hint = '  m change';
       const w = r.w - (tx - r.x) - 2;
@@ -422,10 +427,13 @@ function drawInput(f: Frame, m: Model, g: ChatGeom, agent: Agent) {
   const focused = m.focus === 'input';
   if (pending) {
     const st = { fg: C(t.warn) };
-    f.box(g.input, st, { ascii: ascii(m), title: [{ text: `${ascii(m) ? '!' : '⚠'} Approval needed`, style: { fg: C(t.warn), bold: true } }], footerRight: [{ text: 'y approve · n deny · esc later', style: { fg: C(t.dim) } }] });
+    const lvl = policyLine(m, pending.agentId);
+    const keys = m.features.approvalPolicy ? (pending.kinds?.length ? 'y once · n deny · esc later' : 'y once · A always (bot) · g always (all) · n deny · esc later') : 'y approve · n deny · esc later';
+    f.box(g.input, st, { ascii: ascii(m), title: [{ text: `${ascii(m) ? '!' : '⚠'} Approval needed`, style: { fg: C(t.warn), bold: true } }], ...(lvl ? { titleRight: [{ text: truncate(lvl, Math.max(10, g.input.w - 30)), style: { fg: C(t.dim) } }] } : {}), footerRight: [{ text: keys, style: { fg: C(t.dim) } }] });
     const summary = `${pending.tool}: ${summaryOf(pending)}`;
     f.text(g.input.x + 2, g.input.y + 1, truncate(summary, g.input.w - 4), { fg: C(t.strong), bold: true });
-    f.text(g.input.x + 2, g.input.y + 2, truncate(pending.reason || 'The bot wants to run a tool that needs your OK.', g.input.w - 4), { fg: C(t.dim) });
+    const why = pending.kinds?.length ? `always asks: ${kindsText(pending)}${pending.reason ? ` · ${pending.reason}` : ''}` : pending.reason || 'The bot wants to run a tool that needs your OK.';
+    f.text(g.input.x + 2, g.input.y + 2, truncate(why, g.input.w - 4), { fg: pending.kinds?.length ? C(t.warn) : C(t.dim) });
     return;
   }
   const tk = takeoverForOpen(m);

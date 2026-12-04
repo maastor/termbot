@@ -16,6 +16,8 @@ import { visible } from '../ui/transcript.js';
 import { chatGeom, keyCtx, pendingForOpen, transcriptOf } from '../ui/view.js';
 import { filteredCommands } from './commands.js';
 import { CARD_KEYS, detect, isOpen, onTakeoverEvent, openViewer, takeoverAction, takeoverForOpen, viewerKey, viewerMouse, viewerPaste, type TakeoverAction } from './takeover.js';
+import { detectMessaging, onBotMsgEvent, refreshPeer, openChains, cancelMessage, answerQuestion, chainsKey, isLive } from './botmsg.js';
+import { detectApprovals, onApprovalEvent, decideApproval, decideLike, decideAll, loadPolicy } from './approvals.js';
 import { ed, editKey, insert, vertical, type Editor } from './editor.js';
 import { isBound, lookup, lookupNotTyping, type Action } from './keymap.js';
 import { DEFAULT_CHAT, thread, VIEWS, type ChatState, type FormField, type Model, type Overlay, type View } from './model.js';
@@ -59,7 +61,7 @@ export function createModel(o: InitOpts): Model {
     openId: null, view: 'chat', threads: {}, chat: {}, input: ed(), drafts: {}, histIdx: null, histDraft: '', attachments: [],
     panels: { idx: 0, loading: false, filesPath: '.', scroll: 0, memType: 'all', memScope: 'all' }, attachPane: false, overlays: [], toast: null, quitArmedAt: 0, termFocused: true,
     takeovers: [], dismissedTakeovers: new Set(), browserSessions: {}, browser: null, termInfo: { cell: null, pixelMouse: false, da1: null },
-    features: { agentMessaging: false, identity: false, takeover: false }, templates: [], runSettings: {}, agentMessages: [], agentUnread: {}, update: null, firstRun: o.firstRun,
+    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false }, templates: [], runSettings: {}, agentMessages: [], peers: {}, policy: {}, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
   } as Model;
 }
 
@@ -110,7 +112,7 @@ export function loadAll(m: Model, ctx: Ctx) {
   // bot identity (typed memory, scoped skills, templates) is a newer server feature: detect it, never assume it
   run(ctx, ctx.api.templates(), (m, t) => { m.templates = asList(t); m.features.identity = m.templates.length > 0; }, (m) => { m.templates = []; m.features.identity = false; });
   // browser takeover: advertised in /api/health `features` or /api/capabilities (docs/BROWSER-CLIENT.md)
-  run(ctx, ctx.api.health(), (m, h) => { if (isMaestroHealth(h)) m.conn.health = h; detect(m, ctx); }, (m) => detect(m, ctx));
+  run(ctx, ctx.api.health(), (m, h) => { if (isMaestroHealth(h)) m.conn.health = h; detect(m, ctx); detectMessaging(m, ctx); detectApprovals(m, ctx); }, (m) => { detect(m, ctx); detectMessaging(m, ctx); detectApprovals(m, ctx); });
   if (m.openId) loadThread(m, m.openId, ctx);
   if (m.view !== 'chat') loadPanel(m, ctx);
 }
@@ -315,6 +317,8 @@ export function onReset(m: Model, ctx: Ctx) { loadAll(m, ctx); }
 
 export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
   if (onTakeoverEvent(m, e, ctx)) return;
+  onBotMsgEvent(m, e, ctx);
+  if (onApprovalEvent(m, e, ctx)) return;
   switch (e.type) {
     case 'message': case 'message_updated': upsertMessage(m, e.message, ctx); break;
     case 'message_deleted':
@@ -410,6 +414,8 @@ export function openAgent(m: Model, id: string, ctx: Ctx, focusInput = true) {
   markAgentRead(m, id, ctx);
   if (!m.threads[id]?.loaded) loadThread(m, id, ctx);
   if (!m.runSettings[id]?.loaded) loadRun(m, id, ctx);
+  loadPolicy(m, ctx, id);
+  refreshPeer(m, ctx, id);
   chatOf(m, id).scroll = 0;
   if (focusInput) m.focus = 'input';
   ctx.persist();
@@ -601,15 +607,6 @@ function attachPath(m: Model, p: string, ctx: Ctx) {
   });
 }
 
-function decide(m: Model, id: string, approved: boolean, ctx: Ctx) {
-  if (!writable(m)) return;
-  m.approvals = m.approvals.filter((x) => x.id !== id);
-  run(ctx, ctx.api.decide(id, approved), (m) => toast(m, approved ? 'Approved.' : 'Denied.', approved ? 'ok' : 'info'), (m, e) => {
-    if (e instanceof ApiError && e.status === 404) toast(m, 'That approval was already answered, expired or interrupted.', 'info');
-    else { toast(m, `Couldn't send the decision: ${errText(e)}`, 'error'); run(ctx, ctx.api.approvals(), (m, a) => { m.approvals = a; }); }
-  });
-}
-
 // ---- dialogs -------------------------------------------------------------------------------------------
 function field(key: string, label: string, value = '', more: Partial<FormField> = {}): FormField { return { key, label, value: ed(value), ...more }; }
 
@@ -793,6 +790,19 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'palette': m.overlays.push({ kind: 'palette', query: ed(), idx: 0 }); return;
     case 'help': m.overlays.push({ kind: 'help', scroll: 0 }); return;
     case 'approvals': m.overlays.push({ kind: 'approvals', idx: 0 }); return;
+    case 'chains': openChains(m, ctx); return;
+    case 'cancel-message': {
+      const b = selectedBlock(m);
+      const rec = b && m.features.messagingV2 ? m.agentMessages.find((r) => r.senderMessageId === b.msgId) : undefined;
+      if (!rec) { toast(m, 'Select a bot message card first ([ ]).', 'info'); return; }
+      cancelMessage(m, rec.id, ctx); return;
+    }
+    case 'answer-question': {
+      const b = selectedBlock(m);
+      const rec = (b ? m.agentMessages.find((r) => r.intent === 'question' && (r.targetMessageId === b.msgId || r.replyMessageId === b.msgId || r.senderMessageId === b.msgId)) : undefined) ?? m.agentMessages.filter((r) => r.intent === 'question' && r.toAgentId === m.openId && isLive(r)).at(-1);
+      if (!rec) { toast(m, 'No bot is waiting on an answer here.', 'info'); return; }
+      answerQuestion(m, rec, ctx); return;
+    }
     case 'browser-view': {
       const id = agent?.id;
       if (!id) { toast(m, 'Pick a bot first.', 'info'); return; }
@@ -1038,8 +1048,12 @@ function key(m: Model, k: Key, ctx: Ctx) {
   if (ctxName === 'approval') {
     const p = pendingForOpen(m);
     if (!p) return;
-    if (a === 'approve') decide(m, p.id, true, ctx);
-    else if (a === 'deny') decide(m, p.id, false, ctx);
+    if (a === 'approve') decideApproval(m, p, true, ctx);
+    else if (a === 'deny') decideApproval(m, p, false, ctx);
+    else if (a === 'approve-bot') decideApproval(m, p, true, ctx, 'agent');
+    else if (a === 'approve-all-bots') decideApproval(m, p, true, ctx, 'global');
+    else if (a === 'approve-like') decideLike(m, p, true, ctx);
+    else if (a === 'deny-like') decideLike(m, p, false, ctx);
     else if (a === 'later') { m.dismissedApprovals.add(p.id); toast(m, 'Left pending. ^p shows every approval.', 'info'); }
     return;
   }
@@ -1365,6 +1379,7 @@ function overlayKey(m: Model, k: Key, ctx: Ctx) {
   const close = () => { m.overlays.pop(); };
   if (k.id === 'escape' && o.kind !== 'form') return close();
   switch (o.kind) {
+    case 'chains': chainsKey(m, o, k, ctx, close); return;
     case 'qr': if (k.id === 'q' || k.id === 'enter') close(); else if (k.id === 'y') { ctx.copy(o.url); toast(m, 'Copied the link.', 'ok'); } return;
     case 'help': case 'detail': {
       const page = m.rows - 6;
@@ -1409,7 +1424,12 @@ function overlayKey(m: Model, k: Key, ctx: Ctx) {
       const a = list[Math.min(o.idx, list.length - 1)];
       if (k.id === 'up' || k.id === 'k') o.idx = Math.max(0, o.idx - 1);
       else if (k.id === 'down' || k.id === 'j') o.idx = Math.min(total - 1, o.idx + 1);
-      else if (a && (k.id === 'y' || k.id === 'n')) { decide(m, a.id, k.id === 'y', ctx); const left = m.approvals.length + (m.features.takeover ? m.takeovers.length : 0); if (!left) close(); else o.idx = Math.min(o.idx, left - 1); }
+      else if (m.features.approvalPolicy && (k.id === 'B' || k.id === 'D')) { decideAll(m, k.id === 'B', ctx); if (!m.approvals.length && !(m.features.takeover && m.takeovers.length)) close(); else o.idx = 0; }
+      else if (a && ['y', 'a', 'n', 'd', 'A', 'g', 'Y', 'N'].includes(k.id)) {
+        if (k.id === 'Y' || k.id === 'N') decideLike(m, a, k.id === 'Y', ctx);
+        else decideApproval(m, a, k.id === 'y' || k.id === 'a' || k.id === 'A' || k.id === 'g', ctx, k.id === 'A' ? 'agent' : k.id === 'g' ? 'global' : undefined);
+        const left = m.approvals.length + (m.features.takeover ? m.takeovers.length : 0); if (!left) close(); else o.idx = Math.min(o.idx, left - 1);
+      }
       else if (a && k.id === 'enter') { close(); m.dismissedApprovals.delete(a.id); openAgent(m, a.agentId, ctx); if (a.taskId) { m.view = 'tasks'; m.focus = 'chat'; loadPanel(m, ctx); } }
       else if (k.id === 'q') close();
       return;

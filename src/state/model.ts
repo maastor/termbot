@@ -1,4 +1,4 @@
-import type { Agent, AgentMessage, Approval, Health, IdentityView, Memory, MemoryType, Message, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView } from '../api/types.js';
+import type { Agent, AgentMessage, Approval, Chain, Health, IdentityView, Memory, MemoryType, Message, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView } from '../api/types.js';
 import type { Config } from '../config.js';
 import type { ServerLocal } from '../localstate.js';
 import type { Caps } from '../term/caps.js';
@@ -31,7 +31,9 @@ export type Overlay =
   | { kind: 'picker'; title: string; items: { label: string; hint?: string; value: string; disabled?: string }[]; idx: number; pick: (v: string) => void; note?: string }
   | { kind: 'detail'; title: string; text: string; markdown?: boolean; scroll: number }
   /** A link as text plus a QR code (for a phone, e.g. over SSH). */
-  | { kind: 'qr'; title: string; url: string; note?: string };
+  | { kind: 'qr'; title: string; url: string; note?: string }
+  /** Bot chains (docs/BOT-MESSAGING.md): the list, then one chain as a tree. */
+  | { kind: 'chains'; idx: number; chains: Chain[] | null; chain: { id: string; messages: AgentMessage[] } | null; nodeIdx: number; error?: string };
 
 /** The in-terminal live browser (watch, or control during a takeover). See src/browser/. */
 export interface BrowserView {
@@ -126,9 +128,15 @@ export interface Model {
   quitArmedAt: number;
   termFocused: boolean;
   /** Server features detected at connect. */
-  features: { agentMessaging: boolean; /** per-bot identity, typed memory, scoped skills and templates (docs/IDENTITY.md) */ identity: boolean; /** browser takeover + live view (docs/BROWSER-CLIENT.md) */ takeover: boolean };
+  features: { agentMessaging: boolean; /** per-bot identity, typed memory, scoped skills and templates (docs/IDENTITY.md) */ identity: boolean; /** browser takeover + live view (docs/BROWSER-CLIENT.md) */ takeover: boolean; /** bot messaging v2: chains, cancel, intents, peer status (docs/BOT-MESSAGING.md) */ messagingV2: boolean; /** approval levels, remembered decisions, digests (docs/APPROVALS.md) */ approvalPolicy: boolean };
   templates: Template[];
   agentMessages: AgentMessage[];
+  /** Peer status per bot (GET /api/agents/:id/mailbox). */
+  peers: Record<string, { status: string; queued: number }>;
+  /** The approval level in effect per bot, from /api/approvals/policy. */
+  policy: Record<string, string>;
+  /** The last approval digest the server sent. */
+  digest: { count: number; byAgent: Record<string, number>; byTool: Record<string, number> } | null;
   /** Server-side unread pings from bot-to-bot messages (incoming + unseen async replies). */
   agentUnread: Record<string, number>;
   update: { latest?: string } | null;

@@ -250,25 +250,25 @@ exports[`render snapshots > help overlay 1`] = `
 │  PERSONAL ORG│   :           Command palette                                                          │2:50 PM  You  │
 │  █▄▄▄▄█ Calen│   ?           This help                                                                │ under £400   │
 │  ▀▀▀▀▀▀ Denti│   1–8         Chat, Tasks, Routines, Memory, Skills, Files, Settings, Identity         │              │
-│              │                                                                                        │done · 1.2s   │
+│              │   C           Bot chains: who asked whom, cancel, work threads (when the server has t… │done · 1.2s   │
+│              │                                                                                        │              │
 │              │ Bots list                                                                              │              │
 │              │   ↑↓ jk       Move                                                                     │              │
 │              │   ←→ hl       Move in the pinned grid                                                  │              │
 │              │   enter       Open chat                                                                │              │
 │              │   /           Filter bots                                                              │              │
 │              │   g G         First / last bot                                                         │              │
-│              │   n           New bot                                                                  │              │
-│              │   e           Edit bot (name, title, emoji, colour, prompt)                            │       bash   │
+│              │   n           New bot                                                                  │       bash   │
+│              │   e           Edit bot (name, title, emoji, colour, prompt)                            │              │
 │              │   r           Rename bot                                                               │              │
 │              │   x           Delete bot                                                               │              │
-│              │   p           Pin / unpin                                                              │              │
-│              │   *           Make primary (★)                                                         │2:58 PM  You  │
-│              │   s           Move to section                                                          │o clean? 👋   │
+│              │   p           Pin / unpin                                                              │2:58 PM  You  │
+│              │   *           Make primary (★)                                                         │o clean? 👋   │
+│              │   s           Move to section                                                          │              │
 │              │                                                                                        │              │
-│              │ Chat transcript                                                                        │              │
-│              │   esc         Back to bots                                                             │────────────╮ │
-│              │   ↑↓ jk       Scroll                                                                   │            │ │
-│              │   pgup pgdn   Page                                                                     │j new line ─╯ │
+│              │ Chat transcript                                                                        │────────────╮ │
+│              │   esc         Back to bots                                                             │            │ │
+│              │   ↑↓ jk       Scroll                                                                   │j new line ─╯ │
 │ esc close    ╰──────────────────────────────────────────────────────────────── ↑↓ scroll · esc close ─╯              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;

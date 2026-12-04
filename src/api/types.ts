@@ -37,6 +37,8 @@ export interface Approval {
   id: string; agentId: string; threadId: string; taskId?: string | null; routineRunId?: string | null;
   tool: string; args: Record<string, unknown>; reason: string; createdAt: number; expiresAt: number;
   via?: { kind: 'agent_message' | 'agent_reply'; fromAgentId: string; fromAgentName: string; agentMessageId: string };
+  /** From the policy engine (newer servers): risk class, always-ask kinds, what "Always allow" would match. */
+  risk?: string; kinds?: string[]; target?: string; rememberTool?: string;
 }
 export interface Health {
   ok: boolean; version: string; uptimeSec: number; schemaVersion: number; shellSandbox?: unknown;
@@ -81,16 +83,32 @@ export type WorkspaceView =
   | { type: 'file'; path: string; size: number; content: string; truncated: boolean; binary: boolean; notice?: string };
 
 /** Agent-to-agent messages (server feature "agent messaging", docs/API.md). Optional: capability-checked. */
+export type AgentMessageStatus = 'queued' | 'running' | 'replied' | 'failed' | 'rejected' | 'cancelled' | 'expired';
+export type AgentMessageIntent = 'request' | 'question' | 'result' | 'fyi';
+export type AgentMessagePriority = 'normal' | 'high' | 'urgent';
+/** docs/BOT-MESSAGING.md in Maestro. Fields only get added: older servers send fewer, unknown values render as text. */
 export interface AgentMessage {
   id: string; chainId: string; hop: number; path: string[];
+  parentId?: string | null; replyTo?: string | null;
   fromAgentId: string; toAgentId: string; fromThreadId: string;
+  workThreadId?: string | null;
   senderMessageId: string | null; targetMessageId: string | null; replyMessageId: string | null;
+  intent?: AgentMessageIntent; priority?: AgentMessagePriority; address?: string | null;
   message: string; reply: string | null; error: string | null; note: string | null;
-  status: 'queued' | 'running' | 'replied' | 'failed' | 'rejected';
-  delivery: 'sync' | 'async' | 'notice';
+  status: AgentMessageStatus | (string & {});
+  delivery: 'sync' | 'async' | 'notice' | 'quiet' | (string & {});
+  attempts?: number; expiresAt?: number | null;
   createdAt: number; updatedAt: number; finishedAt: number | null;
   readAt: number | null; replyReadAt: number | null;
 }
+export type PeerStatus = 'available' | 'working' | 'busy' | 'paused' | 'over_cap' | (string & {});
+export interface Mailbox { agentId: string; status: PeerStatus; messages: AgentMessage[] }
+export interface Chain { chainId: string; startedAt: number; updatedAt: number; messages: number; active: boolean; problems: number; agents: string[]; root: AgentMessage }
+
+/** Approval policy (docs/APPROVALS.md in Maestro). */
+export interface EffectivePolicy { chosen?: string; level: string; source?: string; label: string; alwaysAsk?: string[]; reviewModel?: string }
+export interface ApprovalPolicy { global?: unknown; agent?: unknown; chat?: unknown; effective: EffectivePolicy | null }
+export interface ApprovalDigest { count: number; byAgent: Record<string, number>; byTool: Record<string, number>; ids?: string[] }
 
 export type AppEvent =
   | { type: 'message'; message: Message }
@@ -111,7 +129,9 @@ export type AppEvent =
   | { type: 'takeover_resolved'; id: string; status?: TakeoverStatus }
   | { type: 'skills_changed'; agentId?: string }
   | { type: 'agent_message.created'; agentMessage: AgentMessage }
-  | { type: 'agent_message.updated'; agentMessage: AgentMessage };
+  | { type: 'agent_message.updated'; agentMessage: AgentMessage }
+  | { type: 'agents_changed' }
+  | { type: 'approval_digest'; count: number; byAgent?: Record<string, number>; byTool?: Record<string, number>; ids?: string[] };
 
 export interface Hello { bootId: string; lastEventId: string; running: string[]; approvals: Approval[]; replay: 'none' | 'exact' | 'catchup'; takeovers?: Takeover[] }
 
