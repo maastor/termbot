@@ -21,6 +21,7 @@
 #   TERMBOT_ROOT             install folder (default ~/.termbot)
 #   TERMBOT_NO_MODIFY_PATH=1 don't edit shell profiles
 set -eu
+NPM_CONFIG_UPDATE_NOTIFIER=false; export NPM_CONFIG_UPDATE_NOTIFIER
 
 REPO="${TERMBOT_REPO:-maastor/termbot}"
 SERVER_REPO="${TERMBOT_SERVER_REPO:-maastor/local-grokbot}"

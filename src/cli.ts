@@ -141,6 +141,7 @@ export async function doctor(p: Parsed, out: (s: string) => void = (s) => proces
   try { fs.mkdirSync(pp.stateDir, { recursive: true }); fs.accessSync(pp.stateDir, fs.constants.W_OK); line('ok', 'state', pp.stateDir); }
   catch { line('fail', 'state', `${pp.stateDir} is not writable`, 'Fix the folder permissions or set TERMBOT_HOME.'); }
   let url = p.url;
+  if (!url && fs.existsSync(sp.entry)) { const st = await serverStatus(); if (st.running && st.healthy && st.url) url = st.url; }
   if (!url) { url = await discover(); if (url) line('ok', 'discover', `found ${url}`); else { line('fail', 'server', `no server on 127.0.0.1:7777–7787`, bundledInstalled() ? 'termbot server start (or just run termbot: it starts it)' : 'Start it: cd local-grokbot && npm start (or pass --server URL).'); url = null; } }
   if (url) {
     const api = new Api({ baseUrl: url });
