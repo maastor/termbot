@@ -24,10 +24,18 @@ Suites: **U** unit/snapshot (`test/unit`), **I** integration against a real serv
 | Bot-to-bot | Outgoing card, status, reply (expandable), incoming card, ping, ask and wait | U text, render; I server; E b2b |
 | Run settings | Model / context / effort menu (`m`, `M-m`, palette), header values | U runsettings; I server; E keys |
 | | Capability detection: old server (disabled + reason), main (per-model context), layered (chat › bot › server, scope toggle) | U runsettings; I server (both servers) |
-| | CLI providers in the model picker, not-installed disabled with install hint | U runsettings; screenshot `model-picker-layered.png` |
+| | CLI providers in the model picker, not-installed disabled with install hint | U runsettings; screenshot `model-picker.png` |
 | Overlays | Palette `^k`/`:`, help `?`, forms, confirm, picker; closing returns focus (all overlays) | U update, render; E keys |
 | Input | Keys, mouse (click, wheel), bracketed paste, ESC vs alt (stale ESC, glued ESC) | U term, update; E keys |
 | Views | 1–7 tasks, routines, memory (add), skills, files, settings; attach pane `^g` | U update, render; E keys |
+| Identity | Feature detection (templates 200/404: tab, `8`, palette), files list, `$EDITOR` save with baseHash, no-change/cancel, 409 merge/mine/theirs, 413, remove, prompt, workspace, SSE reload | U identity; E identity (real server, conflict made by a racing editor) |
+| | Memory type badges, `f`/`v` filters, `t` retype, `s` move, typed add + validation, untyped servers | U identity; E identity |
+| | Skills: bot vs shared, `space` per-bot switch, delete/edit routing, new (bot or shared), old shared list | U identity; E identity |
+| | Template picker in new bot, blank form, servers without templates | U identity; E identity |
+| | Older server (d2cfd8e): no Identity tab, `8` explains, plain new-bot form | E identity |
+| Auto-start | `server start/stop/status/logs/restart` exit codes, idempotent start, not-installed, starting screen, `--no-autostart`, server left running | E autostart, installer |
+| Onboarding | `/api/cli` order (signed in, signed out, missing), arrow keys, missing CLI refused, provider saved on the server, not asked again | U update; E autostart, installer |
+| Server pin | `server.pin` = install.sh = install.ps1, CI and release read it | U pin |
 | Config | Flags, env (TERMBOT_* and old names), config migration and corruption, state.json, legacy dirs | U state |
 | Logging | JSON lines, rotation, redaction, mode 0600 | U state |
 | Doctor | Server down (exit 1), server up (exit 0) | E install |

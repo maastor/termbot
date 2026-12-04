@@ -3,6 +3,28 @@
 All notable changes to termBot. The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- Bot identity, feature-detected (local-grokbot with `/api/templates`): the `8 Identity` view (files, sizes,
+  exact system prompt, own/shared workspace), `$EDITOR` editing with the server's conflict check (merge in
+  `$EDITOR`, keep mine, load theirs; your text also goes to the clipboard), type badges and `f`/`v` filters in
+  Memory with `t` retype and `s` move, the bot's own vs shared skills with a per-bot on/off switch, and a
+  template picker for new bots. Older servers show none of it.
+- `server.pin`: the installer, CI and the release build the local-grokbot commit termBot was verified against;
+  `npm run pin` moves it, and a unit test keeps all of them in sync.
+- E2E suites for auto-start (`termbot server start|stop|status|logs|restart`, exit codes, the starting screen,
+  `--no-autostart`) and the first-run picker driven with arrow keys against the real `/api/cli`.
+
+### Changed
+- The tab strip abbreviates the other tabs (`2 Task`, `3 Rout`…) instead of dropping the last ones on narrower
+  panes (7 Settings used to disappear at 120 columns).
+
+### Fixed
+- Onboarding read CLI sign-in from fields the server doesn't send; it now uses `auth.state` (a signed-out CLI
+  says "sign in first" and the toast shows its login command).
+- Moving a memory from a bot to shared was refused.
+
 ## [0.1.0] - 2026-12-04
 
 First release.

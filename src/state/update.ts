@@ -1147,7 +1147,7 @@ function saveIdentity(m: Model, ctx: Ctx, agentId: string, file: string, text: s
 /** n: a template picker first (servers with identity), then the usual form. */
 function newBot(m: Model, ctx: Ctx) {
   if (!m.features.identity || !m.templates.length) return agentForm(m, ctx);
-  const items = [{ label: 'Blank bot', value: '', hint: 'write its instructions yourself' }, ...m.templates.map((t) => ({ label: `${t.avatar ? `${t.avatar} ` : ''}${t.name}`, value: t.id, hint: t.title }))];
+  const items = [{ label: 'Blank bot', value: '', hint: 'your own instructions' }, ...m.templates.map((t) => ({ label: `${t.avatar ? `${t.avatar} ` : ''}${t.name}`, value: t.id, hint: t.title }))];
   m.overlays.push({ kind: 'picker', title: 'New bot: start from a template', note: 'A template gives the bot its soul, rules and skills. Edit them any time in 8 Identity.', idx: 0, items, pick: (id) => {
     if (!id) return agentForm(m, ctx);
     const t = m.templates.find((x) => x.id === id)!;

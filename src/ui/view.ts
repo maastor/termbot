@@ -352,13 +352,15 @@ export function drawTabs(f: Frame, m: Model, r: Rect, y: number) {
   const names = { chat: 'Chat', tasks: 'Tasks', routines: 'Routines', memory: 'Memory', skills: 'Skills', files: 'Files', settings: 'Settings', identity: 'Identity' } as const;
   const shown = VIEWS.map((v, i) => ({ v, i })).filter(({ v }) => v !== 'identity' || m.features.identity); // identity only when the server has it
   // full names if they fit; else 4 letters (Rout, Memo, Iden…); else only the active tab keeps a name
-  const fits = (label: (v: View, i: number, active: boolean) => string) => shown.reduce((n, { v, i }) => n + width(label(v, i, false)) + 1, 0) <= r.w - 4;
+  // full names if they fit; else the active tab in full and the others as 4 letters (Rout, Memo…); else just their keys
   const fullL = (v: View, i: number) => ` ${i + 1} ${names[v]} `;
   const shortL = (v: View, i: number) => ` ${i + 1} ${names[v].slice(0, 4)} `;
-  const level = fits(fullL) ? 0 : fits(shortL) ? 1 : 2;
+  const keyL = (_v: View, i: number) => ` ${i + 1} `;
+  const fits = (other: (v: View, i: number) => string) => shown.reduce((n, { v, i }) => n + width(m.view === v ? fullL(v, i) : other(v, i)) + 1, 0) <= r.w - 4;
+  const other = fits(fullL) ? fullL : fits(shortL) ? shortL : keyL;
   for (const { v, i } of shown) {
     const active = m.view === v;
-    const label = level === 0 || (level === 2 && active) ? fullL(v, i) : level === 1 ? shortL(v, i) : ` ${i + 1} `;
+    const label = active ? fullL(v, i) : other(v, i);
     if (x + width(label) > r.x + r.w - 2) break;
     f.text(x, y, label, active ? (t.name === 'mono' ? { inverse: true } : { fg: C(t.strong), bold: true, bg: C(t.raised) }) : { fg: C(t.faint) });
     x += width(label) + 1;

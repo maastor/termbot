@@ -20,6 +20,12 @@ settings stay on the server, so termBot and the web UI can be used side by side.
 - **Model, context window and effort per bot** (`m` / `M-m`), with layers (chat › bot › server) and CLI
   providers (Claude Code, Cursor, Gemini, Codex, Grok, agy) when the server has them, and disabled controls
   with a reason when it doesn't.
+- **Bot identity** (servers that have it): `8 Identity` lists the bot's `SOUL.md`, `AGENTS.md`, `TOOLS.md` and
+  `USER.md` with sizes and the exact system prompt; `e` opens a file in `$EDITOR` and saves it with the server's
+  conflict check (if the bot changed it meanwhile you choose merge, keep mine or load theirs). Memory shows
+  type badges (fact, preference, workstream, journal) with `f` / `v` filters, `t` to retype and `s` to move it
+  between the bot and shared. Skills show the bot's own beside shared ones (`space` switches a shared one off
+  for this bot). `n` starts a new bot from a template.
 - **Everything else from the web UI:** tasks, routines, memory, skills, files and settings views (`1`–`7`),
   new / edit / rename / delete bots, pins, a primary bot and sections, a fuzzy command palette (`^k`),
   image attachments (`^x`), `$EDITOR` / `$PAGER` (`^o`), copy via OSC 52 (`y`).
@@ -32,9 +38,15 @@ settings stay on the server, so termBot and the web UI can be used side by side.
 |---|---|
 | ![Chat](docs/screenshots/chat.png) | ![Bot-to-bot messages](docs/screenshots/bot-to-bot.png) |
 | **Approvals (`^p`)** | **Model picker with CLI providers** |
-| ![Approvals](docs/screenshots/approvals.png) | ![Model picker](docs/screenshots/model-picker-layered.png) |
+| ![Approvals](docs/screenshots/approvals.png) | ![Model picker](docs/screenshots/model-picker.png) |
 | **Narrow terminal** | **Can't reach the server** |
 | ![Narrow](docs/screenshots/narrow.png) | ![Can't reach](docs/screenshots/cant-reach.png) |
+| **Identity (`8`)** | **Memory types and filters** |
+| ![Identity view](docs/screenshots/identity.png) | ![Memory with type badges](docs/screenshots/memory-types.png) |
+| **This bot's skills vs shared** | **New bot from a template** |
+| ![Skills](docs/screenshots/skills-scoped.png) | ![Template picker](docs/screenshots/templates.png) |
+| **First run: pick a brain** | |
+| ![Onboarding](docs/screenshots/onboarding.png) | |
 
 ## Quick start
 
@@ -46,6 +58,10 @@ That installs termBot and the local-grokbot server into `~/.termbot`, puts `term
 it. termBot starts the server in the background, connects, and on first run offers the coding-agent CLIs it
 finds (Claude Code, Cursor, Gemini, Codex, Grok, agy) as your bots' brain, with an offline mock as the
 fallback. The server keeps running for the web UI (`termbot server status` prints its URL).
+
+The installer builds the local-grokbot commit in [`server.pin`](server.pin), the one this termBot was tested
+against (CI and the release use it too). `TERMBOT_SERVER_REF=main` installs the newest server instead.
+After the server suites pass on a newer commit, `npm run pin -- ../local-grokbot <commit>` moves the pin.
 
 The repositories are private, hence the token header; with the GitHub CLI signed in, use
 `gh api repos/maastor/termbot/contents/install.sh -H 'Accept: application/vnd.github.raw' | sh` instead (the
@@ -132,7 +148,7 @@ Files: `~/.config/termbot/config.json` (settings, mode 0600, migrated from older
 | | `M-m` (`m` in the chat) | Model, context window, effort |
 | | `^g` | Attach pane: tool output and tasks |
 | | `tab` / `S-tab` | Next / previous pane |
-| | `1`–`7` | Chat, Tasks, Routines, Memory, Skills, Files, Settings |
+| | `1`–`8` | Chat, Tasks, Routines, Memory, Skills, Files, Settings, Identity |
 | | `^t` | Next theme |
 | | `?` | Help |
 | | `^c` | Close / stop the reply / clear input; twice to quit |
@@ -153,6 +169,12 @@ Files: `~/.config/termbot/config.json` (settings, mode 0600, migrated from older
 | | `↑ ↓` | History |
 | | `^o`, `^x` | `$EDITOR`, attach an image |
 | Approval bar | `y n esc` | Approve, deny, later |
+| Panels | `n e x`, `enter` | New, edit, delete; open |
+| Memory | `f`, `v` | Filter by type; show this bot / shared / all |
+| | `t`, `s` | Change the type; move between this bot and shared |
+| Skills | `space` | Shared skill on/off for this bot |
+| Identity | `e`, `x` | Edit in `$EDITOR` (conflict-checked); remove an optional file |
+| | `p`, `w` | Show the exact system prompt; own / shared workspace folder |
 
 The mouse works too: click a bot, click into the composer, wheel to scroll.
 

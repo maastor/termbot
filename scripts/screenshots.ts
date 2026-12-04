@@ -29,7 +29,7 @@ async function snap(p: Pty, name: string) {
   console.log('saved', path.relative(ROOT, file));
 }
 
-async function withDemo(fn: (p: Pty) => Promise<void>, size = { cols: 140, rows: 40 }) {
+async function withDemo(fn: (p: Pty, url: string) => Promise<void>, size = { cols: 140, rows: 40 }) {
   const port = await freePort();
   const srv = new TestServer(port);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-shots-'));
@@ -39,7 +39,7 @@ async function withDemo(fn: (p: Pty) => Promise<void>, size = { cols: 140, rows:
   try {
     await p.waitFor('Shopping');
     await sleep(1200);
-    await fn(p);
+    await fn(p, srv.url);
   } finally {
     await p.kill(); await srv.stop(); srv.cleanup(); fs.rmSync(home, { recursive: true, force: true });
   }
@@ -82,6 +82,33 @@ try {
     await p.waitFor('✓ replied', 15_000);
     await sleep(1500);
     await snap(p, 'bot-to-bot');
+  });
+  // Bot identity (servers that have it): soul and rules, typed memory, this bot's vs shared skills, templates.
+  await withDemo(async (p, url) => {
+    const call = (method: string, path: string, body?: unknown) => fetch(url + path, { method, headers: { 'x-grokbot': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    if (!(await call('GET', '/api/templates')).ok) { console.log('server has no bot identity: skipping identity shots'); return; }
+    const bots = await (await call('GET', '/api/agents')).json() as { id: string; name: string }[];
+    const shop = bots.find((b) => b.name === 'Shopping')!.id;
+    await call('PUT', `/api/agents/${shop}/identity/SOUL.md`, { content: 'You are Shopping, a frugal and honest buyer.\n\n- Always compare at least three sellers.\n- Say when something is not worth buying.\n' });
+    await call('PUT', `/api/agents/${shop}/identity/AGENTS.md`, { content: '1. Prices in GBP, with delivery.\n2. Link every offer.\n3. Ask before buying anything.\n' });
+    await call('PUT', `/api/agents/${shop}/skills/price-check`, { description: 'Compare prices across UK shops, delivery included', body: '# Price check\n\n1. Search three shops.\n2. Add delivery.\n3. Table it.' });
+    for (const [content, type, agentId] of [['Max lives in London', 'fact', null], ['Max prefers window seats and quiet carriages', 'preference', null], ['Hunting a Sage Bambino Plus under £300', 'workstream', shop], ['Returned the Breville kettle (refund due Friday)', 'journal', shop], ['Never buy refurbished batteries', 'preference', shop]] as const) {
+      await call('POST', '/api/memory', { content, type, agentId });
+    }
+    await open(p, 'Shopping');
+    await p.keys(KEYS.esc, KEYS.tab, '8');
+    await p.waitFor(/SOUL\.md\s+Soul/);
+    await snap(p, 'identity');
+    await p.keys('4');
+    await p.waitFor(/workstream\s+Hunting/);
+    await snap(p, 'memory-types');
+    await p.keys('5');
+    await p.waitFor(/price-check\s+this bot/);
+    await snap(p, 'skills-scoped');
+    await p.keys(KEYS.esc, KEYS.esc, KEYS.esc, 'n');
+    await p.waitFor('New bot: start from a template');
+    await snap(p, 'templates');
+    await p.keys(KEYS.esc);
   });
   await withDemo(async (p) => {
     await open(p, 'Shopping');

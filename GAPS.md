@@ -27,8 +27,10 @@ What termBot doesn't do yet, or does differently from the mockup and the web UI.
 
 - **Binaries are big** (~100 MB each for termBot and the server, ~100 MB per archive compressed) because each
   carries the Bun runtime. `bwrap` and the coding-agent CLIs are not bundled.
-- **Onboarding needs `/api/cli`** (local-grokbot with CLI providers). On main d2cfd8e it is skipped and the
-  mock provider stays until you add a key in the web UI or 7 Settings.
+- **Onboarding needs `/api/cli`** (local-grokbot with CLI providers, in main since 52e13d7). Older servers skip
+  it and keep the mock provider until you add a key in the web UI or 7 Settings.
+- **Identity extras not in termBot yet:** file history browsing, the shared `USER.md` editor, identity-edit
+  approval settings, memory import/export (`MEMORY.md`) and bot export/import (`.bot.zip`). Use the web UI.
 
 - **Per-chat equals per-bot.** local-grokbot has one chat per bot, so "this chat" and "this bot" only differ in
   which layer is written (the chat layer sits on top).
