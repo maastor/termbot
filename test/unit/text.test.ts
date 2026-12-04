@@ -4,7 +4,8 @@ import { wrap, lineWidth, clipLine } from '../../src/ui/wrap.js';
 import { THEMES } from '../../src/ui/theme.js';
 import { highlight } from '../../src/ui/highlight.js';
 import { shortWhen, toolSummary, previewOf, dur, bytes } from '../../src/ui/format.js';
-import { BODY_TYPES, bigSprite, creatureFor, hash, HUES, mix, renderSprite, ROBOT_AXES, robotVariant, smallSprite } from '../../src/ui/avatar.js';
+import { createHash } from 'node:crypto';
+import { type AvatarSource, BODY_TYPES, bigSprite, creatureFor, hash, HUES, mix, renderSprite, ROBOT_AXES, robotVariant, smallSprite } from '../../src/ui/avatar.js';
 
 /** Independent FNV-1a (32-bit) over UTF-16 code units, as documented for the web app. */
 // Golden values for id 'abc' (FNV-1a 0x1a47e90b → fmix32 0x1cc93dbc): change only together with the web app.
@@ -94,6 +95,35 @@ describe('format', () => {
     expect(previewOf('**bold** and `code`\n\nnext')).toBe('bold and code next');
     expect(dur(75)).toMatch(/1m/);
     expect(bytes(2048)).toMatch(/2(\.0)? ?KB/i);
+  });
+});
+
+describe('avatars match the shared spec (local-grokbot docs/AVATARS.md golden values)', () => {
+  const sha = (g: string[][]) => createHash('sha256').update(g.map((r) => r.join('')).join('/')).digest('hex').slice(0, 16);
+  const GOLDEN: [AvatarSource, string, number, string, string, string][] = [
+    [{ id: 'abc' }, 'robot', 192, '#59c0d9', '9a47c26098d76406', '66cdaa211983aaa6'],
+    [{ id: 'V1StGXR8_Z' }, 'robot', 4, '#e95349', '54aba9ed7a8625da', '078958750517cb07'],
+    [{ id: 'bot-1' }, 'robot', 95, '#8edb57', 'ea2f7a46806f9a64', '823392b6d7c7119b'],
+    [{ id: 'bot-2' }, 'robot', 210, '#5699dc', '84d8aab3d56bda43', '388fcd08a6bd68b8'],
+    [{ id: 'abc', avatar: '🤖', color: '#6366f1' }, 'robot', 192, '#59c0d9', '9a47c26098d76406', '66cdaa211983aaa6'],
+    [{ id: 'x9', avatar: '🍄' }, 'mushroom', 210, '#5599dd', 'f01fd4782b8bc6ab', 'c8a9a9294ba133db'],
+    [{ id: 'x9', avatar: '🧠' }, 'ghost', 192, '#59c0d9', '1126c3f7d039809e', '516574904db29a06'],
+  ];
+  it.each(GOLDEN)('%o → %s', (src, body, hue, colour, grid, small) => {
+    const c = creatureFor(src);
+    expect(c.body).toBe(body);
+    expect(c.hue).toBe(hue);
+    expect(c.palette.b).toBe(colour);
+    expect(sha(bigSprite(c))).toBe(grid);
+    expect(sha(smallSprite(c))).toBe(small);
+  });
+  it('custom colour #10b981 keeps the abc robot shape with the colour hue', () => {
+    const c = creatureFor({ id: 'abc', color: '#10b981' });
+    expect(c.palette.b).toBe('#43efb6');
+    expect(sha(bigSprite(c))).toBe('9a47c26098d76406');
+  });
+  it('pictures, bundled art paths and the ✦ spark draw as the robot', () => {
+    for (const avatar of ['data:image/webp;base64,AAAA', '/avatars/owl.png', '✦']) expect(creatureFor({ id: 'abc', avatar })).toEqual(creatureFor({ id: 'abc' }));
   });
 });
 

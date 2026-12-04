@@ -55,7 +55,10 @@ export interface AvatarSource { id: string; avatar?: string; color?: string }
 
 export function creatureFor(a: AvatarSource): Creature {
   // The server fills in 🤖 and #6366f1 when none were chosen: treat those as "not set" (= the default robot).
-  const emoji = a.avatar && !a.avatar.startsWith('data:') && a.avatar !== SERVER_DEFAULT_AVATAR ? a.avatar : '';
+  // Pictures (data: URLs, bundled /avatars/… paths) and the built-in bot's ✦ spark draw as the robot too.
+  const av = a.avatar?.trim() ?? '';
+  const picture = av.startsWith('data:') || (av.startsWith('/') && !av.startsWith('//'));
+  const emoji = av && !picture && av !== SERVER_DEFAULT_AVATAR && av !== '✦' ? av : '';
   const forced = EMOJI_BODY.find(([re]) => re.test(emoji))?.[1];
   const isRobot = !emoji || forced === 'robot';
   // Robots hash the id alone, so unset and 🤖 look the same; other creatures also hash the emoji.

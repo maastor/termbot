@@ -1,14 +1,14 @@
 # Avatar algorithm (termBot)
 
 termBot draws each bot as a 12×12 pixel sprite (6 terminal rows) and a 6×4 icon. This file pins the algorithm
-so the local-grokbot web app can draw the same bot the same way. If
-`local-grokbot/docs/AVATARS.md` exists, it is the shared source of truth and termBot follows it.
+so the local-grokbot web app can draw the same bot the same way. The shared spec, with golden values both
+repos test, is local-grokbot's `docs/AVATARS.md`; the web app vendors this repo's `src/ui/avatar.ts`.
 
 ## Which body
 
 | `avatar` | Body |
 | --- | --- |
-| unset, empty, the server default `🤖`, or a `data:` image | robot |
+| unset, empty, the server default `🤖`, `✦`, a `data:` image or a `/avatars/…` path | robot |
 | `🤖 ⚙ 🛠 💻 🧑‍💻 👾` | robot |
 | `🍄` | mushroom |
 | `👻` | ghost |
