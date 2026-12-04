@@ -12,10 +12,27 @@ export interface Message {
   attachments?: Attachment[]; meta?: Record<string, any>; createdAt: number;
 }
 export interface Page { messages: Message[]; hasMore: boolean; oldestId: string | null }
-export interface Memory { id: string; agentId: string | null; content: string; createdAt: number }
+export const MEMORY_TYPES = ['fact', 'preference', 'workstream', 'journal'] as const;
+export type MemoryType = (typeof MEMORY_TYPES)[number];
+/** `type` and `source` exist on servers with bot identity (docs/IDENTITY.md); older servers omit them. */
+export interface Memory { id: string; agentId: string | null; content: string; createdAt: number; type?: MemoryType; source?: 'user' | 'agent' | 'import'; updatedAt?: number }
 export interface Routine { id: string; agentId: string; name: string; cron: string; prompt: string; enabled: boolean; lastRunAt: number | null; nextRunAt: number | null; createdAt: number; running?: boolean }
 export interface Task { id: string; agentId: string; parentThreadId: string | null; title: string; prompt: string; status: string; result: string; createdAt: number; finishedAt: number | null }
-export interface Skill { name: string; description: string; body: string }
+/** `scope`/`enabled`/`overridden` come from GET /api/agents/:id/skills (bot identity); the shared list omits them. */
+export interface Skill { name: string; description: string; body: string; scope?: 'bot' | 'shared'; enabled?: boolean; overridden?: boolean }
+export const IDENTITY_FILES = ['SOUL.md', 'AGENTS.md', 'TOOLS.md', 'USER.md'] as const;
+export interface IdentityFile {
+  file: string; content: string; hash: string; exists: boolean; source: 'bot' | 'shared' | 'alias' | 'none'; overridesShared?: boolean;
+  path: string; title: string; purpose: string; cap: number; required: boolean; chars: number;
+}
+export interface IdentityView {
+  agentId: string; files: IdentityFile[];
+  config?: { workspace?: 'own' | 'shared'; disabledSharedSkills?: string[] };
+  homeDir?: string; workspaceDir?: string;
+  prompt?: { chars: number; truncated?: boolean };
+  approval?: 'soul' | 'all' | 'none';
+}
+export interface Template { id: string; name: string; title: string; description: string; avatar: string; color?: string; summary?: string; skills?: unknown[]; routines?: number }
 export interface Approval {
   id: string; agentId: string; threadId: string; taskId?: string | null; routineRunId?: string | null;
   tool: string; args: Record<string, unknown>; reason: string; createdAt: number; expiresAt: number;
@@ -58,6 +75,8 @@ export type AppEvent =
   | { type: 'routine_run'; run: unknown }
   | { type: 'agents_changed' }
   | { type: 'memory_changed' }
+  | { type: 'identity_changed'; agentId: string | null; file?: string }
+  | { type: 'skills_changed'; agentId?: string }
   | { type: 'agent_message.created'; agentMessage: AgentMessage }
   | { type: 'agent_message.updated'; agentMessage: AgentMessage };
 

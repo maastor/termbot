@@ -9,7 +9,7 @@ exports[`render snapshots > approval overlay and inline approval bar 1`] = `
 │     ██▀▀▀██▀▀█        ▄▀█▀▀▀▀▀▀▄       │     █▀▀█▀▀     mock                                                         │
 │    █▀▀██▀▀█▀▀▀█       █▀▀███▀███       │     ▀▀▀▀▀▀                                                                  │
 │       █▀▀▀▀█          █▀██▀███▀█       │                                                                             │
-│       █▀▀█▀▀          ███▀▀▀▀███       │── 1 Chat ─ 2 Tasks ─ 3 Routines ─ 4 Memory ─ 5 Skills ─ 6 Files ────────────│
+│       █▀▀█▀▀          ███▀▀▀▀███       │── 1 Chat ─ 2 Task ─ 3 Rout ─ 4 Memo ─ 5 Skil ─ 6 File ─ 7 Sett ─────────────│
 │       ▀▀▀▀▀▀          ▀▀▀▀▀▀▀▀▀▀       │                                                                             │
 │    ⚠1 Shopping ★       Research        │  ───────────────────────────────── Today ─────────────────────────────────  │
 │                                        │                                                                             │
@@ -48,7 +48,7 @@ exports[`render snapshots > ascii + no colour keeps the layout and uses no box o
 |     #+oo+%%oo#        ##++++++##       |     #@o=@o     mock                                                         |
 |    ###%%oo%%###       #+@o%%@o%#       |     ######                                                                  |
 |       #====#          #*%%%%%%*#       |                                                                             |
-|       #@o=@o          #%%%@@%%%#       |-- 1 Chat - 2 Tasks - 3 Routines - 4 Memory - 5 Skills - 6 Files ------------|
+|       #@o=@o          #%%%@@%%%#       |-- 1 Chat - 2 Task - 3 Rout - 4 Memo - 5 Skil - 6 File - 7 Sett -------------|
 |       ######          ##########       |                                                                             |
 |     Shopping *         Research        |  --------------------------------- Today ---------------------------------  |
 |                                        |                                                                             |
@@ -126,7 +126,7 @@ exports[`render snapshots > bot-to-bot cards: outgoing, incoming and reply 1`] =
 │     ██▀▀▀██▀▀█        ▄▀█▀▀▀▀▀▀▄       │   ███▀▀▀▀███   mock                                                         │
 │    █▀▀██▀▀█▀▀▀█       █▀▀███▀███       │   ▀▀▀▀▀▀▀▀▀▀                                                                │
 │       █▀▀▀▀█          █▀██▀███▀█       │                                                                             │
-│       █▀▀█▀▀          ███▀▀▀▀███       │── 1 Chat ─ 2 Tasks ─ 3 Routines ─ 4 Memory ─ 5 Skills ─ 6 Files ────────────│
+│       █▀▀█▀▀          ███▀▀▀▀███       │── 1 Chat ─ 2 Task ─ 3 Rout ─ 4 Memo ─ 5 Skil ─ 6 File ─ 7 Sett ─────────────│
 │       ▀▀▀▀▀▀          ▀▀▀▀▀▀▀▀▀▀       │                                                                             │
 │     Shopping ★         Research        │  ───────────────────────────────── Today ─────────────────────────────────  │
 │                                        │                                                                             │
@@ -243,13 +243,13 @@ exports[`render snapshots > help overlay 1`] = `
 │     ██▀▀▀██▀▀│   ^k          Command palette (also : when not typing)                                 │              │
 │    █▀▀██▀▀█▀▀│   ^p          Pending approvals (all bots)                                             │              │
 │       █▀▀▀▀█ │   ^g          Attach pane: tool output and tasks of this bot                           │              │
-│       █▀▀█▀▀ │   M-m         Model, context window and effort for this bot                            │s ────────────│
+│       █▀▀█▀▀ │   M-m         Model, context window and effort for this bot                            │ ─────────────│
 │       ▀▀▀▀▀▀ │   ^t          Switch theme (navy / light / high contrast)                              │              │
 │     Shopping │   tab         Next pane                                                                │────────────  │
 │              │   S-tab       Previous pane                                                            │              │
 │  PERSONAL ORG│   :           Command palette                                                          │2:50 PM  You  │
 │  ▄▄▀▀▄▄ Calen│   ?           This help                                                                │ under £400   │
-│  █▀▀▀▀█ Denti│   1–7         Chat, Tasks, Routines, Memory, Skills, Files, Settings                   │              │
+│  █▀▀▀▀█ Denti│   1–8         Chat, Tasks, Routines, Memory, Skills, Files, Settings, Identity         │              │
 │              │                                                                                        │done · 1.2s   │
 │              │ Bots list                                                                              │              │
 │              │   ↑↓ jk       Move                                                                     │              │
@@ -282,7 +282,7 @@ exports[`render snapshots > main view with grid, sections, unread and an open ch
 │     ██▀▀▀██▀▀█        ▄▀█▀▀▀▀▀▀▄       │     █▀▀█▀▀     mock                                                         │
 │    █▀▀██▀▀█▀▀▀█       █▀▀███▀███       │     ▀▀▀▀▀▀                                                                  │
 │       █▀▀▀▀█          █▀██▀███▀█       │                                                                             │
-│       █▀▀█▀▀          ███▀▀▀▀███       │── 1 Chat ─ 2 Tasks ─ 3 Routines ─ 4 Memory ─ 5 Skills ─ 6 Files ────────────│
+│       █▀▀█▀▀          ███▀▀▀▀███       │── 1 Chat ─ 2 Task ─ 3 Rout ─ 4 Memo ─ 5 Skil ─ 6 File ─ 7 Sett ─────────────│
 │       ▀▀▀▀▀▀          ▀▀▀▀▀▀▀▀▀▀       │                                                                             │
 │     Shopping ★         Research        │  ───────────────────────────────── Today ─────────────────────────────────  │
 │                                        │                                                                             │
@@ -317,7 +317,7 @@ exports[`render snapshots > narrow terminal shows one pane 1`] = `
 │  ▄▀██▀▄  Shopping ★                                   ● connected  │
 │   █▀▀█   Finds the best price                                      │
 │          mock                                                      │
-│── 1 Chat ─ 2 Tasks ─ 3 Routines ─ 4 Memory ─ 5 Skills ─ 6 Files ───│
+│── 1 Chat ─ 2 Task ─ 3 Rout ─ 4 Memo ─ 5 Skil ─ 6 File ─ 7 Sett ────│
 │   ▸ ⌕ web_search  espresso under 400               ✓ done · 1.2s   │
 │                                                                    │
 │  Shopping  12:50 PM · grok-4                                       │

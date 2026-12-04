@@ -2,7 +2,7 @@ import type { Api } from '../api/client.js';
 import { CONTEXT_CHOICES, emptyRun, fetchRun, layerOf, threadLlmPath, tokens, type RunInfo } from './runsettings.js';
 import { ApiError, cmpVersion, MIN_SERVER } from '../api/client.js';
 import type { StreamStatus } from '../api/events.js';
-import type { Agent, AppEvent, Hello, Message } from '../api/types.js';
+import { MEMORY_TYPES, type Agent, type AppEvent, type Hello, type IdentityFile, type MemoryType, type Message } from '../api/types.js';
 import type { Config, ThemeName } from '../config.js';
 import { DEFAULT_SECTION, HISTORY_MAX, type ServerLocal } from '../localstate.js';
 import { key as mkKey, printable, type InputEvent, type Key } from '../term/input.js';
@@ -49,8 +49,8 @@ export function createModel(o: InitOpts): Model {
     agents: [], running: new Set(), approvals: [], dismissedApprovals: new Set(), previews: {}, unread: {}, counted: new Set(),
     local: o.local, focus: 'bots', botCursor: null, botScroll: 0, filter: { active: false, text: ed() },
     openId: null, view: 'chat', threads: {}, chat: {}, input: ed(), drafts: {}, histIdx: null, histDraft: '', attachments: [],
-    panels: { idx: 0, loading: false, filesPath: '.', scroll: 0 }, attachPane: false, overlays: [], toast: null, quitArmedAt: 0, termFocused: true,
-    features: { agentMessaging: false }, runSettings: {}, agentMessages: [], agentUnread: {}, update: null, firstRun: o.firstRun,
+    panels: { idx: 0, loading: false, filesPath: '.', scroll: 0, memType: 'all', memScope: 'all' }, attachPane: false, overlays: [], toast: null, quitArmedAt: 0, termFocused: true,
+    features: { agentMessaging: false, identity: false }, templates: [], runSettings: {}, agentMessages: [], agentUnread: {}, update: null, firstRun: o.firstRun,
   } as Model;
 }
 
@@ -99,6 +99,8 @@ export function loadAll(m: Model, ctx: Ctx) {
   run(ctx, ctx.api.health(), (m, h) => { if (isGrokbotHealth(h)) m.conn.health = h; }, () => {});
   run(ctx, ctx.api.tasks(), (m, t) => { m.panels.tasks = asList(t); }, () => {});
   loadAgentMessages(m, ctx);
+  // bot identity (typed memory, scoped skills, templates) is a newer server feature: detect it, never assume it
+  run(ctx, ctx.api.templates(), (m, t) => { m.templates = asList(t); m.features.identity = m.templates.length > 0; }, (m) => { m.templates = []; m.features.identity = false; });
   if (m.openId) loadThread(m, m.openId, ctx);
   if (m.view !== 'chat') loadPanel(m, ctx);
 }
@@ -210,7 +212,16 @@ export function loadPanel(m: Model, ctx: Ctx) {
     case 'tasks': return run(ctx, ctx.api.tasks(), (m, x) => { m.panels.tasks = asList(x); done(m); }, fail);
     case 'routines': return run(ctx, ctx.api.routines(), (m, x) => { m.panels.routines = asList(x); done(m); }, fail);
     case 'memory': return run(ctx, ctx.api.memory(), (m, x) => { m.panels.memory = asList(x); done(m); }, fail);
-    case 'skills': return run(ctx, ctx.api.skills(), (m, x) => { m.panels.skills = asList(x); done(m); }, fail);
+    case 'skills': {
+      // with bot identity: this bot's own skills plus the shared ones, with an on/off switch for the shared ones
+      const id = m.openId;
+      return run(ctx, id && m.features.identity ? ctx.api.botSkills(id) : ctx.api.skills(), (m, x) => { m.panels.skills = asList(x); done(m); }, fail);
+    }
+    case 'identity': {
+      const id = m.openId;
+      if (!id) { m.panels.loading = false; return; }
+      return run(ctx, ctx.api.identity(id), (m, x) => { if (m.openId === id) m.panels.identity = x; done(m); }, fail);
+    }
     case 'files': return run(ctx, ctx.api.workspace(m.panels.filesPath), (m, x) => { m.panels.files = x; done(m); }, fail);
     case 'settings': {
       run(ctx, ctx.api.settings(), (m, x) => { m.panels.settings = x; }, () => {});
@@ -331,6 +342,8 @@ export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
     }
     case 'routine': case 'routine_run': if (m.view === 'routines') loadPanel(m, ctx); break;
     case 'memory_changed': if (m.view === 'memory') loadPanel(m, ctx); break;
+    case 'identity_changed': if (m.view === 'identity' && (!e.agentId || e.agentId === m.openId)) loadPanel(m, ctx); break;
+    case 'skills_changed': if (m.view === 'skills' && (!e.agentId || e.agentId === m.openId)) loadPanel(m, ctx); break;
     case 'agents_changed': run(ctx, ctx.api.agents(), (m, a) => setAgents(m, a, ctx)); break;
     case 'agent_message.created': case 'agent_message.updated': {
       const r = e.agentMessage;
@@ -790,6 +803,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
   if (a.startsWith('view-')) {
     const v = a.slice(5) as View;
     if (!VIEWS.includes(v)) return;
+    if (v === 'identity' && !m.features.identity) { toast(m, 'This server has no bot identity files. Update local-grokbot to use 8 Identity.', 'info'); return; }
     if (!m.openId && v !== 'chat' && m.botCursor) openAgent(m, m.botCursor, ctx, false);
     m.view = v;
     m.panels.idx = 0; m.panels.scroll = 0;
@@ -799,7 +813,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
   }
   if (a.startsWith('open:')) { openAgent(m, a.slice(5), ctx); return; }
   switch (a) {
-    case 'new-agent': agentForm(m, ctx); return;
+    case 'new-agent': newBot(m, ctx); return;
     case 'edit-agent': if (agent) agentForm(m, ctx, agent); return;
     case 'rename-agent': if (agent) form(m, `Rename ${agent.name}`, [field('name', 'Name', agent.name)], (v) => {
       const name = v.name.trim(); if (!name) return; if (!writable(m)) return; m.overlays.pop();
@@ -844,9 +858,12 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     }
     case 'new-task': if (m.openId) newTask(m, ctx); return;
     case 'new-routine': if (m.openId) newRoutine(m, ctx); return;
-    case 'add-memory': form(m, 'Remember', [field('content', 'Fact', '', { multiline: true, placeholder: 'e.g. I prefer window seats' }), field('scope', 'Only for this bot? (y/n)', 'n')], (v) => {
-      if (!v.content.trim() || !writable(m)) return; m.overlays.pop();
-      run(ctx, ctx.api.addMemory(v.content.trim(), /^y/i.test(v.scope) ? m.openId : null), (m) => { toast(m, 'Remembered.', 'ok'); if (m.view === 'memory') loadPanel(m, ctx); });
+    case 'add-memory': form(m, 'Remember', [field('content', 'Fact', '', { multiline: true, placeholder: 'e.g. I prefer window seats' }), field('scope', 'Only for this bot? (y/n)', 'n'), ...(m.features.identity ? [field('type', 'Type', 'fact', { hint: MEMORY_TYPES.join(' · ') })] : [])], (v) => {
+      if (!v.content.trim() || !writable(m)) return;
+      const type = m.features.identity ? MEMORY_TYPES.find((t) => t === (v.type ?? '').trim().toLowerCase()) : undefined;
+      if (m.features.identity && !type) { const o = m.overlays[m.overlays.length - 1]; if (o?.kind === 'form') o.error = `Type is one of: ${MEMORY_TYPES.join(', ')}.`; return; }
+      m.overlays.pop();
+      run(ctx, ctx.api.addMemory(v.content.trim(), /^y/i.test(v.scope) ? m.openId : null, type), (m) => { toast(m, 'Remembered.', 'ok'); if (m.view === 'memory') loadPanel(m, ctx); });
     }, 'save'); return;
   }
 }
@@ -1093,6 +1110,63 @@ function history(m: Model, dir: -1 | 1) {
   m.input = ed(h[n]);
 }
 
+const TYPE_HINT: Record<MemoryType, string> = { fact: 'stable facts', preference: 'how you like things done', workstream: 'ongoing projects', journal: 'dated notes (newest 5 in the prompt)' };
+
+/** Edit one identity file in $EDITOR and save it with the server's conflict check (baseHash). */
+function editIdentity(m: Model, ctx: Ctx, agentId: string, f: IdentityFile) {
+  run(ctx, ctx.edit(f.content, 'md'), (m, text) => {
+    if (text === null) return;
+    if (text === f.content) return void toast(m, 'No changes.', 'info');
+    saveIdentity(m, ctx, agentId, f.file, text, f.hash);
+  });
+}
+
+function saveIdentity(m: Model, ctx: Ctx, agentId: string, file: string, text: string, baseHash: string | undefined) {
+  run(ctx, ctx.api.putIdentity(agentId, file, text, baseHash), (m) => { toast(m, `${file} saved.`, 'ok'); if (m.view === 'identity') loadPanel(m, ctx); }, (m, e) => {
+    const cur = e instanceof ApiError && e.status === 409 ? (e.body as { current?: { hash?: string; content?: string } } | undefined)?.current : undefined;
+    if (!cur || typeof cur.hash !== 'string') {
+      if (e instanceof ApiError && e.status === 413) return void toast(m, `${file} is over the 64 KB limit.`, 'error');
+      toast(m, errText(e), 'error'); return;
+    }
+    // Changed on the server since it was opened (usually: the bot edited it). Never overwrite silently.
+    ctx.copy(text);
+    const theirs = cur.content ?? '';
+    const items = [
+      { label: 'Merge in $EDITOR', value: 'merge', hint: 'both versions, with markers' },
+      { label: 'Keep mine', value: 'mine', hint: 'overwrite theirs (it stays in history)' },
+      { label: 'Load theirs', value: 'theirs', hint: 'drop my edit' },
+    ];
+    m.overlays.push({ kind: 'picker', title: `${file} changed on the server`, note: 'It was edited while you had it open (probably by the bot). Your text is on the clipboard.', idx: 0, items, pick: (v) => {
+      if (v === 'mine') return saveIdentity(m, ctx, agentId, file, text, cur.hash);
+      if (v === 'theirs') return void (toast(m, 'Loaded theirs; your edit was dropped.', 'info'), loadPanel(m, ctx));
+      run(ctx, ctx.edit(`<<<<<<< mine\n${text.replace(/\n$/, '')}\n=======\n${theirs.replace(/\n$/, '')}\n>>>>>>> theirs\n`, 'md'), (m, merged) => { if (merged !== null) saveIdentity(m, ctx, agentId, file, merged, cur.hash); });
+    } });
+  });
+}
+
+/** n: a template picker first (servers with identity), then the usual form. */
+function newBot(m: Model, ctx: Ctx) {
+  if (!m.features.identity || !m.templates.length) return agentForm(m, ctx);
+  const items = [{ label: 'Blank bot', value: '', hint: 'write its instructions yourself' }, ...m.templates.map((t) => ({ label: `${t.avatar ? `${t.avatar} ` : ''}${t.name}`, value: t.id, hint: t.title }))];
+  m.overlays.push({ kind: 'picker', title: 'New bot: start from a template', note: 'A template gives the bot its soul, rules and skills. Edit them any time in 8 Identity.', idx: 0, items, pick: (id) => {
+    if (!id) return agentForm(m, ctx);
+    const t = m.templates.find((x) => x.id === id)!;
+    form(m, `New ${t.name}`, [field('name', 'Name', t.name), field('section', 'Section', '', { hint: `local to this terminal · default ${DEFAULT_SECTION}`, placeholder: DEFAULT_SECTION })], (v) => {
+      const name = v.name.trim();
+      if (!name) { const o = m.overlays[m.overlays.length - 1]; if (o?.kind === 'form') o.error = 'A name is needed.'; return; }
+      if (!writable(m)) return;
+      m.overlays.pop();
+      const section = v.section.trim();
+      run(ctx, ctx.api.createFromTemplate(t.id, name), (m, saved) => {
+        if (section && section !== DEFAULT_SECTION) m.local.sections[saved.id] = section;
+        if (!m.agents.some((x) => x.id === saved.id)) m.agents.push(saved);
+        m.botCursor = saved.id; openAgent(m, saved.id, ctx); toast(m, `Created ${saved.name} from ${t.name}`, 'ok');
+        ctx.persist();
+      });
+    }, 'create');
+  } });
+}
+
 function panelAction(m: Model, a: Action, ctx: Ctx) {
   const items = panelItems(m);
   const sel = items[Math.min(m.panels.idx, items.length - 1)];
@@ -1104,6 +1178,13 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
     case 'up': if (v === 'files' && m.panels.files?.type === 'file') { m.panels.scroll = Math.max(0, m.panels.scroll - 1); return; } m.panels.idx = Math.max(0, m.panels.idx - 1); return;
     case 'down': if (v === 'files' && m.panels.files?.type === 'file') { m.panels.scroll++; return; } m.panels.idx = Math.min(items.length - 1, m.panels.idx + 1); return;
     case 'panel-refresh': loadPanel(m, ctx); return;
+  }
+  if (a === 'memory-type' || a === 'memory-scope') {
+    if (v !== 'memory') return;
+    if (a === 'memory-type') { const order = ['all', ...MEMORY_TYPES] as const; m.panels.memType = order[(order.indexOf(m.panels.memType) + 1) % order.length]; }
+    else { const order = ['all', 'bot', 'shared'] as const; m.panels.memScope = order[(order.indexOf(m.panels.memScope) + 1) % order.length]; }
+    m.panels.idx = 0; m.panels.scroll = 0;
+    return;
   }
   if (!sel && a !== 'panel-new' && a !== 'panel-up-dir') return;
   switch (v) {
@@ -1130,26 +1211,75 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
       if (a === 'panel-new') return act(m, 'add-memory', ctx);
       const mem = m.panels.memory?.find((x) => x.id === sel?.key);
       if (!mem) return;
-      if (a === 'open') { m.overlays.push({ kind: 'detail', title: 'Memory', text: mem.content, scroll: 0 }); return; }
+      if (a === 'open') { m.overlays.push({ kind: 'detail', title: `Memory${mem.type ? ` · ${mem.type}` : ''}`, text: mem.content, scroll: 0 }); return; }
       if (!writable(m)) return;
-      if (a === 'panel-delete') confirm(m, 'Forget this?', mem.content.slice(0, 200), () => run(ctx, ctx.api.deleteMemory(mem.id), (m) => { toast(m, 'Forgotten.', 'ok'); loadPanel(m, ctx); }), true);
-      if (a === 'panel-edit') run(ctx, ctx.edit(mem.content, 'md'), (m, text) => { if (text?.trim()) run(ctx, ctx.api.editMemory(mem.id, text.trim()), (m) => { toast(m, 'Saved.', 'ok'); loadPanel(m, ctx); }); });
+      const changed = (what: string) => (m: Model) => { toast(m, what, 'ok'); loadPanel(m, ctx); };
+      if (a === 'panel-delete') confirm(m, 'Forget this?', mem.content.slice(0, 200), () => run(ctx, ctx.api.deleteMemory(mem.id), changed('Forgotten.')), true);
+      if (a === 'panel-edit') run(ctx, ctx.edit(mem.content, 'md'), (m, text) => { if (text?.trim()) run(ctx, ctx.api.editMemory(mem.id, text.trim()), changed('Saved.')); });
+      if (a === 'memory-set-type') {
+        if (!m.features.identity) return void toast(m, 'This server has untyped memory. Update local-grokbot for fact / preference / workstream / journal.', 'info');
+        const items = MEMORY_TYPES.map((t) => ({ label: t, value: t, hint: t === mem.type ? 'current' : TYPE_HINT[t] }));
+        m.overlays.push({ kind: 'picker', title: 'Memory type', idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (t) => run(ctx, ctx.api.patchMemory(mem.id, { type: t as MemoryType }), changed(`Now a ${t}.`)) });
+      }
+      if (a === 'memory-move') {
+        if (!m.features.identity) return void toast(m, 'This server has no per-bot memory scope. Update local-grokbot.', 'info');
+        const to: string | null = mem.agentId ? null : m.openId; // null = shared with every bot
+        if (!mem.agentId && !to) return void toast(m, 'Open a bot first: it becomes the owner of this memory.', 'info');
+        run(ctx, ctx.api.patchMemory(mem.id, { agentId: to }), changed(to ? `Only ${agentById(m, to)?.name ?? 'this bot'} sees it now.` : 'Shared with every bot.'));
+      }
       return;
     }
     case 'skills': {
-      if (a === 'panel-new') return form(m, 'New skill', [field('name', 'Name', '', { hint: 'letters, digits, - and _' }), field('description', 'Description')], (vals) => {
+      const id = m.openId, scoped = m.features.identity && !!id;
+      const reload = (what: string) => (m: Model) => { toast(m, what, 'ok'); loadPanel(m, ctx); };
+      if (a === 'panel-new') return form(m, 'New skill', [field('name', 'Name', '', { hint: 'letters, digits, - and _' }), field('description', 'Description'), ...(scoped ? [field('own', 'Only for this bot? (y/n)', 'y', { hint: 'n = shared with every bot' })] : [])], (vals) => {
         if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(vals.name.trim())) { const o = m.overlays[m.overlays.length - 1]; if (o?.kind === 'form') o.error = 'Use letters, digits, - and _ (max 64).'; return; }
+        const own = scoped && !/^n/i.test(vals.own ?? 'y');
         m.overlays.pop();
         run(ctx, ctx.edit(`# ${vals.name.trim()}\n\nSteps the bot should follow…\n`, 'md'), (m, body) => {
-          run(ctx, ctx.api.saveSkill(vals.name.trim(), vals.description.trim(), body ?? `# ${vals.name.trim()}\n`), (m) => { toast(m, 'Skill saved.', 'ok'); loadPanel(m, ctx); });
+          const text = body ?? `# ${vals.name.trim()}\n`;
+          run(ctx, own ? ctx.api.saveBotSkill(id!, vals.name.trim(), vals.description.trim(), text) : ctx.api.saveSkill(vals.name.trim(), vals.description.trim(), text), reload(own ? 'Skill saved for this bot.' : 'Skill saved.'));
         });
       }, 'next');
       const s = m.panels.skills?.find((x) => x.name === sel?.key);
       if (!s) return;
-      if (a === 'open') { m.overlays.push({ kind: 'detail', title: s.name, text: s.body, markdown: true, scroll: 0 }); return; }
+      if (a === 'open') { m.overlays.push({ kind: 'detail', title: `${s.name}${s.scope ? ` · ${s.scope === 'bot' ? 'this bot' : 'shared'}` : ''}`, text: s.body, markdown: true, scroll: 0 }); return; }
       if (!writable(m)) return;
-      if (a === 'panel-delete') confirm(m, `Delete skill ${s.name}?`, 'Bots can no longer load it.', () => run(ctx, ctx.api.deleteSkill(s.name), (m) => { toast(m, 'Deleted.', 'ok'); loadPanel(m, ctx); }), true);
-      if (a === 'panel-edit') run(ctx, ctx.edit(s.body, 'md'), (m, body) => { if (body !== null) run(ctx, ctx.api.saveSkill(s.name, s.description, body), (m) => { toast(m, 'Saved.', 'ok'); loadPanel(m, ctx); }); });
+      const own = scoped && s.scope === 'bot';
+      if (a === 'panel-toggle') {
+        if (!scoped) return;
+        if (own) return void toast(m, 'This is the bot\'s own skill: it is always on. x deletes it.', 'info');
+        run(ctx, ctx.api.setSharedSkill(id!, s.name, s.enabled === false), reload(s.enabled === false ? `${s.name} is on for this bot.` : `${s.name} is off for this bot.`));
+        return;
+      }
+      if (a === 'panel-delete') confirm(m, `Delete skill ${s.name}?`, own ? 'Only this bot loses it.' : 'Bots can no longer load it.' + (scoped ? ' It is shared: every bot loses it. To only switch it off for this bot, press space.' : ''), () => run(ctx, own ? ctx.api.deleteBotSkill(id!, s.name) : ctx.api.deleteSkill(s.name), reload('Deleted.')), true);
+      if (a === 'panel-edit') run(ctx, ctx.edit(s.body, 'md'), (m, body) => { if (body !== null) run(ctx, own ? ctx.api.saveBotSkill(id!, s.name, s.description, body) : ctx.api.saveSkill(s.name, s.description, body), reload(own || !scoped ? 'Saved.' : 'Saved (shared: every bot gets the change).')); });
+      return;
+    }
+    case 'identity': {
+      const id = m.openId, iv = m.panels.identity;
+      if (!id || !iv) return;
+      const row = sel?.key ?? '';
+      const file = iv.files.find((x) => x.file === row);
+      if (row === ':workspace' && (a === 'open' || a === 'identity-workspace')) {
+        if (!writable(m)) return;
+        const to = iv.config?.workspace === 'shared' ? 'own' : 'shared';
+        run(ctx, ctx.api.patchAgentConfig(id, { workspace: to }), (m) => { toast(m, to === 'own' ? 'This bot now works in its own folder.' : 'This bot now shares the workspace folder with other bots.', 'ok'); loadPanel(m, ctx); });
+        return;
+      }
+      if (row === ':prompt' || a === 'identity-prompt') {
+        run(ctx, ctx.api.prompt(id), (m, p) => { m.overlays.push({ kind: 'detail', title: `System prompt · ${p.chars.toLocaleString('en-US')} chars${p.truncated ? ' · cut' : ''}`, text: p.text, scroll: 0 }); });
+        return;
+      }
+      if (!file) return;
+      if (a === 'open') { m.overlays.push({ kind: 'detail', title: `${file.file} · ${file.title}`, text: file.content || `(empty)\n\n${file.purpose}`, markdown: true, scroll: 0 }); return; }
+      if (!writable(m)) return;
+      if (a === 'panel-edit') return editIdentity(m, ctx, id, file);
+      if (a === 'panel-delete') {
+        if (file.required) return void toast(m, `${file.file} can't be deleted. e edits it.`, 'info');
+        if (!file.exists) return void toast(m, `${file.file} doesn't exist yet. e writes it.`, 'info');
+        confirm(m, `Remove ${file.file}?`, 'The bot goes back to having none (or the shared one). The last 20 versions are kept in its history folder.', () => run(ctx, ctx.api.deleteIdentity(id, file.file), (m) => { toast(m, `${file.file} removed.`, 'ok'); loadPanel(m, ctx); }), true);
+      }
       return;
     }
     case 'files': {

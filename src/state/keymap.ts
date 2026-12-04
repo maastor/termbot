@@ -3,12 +3,13 @@ import type { View } from './model.js';
 export type KeyCtx = 'global' | 'bots' | 'chat' | 'input' | 'approval' | 'panel';
 export type Action =
   | 'quit-or-stop' | 'palette' | 'help' | 'approvals' | 'focus-next' | 'focus-prev' | 'attach-pane' | 'theme' | 'escape'
-  | 'view-chat' | 'view-tasks' | 'view-routines' | 'view-memory' | 'view-skills' | 'view-files' | 'view-settings'
+  | 'view-chat' | 'view-tasks' | 'view-routines' | 'view-memory' | 'view-skills' | 'view-files' | 'view-settings' | 'view-identity'
   | 'up' | 'down' | 'left' | 'right' | 'open' | 'filter' | 'top' | 'bottom' | 'new-agent' | 'rename-agent' | 'delete-agent' | 'pin' | 'primary' | 'section' | 'edit-agent'
   | 'page-up' | 'page-down' | 'half-up' | 'half-down' | 'prev-block' | 'next-block' | 'toggle-block' | 'copy-block' | 'copy-last' | 'run-code' | 'pager' | 'focus-input' | 'retry' | 'clear-chat'
   | 'send' | 'newline' | 'editor' | 'attach-file' | 'run-settings'
   | 'approve' | 'deny' | 'later'
-  | 'panel-new' | 'panel-delete' | 'panel-edit' | 'panel-run' | 'panel-toggle' | 'panel-cancel' | 'panel-up-dir' | 'panel-refresh' | 'panel-key' | 'panel-model' | 'panel-provider';
+  | 'panel-new' | 'panel-delete' | 'panel-edit' | 'panel-run' | 'panel-toggle' | 'panel-cancel' | 'panel-up-dir' | 'panel-refresh' | 'panel-key' | 'panel-model' | 'panel-provider'
+  | 'memory-type' | 'memory-scope' | 'memory-set-type' | 'memory-move' | 'identity-workspace' | 'identity-prompt';
 
 export interface Binding { ctx: KeyCtx; keys: string[]; label: string; desc: string; action: Action; hint?: number; views?: View[] }
 
@@ -80,10 +81,16 @@ export const KEYMAP: Binding[] = [
   { ctx: 'panel', keys: ['down', 'j'], label: '', desc: '', action: 'down' },
   { ctx: 'panel', keys: ['enter'], label: 'enter', desc: 'Open / view', action: 'open', hint: 2 },
   { ctx: 'panel', keys: ['n'], label: 'n', desc: 'New', action: 'panel-new', hint: 3, views: ['tasks', 'routines', 'memory', 'skills'] },
-  { ctx: 'panel', keys: ['e'], label: 'e', desc: 'Edit ($EDITOR for long text)', action: 'panel-edit', hint: 4, views: ['routines', 'memory', 'skills'] },
-  { ctx: 'panel', keys: ['x', 'delete'], label: 'x', desc: 'Delete', action: 'panel-delete', hint: 5, views: ['routines', 'memory', 'skills', 'files'] },
+  { ctx: 'panel', keys: ['e'], label: 'e', desc: 'Edit ($EDITOR for long text)', action: 'panel-edit', hint: 4, views: ['routines', 'memory', 'skills', 'identity'] },
+  { ctx: 'panel', keys: ['x', 'delete'], label: 'x', desc: 'Delete', action: 'panel-delete', hint: 5, views: ['routines', 'memory', 'skills', 'files', 'identity'] },
   { ctx: 'panel', keys: ['r'], label: 'r', desc: 'Run now', action: 'panel-run', hint: 6, views: ['routines'] },
-  { ctx: 'panel', keys: ['space'], label: 'space', desc: 'Enable / disable', action: 'panel-toggle', hint: 7, views: ['routines'] },
+  { ctx: 'panel', keys: ['space'], label: 'space', desc: 'Enable / disable', action: 'panel-toggle', hint: 7, views: ['routines', 'skills'] },
+  { ctx: 'panel', keys: ['f'], label: 'f', desc: 'Filter by type (fact, preference, workstream, journal)', action: 'memory-type', hint: 6, views: ['memory'] },
+  { ctx: 'panel', keys: ['v'], label: 'v', desc: 'Show this bot / shared / all', action: 'memory-scope', hint: 7, views: ['memory'] },
+  { ctx: 'panel', keys: ['t'], label: 't', desc: 'Change the type', action: 'memory-set-type', views: ['memory'] },
+  { ctx: 'panel', keys: ['s'], label: 's', desc: 'Move between this bot and shared', action: 'memory-move', views: ['memory'] },
+  { ctx: 'panel', keys: ['p'], label: 'p', desc: 'Show the exact system prompt', action: 'identity-prompt', hint: 5, views: ['identity'] },
+  { ctx: 'panel', keys: ['w'], label: 'w', desc: 'Own workspace folder / shared', action: 'identity-workspace', views: ['identity'] },
   { ctx: 'panel', keys: ['c'], label: 'c', desc: 'Cancel task', action: 'panel-cancel', hint: 6, views: ['tasks'] },
   { ctx: 'panel', keys: ['backspace', 'h', 'left'], label: '⌫', desc: 'Parent folder', action: 'panel-up-dir', hint: 4, views: ['files'] },
   { ctx: 'panel', keys: ['p'], label: 'p', desc: 'Default provider', action: 'panel-provider', hint: 3, views: ['settings'] },
@@ -96,13 +103,14 @@ export const KEYMAP: Binding[] = [
 export const NOT_TYPING: Binding[] = [
   { ctx: 'global', keys: [':'], label: ':', desc: 'Command palette', action: 'palette' },
   { ctx: 'global', keys: ['?'], label: '?', desc: 'This help', action: 'help', hint: 7 },
-  { ctx: 'global', keys: ['1'], label: '1–7', desc: 'Chat, Tasks, Routines, Memory, Skills, Files, Settings', action: 'view-chat' },
+  { ctx: 'global', keys: ['1'], label: '1–8', desc: 'Chat, Tasks, Routines, Memory, Skills, Files, Settings, Identity', action: 'view-chat' },
   { ctx: 'global', keys: ['2'], label: '', desc: '', action: 'view-tasks' },
   { ctx: 'global', keys: ['3'], label: '', desc: '', action: 'view-routines' },
   { ctx: 'global', keys: ['4'], label: '', desc: '', action: 'view-memory' },
   { ctx: 'global', keys: ['5'], label: '', desc: '', action: 'view-skills' },
   { ctx: 'global', keys: ['6'], label: '', desc: '', action: 'view-files' },
   { ctx: 'global', keys: ['7'], label: '', desc: '', action: 'view-settings' },
+  { ctx: 'global', keys: ['8'], label: '', desc: '', action: 'view-identity' },
 ];
 
 export function lookup(ctx: KeyCtx, id: string, view?: View): Action | null {

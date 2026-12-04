@@ -3,7 +3,7 @@ import { Frame, type Rect } from '../term/frame.js';
 import type { Line, Style } from '../term/style.js';
 import { truncate, width } from '../term/width.js';
 import { hints, type KeyCtx } from '../state/keymap.js';
-import { DEFAULT_CHAT, thread, VIEWS, type Model } from '../state/model.js';
+import { DEFAULT_CHAT, thread, VIEWS, type Model, type View } from '../state/model.js';
 import { avatarLines } from './avatar.js';
 import { shortWhen, SPINNER, SPINNER_ASCII } from './format.js';
 import { runLabel } from '../state/runsettings.js';
@@ -349,14 +349,20 @@ export function drawTabs(f: Frame, m: Model, r: Rect, y: number) {
   const a = ascii(m);
   f.text(r.x, y, (a ? '-' : '─').repeat(r.w), { fg: C(t.rule) });
   let x = r.x + 2;
-  const names = { chat: 'Chat', tasks: 'Tasks', routines: 'Routines', memory: 'Memory', skills: 'Skills', files: 'Files', settings: 'Settings' } as const;
-  VIEWS.forEach((v, i) => {
+  const names = { chat: 'Chat', tasks: 'Tasks', routines: 'Routines', memory: 'Memory', skills: 'Skills', files: 'Files', settings: 'Settings', identity: 'Identity' } as const;
+  const shown = VIEWS.map((v, i) => ({ v, i })).filter(({ v }) => v !== 'identity' || m.features.identity); // identity only when the server has it
+  // full names if they fit; else 4 letters (Rout, Memo, Iden…); else only the active tab keeps a name
+  const fits = (label: (v: View, i: number, active: boolean) => string) => shown.reduce((n, { v, i }) => n + width(label(v, i, false)) + 1, 0) <= r.w - 4;
+  const fullL = (v: View, i: number) => ` ${i + 1} ${names[v]} `;
+  const shortL = (v: View, i: number) => ` ${i + 1} ${names[v].slice(0, 4)} `;
+  const level = fits(fullL) ? 0 : fits(shortL) ? 1 : 2;
+  for (const { v, i } of shown) {
     const active = m.view === v;
-    const label = ` ${i + 1} ${names[v]} `;
-    if (x + width(label) > r.x + r.w - 2) return;
+    const label = level === 0 || (level === 2 && active) ? fullL(v, i) : level === 1 ? shortL(v, i) : ` ${i + 1} `;
+    if (x + width(label) > r.x + r.w - 2) break;
     f.text(x, y, label, active ? (t.name === 'mono' ? { inverse: true } : { fg: C(t.strong), bold: true, bg: C(t.raised) }) : { fg: C(t.faint) });
     x += width(label) + 1;
-  });
+  }
 }
 
 function drawChat(f: Frame, m: Model, r: Rect) {

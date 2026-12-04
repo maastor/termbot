@@ -28,16 +28,34 @@ export function panelItems(m: Model): PanelItem[] {
       cols: [{ text: x.enabled ? (a ? '[on]  ' : '● ') : (a ? '[off] ' : '○ '), style: { fg: C(x.enabled ? t.ok : t.faint) } }, { text: x.name, style: { fg: C(t.strong) } }, { text: `  ${x.cron}`, style: { fg: C(t.accent2) } }, { text: `  ${x.running ? 'running' : x.nextRunAt ? `next ${ago(x.nextRunAt, m.now)}` : 'paused'}${x.lastRunAt ? ` · last ${ago(x.lastRunAt, m.now)}` : ''}`, style: dim }],
       detail: `**${x.name}** \`${x.cron}\` — ${x.enabled ? 'enabled' : 'disabled'}\n\n${x.prompt}`, markdown: true,
     }));
-    case 'memory': return (m.panels.memory ?? []).map((x) => ({
+    case 'memory': return memoryShown(m).map((x) => ({
       key: x.id,
-      cols: [{ text: a ? '* ' : '✦ ', style: { fg: C(t.accent2) } }, { text: x.content.replace(/\s+/g, ' '), style: { fg: C(t.fg) } }, { text: `  ${agentName(x.agentId)} · ${shortWhen(x.createdAt, m.now)}`, style: dim }],
+      // identity servers: a type badge, and "shared" for what every bot sees
+      cols: [{ text: a ? '* ' : '✦ ', style: { fg: C(t.accent2) } }, ...(x.type ? [{ text: `${x.type} `.padEnd(MEMORY_BADGE_W), style: { fg: C(TYPE_COLOR(m, x.type)) } }] : []), { text: x.content.replace(/\s+/g, ' '), style: { fg: C(t.fg) } }, { text: `  ${x.agentId ? agentName(x.agentId) : x.type ? 'shared' : 'all bots'} · ${shortWhen(x.createdAt, m.now)}`, style: dim }],
       detail: x.content,
     }));
     case 'skills': return (m.panels.skills ?? []).map((x) => ({
       key: x.name,
-      cols: [{ text: a ? '# ' : '◆ ', style: { fg: C(t.accent) } }, { text: x.name, style: { fg: C(t.strong), bold: true } }, { text: `  ${x.description}`, style: dim }],
+      cols: [{ text: a ? '# ' : '◆ ', style: { fg: C(x.enabled === false ? t.faint : t.accent) } }, { text: x.name, style: { fg: C(x.enabled === false ? t.faint : t.strong), bold: x.enabled !== false } },
+        ...(x.scope ? [{ text: `  ${x.scope === 'bot' ? 'this bot' : x.enabled === false ? 'shared · off' : 'shared'}${x.overridden ? ' · overrides shared' : ''}`, style: { fg: C(x.scope === 'bot' ? t.accent2 : x.enabled === false ? t.warn : t.dim) } }] : []),
+        { text: `  ${x.description}`, style: dim }],
       detail: x.body, markdown: true,
     }));
+    case 'identity': {
+      const v = m.panels.identity;
+      if (!v) return [];
+      const rows: PanelItem[] = v.files.map((f) => ({
+        key: f.file,
+        cols: [{ text: f.exists ? (a ? '* ' : '● ') : (a ? '- ' : '○ '), style: { fg: C(f.exists ? t.ok : t.faint) } }, { text: f.file.padEnd(10), style: { fg: C(t.strong), bold: true } },
+          { text: f.title.padEnd(16), style: { fg: C(t.fg) } },
+          { text: f.source === 'shared' ? 'shared with every bot' : f.source === 'bot' ? `${f.chars.toLocaleString('en-US')} / ${f.cap.toLocaleString('en-US')} chars` : f.required ? 'missing' : 'not set', style: { fg: C(f.chars > f.cap ? t.warn : t.dim) } },
+          ...(f.overridesShared ? [{ text: '  overrides the shared one', style: { fg: C(t.accent2) } }] : [])],
+        detail: f.content ? f.content : `${f.purpose}\n\nNot written yet. e opens $EDITOR.`, markdown: true,
+      }));
+      rows.push({ key: ':prompt', cols: [{ text: a ? '> ' : '▸ ', style: { fg: C(t.accent) } }, { text: 'System prompt'.padEnd(26), style: { fg: C(t.strong) } }, { text: `${v.prompt?.chars.toLocaleString('en-US') ?? '?'} chars${v.prompt?.truncated ? ' · cut' : ''}  (enter shows it)`, style: dim }], detail: '' });
+      rows.push({ key: ':workspace', cols: [{ text: a ? '> ' : '▸ ', style: { fg: C(t.accent) } }, { text: 'Workspace'.padEnd(26), style: { fg: C(t.strong) } }, { text: `${v.config?.workspace === 'shared' ? 'shared with other bots' : 'its own folder'}  (enter or w switches)`, style: dim }], detail: v.workspaceDir ?? '' });
+      return rows;
+    }
     case 'files': {
       const v = m.panels.files;
       if (!v) return [];
@@ -65,10 +83,19 @@ export function panelItems(m: Model): PanelItem[] {
   }
 }
 
+const MEMORY_BADGE_W = 11;
+const TYPE_COLOR = (m: Model, type: string) => (type === 'preference' ? m.theme.accent2 : type === 'workstream' ? m.theme.warn : type === 'journal' ? m.theme.dim : m.theme.accent);
+
+/** Memories after the type and scope filters (servers without typed memory show everything). */
+export function memoryShown(m: Model) {
+  const { memType, memScope } = m.panels;
+  return (m.panels.memory ?? []).filter((x) => (memType === 'all' || x.type === memType) && (memScope === 'all' || (memScope === 'shared' ? !x.agentId : !!m.openId && x.agentId === m.openId)));
+}
+
 const statusIcon = (s: string, a: boolean) => (s === 'done' ? (a ? 'v' : '✓') : s === 'error' ? (a ? 'x' : '✕') : s === 'running' ? (a ? '*' : '●') : s === 'queued' ? (a ? '.' : '◌') : (a ? '-' : '○'));
 
-const TITLES = { tasks: 'Background tasks', routines: 'Routines', memory: 'Memory', skills: 'Skills', files: 'Workspace files', settings: 'Providers', chat: '' } as const;
-const EMPTY = { tasks: 'No background tasks. n starts one (the bot works on it in the background).', routines: 'No routines. n schedules a prompt with cron, e.g. 0 9 * * 1-5.', memory: 'Nothing remembered yet. n adds a fact every bot can recall.', skills: 'No skills. n creates one (a Markdown playbook bots can load).', files: 'This folder is empty.', settings: 'Loading providers…', chat: '' } as const;
+const TITLES = { tasks: 'Background tasks', routines: 'Routines', memory: 'Memory', skills: 'Skills', files: 'Workspace files', settings: 'Providers', identity: 'Identity', chat: '' } as const;
+const EMPTY = { tasks: 'No background tasks. n starts one (the bot works on it in the background).', routines: 'No routines. n schedules a prompt with cron, e.g. 0 9 * * 1-5.', memory: 'Nothing remembered yet. n adds a fact every bot can recall.', skills: 'No skills. n creates one (a Markdown playbook bots can load).', files: 'This folder is empty.', settings: 'Loading providers…', identity: 'Loading the identity files…', chat: '' } as const;
 
 export function drawPanel(f: Frame, m: Model, r: Rect, headerH: number) {
   const t = m.theme;
@@ -77,7 +104,8 @@ export function drawPanel(f: Frame, m: Model, r: Rect, headerH: number) {
   drawTabs(f, m, r, r.y + headerH);
   const x = r.x + 2, w = r.w - 4;
   let y = r.y + headerH + 2;
-  const scope = (m.view === 'tasks' || m.view === 'routines') && agent ? ` · ${agent.name}` : '';
+  const memFilter = m.view === 'memory' ? [m.panels.memType !== 'all' ? m.panels.memType : '', m.panels.memScope === 'bot' ? `only ${agent?.name ?? 'this bot'}` : m.panels.memScope === 'shared' ? 'shared' : ''].filter(Boolean) : [];
+  const scope = (m.view === 'tasks' || m.view === 'routines' || m.view === 'identity' || (m.view === 'skills' && m.features.identity)) && agent ? ` · ${agent.name}` : memFilter.length ? ` · ${memFilter.join(' · ')}` : '';
   const title = m.view === 'files' && m.panels.files ? `${TITLES.files}  ${m.panels.files.path}` : TITLES[m.view] + scope;
   f.text(x, y, truncate(title, w), { fg: C(t.strong), bold: true });
   if (m.panels.loading) f.text(x + w - 9, y, 'loading…', { fg: C(t.dim) });
@@ -99,7 +127,8 @@ export function drawPanel(f: Frame, m: Model, r: Rect, headerH: number) {
     for (let i = 0; y < bottom && start + i < all.length; i++) f.line(x, y++, all[start + i], w);
     return;
   }
-  if (!items.length && !m.panels.loading) { for (const l of wrap([{ text: EMPTY[m.view], style: { fg: C(t.dim) } }], w)) f.line(x, y++, l, w); return; }
+  const emptyText = m.view === 'memory' && (m.panels.memory?.length ?? 0) > 0 ? 'Nothing matches this filter. f changes the type, v who sees it.' : EMPTY[m.view];
+  if (!items.length && !m.panels.loading) { for (const l of wrap([{ text: emptyText, style: { fg: C(t.dim) } }], w)) f.line(x, y++, l, w); return; }
   const idx = Math.min(m.panels.idx, items.length - 1);
   const detail = items[idx]?.detail;
   const listH = Math.max(3, detail ? Math.floor((bottom - y) * 0.55) : bottom - y);

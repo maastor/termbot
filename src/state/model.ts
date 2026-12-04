@@ -1,4 +1,4 @@
-import type { Agent, AgentMessage, Approval, Health, Memory, Message, Providers, Routine, Settings, Skill, Task, WorkspaceView } from '../api/types.js';
+import type { Agent, AgentMessage, Approval, Health, IdentityView, Memory, MemoryType, Message, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView } from '../api/types.js';
 import type { Config } from '../config.js';
 import type { ServerLocal } from '../localstate.js';
 import type { Caps } from '../term/caps.js';
@@ -6,7 +6,7 @@ import type { Theme } from '../ui/theme.js';
 import type { Editor } from './editor.js';
 
 export type Focus = 'bots' | 'chat' | 'input';
-export const VIEWS = ['chat', 'tasks', 'routines', 'memory', 'skills', 'files', 'settings'] as const;
+export const VIEWS = ['chat', 'tasks', 'routines', 'memory', 'skills', 'files', 'settings', 'identity'] as const;
 export type View = (typeof VIEWS)[number];
 
 export interface Thread { messages: Message[]; hasMore: boolean; oldestId: string | null; loaded: boolean; loading: boolean; loadingOlder: boolean; error?: string }
@@ -39,6 +39,10 @@ export interface Panels {
   loading: boolean;
   error?: string;
   tasks?: Task[]; routines?: Routine[]; memory?: Memory[]; skills?: Skill[];
+  /** Bot identity files of the open bot (servers with identity only). */
+  identity?: IdentityView;
+  /** Memory filters: by type, and by who sees it (this bot / shared / everything). */
+  memType: MemoryType | 'all'; memScope: 'all' | 'bot' | 'shared';
   files?: WorkspaceView; filesPath: string;
   settings?: Settings; providers?: Providers;
   scroll: number;
@@ -85,7 +89,8 @@ export interface Model {
   quitArmedAt: number;
   termFocused: boolean;
   /** Server features detected at connect. */
-  features: { agentMessaging: boolean };
+  features: { agentMessaging: boolean; /** per-bot identity, typed memory, scoped skills and templates (docs/IDENTITY.md) */ identity: boolean };
+  templates: Template[];
   agentMessages: AgentMessage[];
   /** Server-side unread pings from bot-to-bot messages (incoming + unseen async replies). */
   agentUnread: Record<string, number>;

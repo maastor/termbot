@@ -1,7 +1,7 @@
-import type { Agent, AgentMessage, Approval, Health, Memory, Page, Providers, Routine, Settings, Skill, Task, WorkspaceView } from './types.js';
+import type { Agent, AgentMessage, Approval, Health, IdentityFile, IdentityView, Memory, MemoryType, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView } from './types.js';
 
 export class ApiError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) { super(message); this.name = 'ApiError'; }
+  constructor(readonly status: number, readonly code: string, message: string, readonly body?: unknown) { super(message); this.name = 'ApiError'; }
   get offline() { return this.status === 0; }
 }
 
@@ -44,7 +44,7 @@ export class Api {
     try { data = text ? JSON.parse(text) : undefined; } catch { /* non-JSON */ }
     if (!res.ok) {
       const msg = data?.error ?? data?.message ?? (text.slice(0, 200) || res.statusText);
-      throw new ApiError(res.status, data?.code ?? `http_${res.status}`, String(msg));
+      throw new ApiError(res.status, data?.code ?? `http_${res.status}`, String(msg), data);
     }
     return (data ?? (text as unknown)) as T;
   }
@@ -77,12 +77,27 @@ export class Api {
   deleteRoutine = (id: string) => this.del<{ ok: true }>(`/api/routines/${enc(id)}`);
   runRoutine = (id: string) => this.post<unknown>(`/api/routines/${enc(id)}/run`);
   memory = (agentId?: string) => this.get<Memory[]>(`/api/memory${agentId ? `?agentId=${enc(agentId)}` : ''}`);
-  addMemory = (content: string, agentId: string | null) => this.post<Memory>('/api/memory', { content, agentId });
+  addMemory = (content: string, agentId: string | null, type?: MemoryType) => this.post<Memory>('/api/memory', { content, agentId, ...(type ? { type } : {}) });
   editMemory = (id: string, content: string) => this.patch<Memory>(`/api/memory/${enc(id)}`, { content });
+  /** type and/or scope (agentId null = shared with every bot). */
+  patchMemory = (id: string, b: { content?: string; type?: MemoryType; agentId?: string | null }) => this.patch<Memory>(`/api/memory/${enc(id)}`, b);
   deleteMemory = (id: string) => this.del<{ ok: true }>(`/api/memory/${enc(id)}`);
   skills = () => this.get<Skill[]>('/api/skills');
   saveSkill = (name: string, description: string, body: string) => this.put<Skill>(`/api/skills/${enc(name)}`, { description, body });
   deleteSkill = (name: string) => this.del<{ ok: true }>(`/api/skills/${enc(name)}`);
+  // ---- bot identity (optional: servers without it answer 404) ----
+  templates = () => this.get<Template[]>('/api/templates');
+  createFromTemplate = (template: string, name?: string) => this.post<Agent>('/api/agents/from-template', { template, ...(name ? { name } : {}) });
+  identity = (id: string) => this.get<IdentityView>(`/api/agents/${enc(id)}/identity`);
+  /** Saves with the conflict check: a stale baseHash is a 409 whose `body.current` is the server's version. */
+  putIdentity = (id: string, file: string, content: string, baseHash?: string) => this.put<IdentityFile>(`/api/agents/${enc(id)}/identity/${enc(file)}`, { content, ...(baseHash ? { baseHash } : {}) });
+  deleteIdentity = (id: string, file: string) => this.del<{ ok: true; removed: boolean }>(`/api/agents/${enc(id)}/identity/${enc(file)}`);
+  prompt = (id: string) => this.get<{ text: string; chars: number; truncated?: boolean }>(`/api/agents/${enc(id)}/prompt`);
+  patchAgentConfig = (id: string, c: { workspace?: 'own' | 'shared'; disabledSharedSkills?: string[] }) => this.patch<unknown>(`/api/agents/${enc(id)}/config`, c);
+  botSkills = (id: string) => this.get<Skill[]>(`/api/agents/${enc(id)}/skills`);
+  saveBotSkill = (id: string, name: string, description: string, body: string) => this.put<Skill>(`/api/agents/${enc(id)}/skills/${enc(name)}`, { description, body });
+  deleteBotSkill = (id: string, name: string) => this.del<{ ok: true }>(`/api/agents/${enc(id)}/skills/${enc(name)}`);
+  setSharedSkill = (id: string, name: string, enabled: boolean) => this.put<unknown>(`/api/agents/${enc(id)}/skills/${enc(name)}/enabled`, { enabled });
   workspace = (path = '.') => this.get<WorkspaceView>(`/api/workspace?path=${enc(path)}`);
   deleteFile = (path: string) => this.del<{ ok: true }>(`/api/files?path=${enc(path)}`);
   settings = () => this.get<Settings>('/api/settings');
