@@ -94,3 +94,19 @@ describe('render snapshots', () => {
     expect(snap(m)).toContain('flat whites');
   });
 });
+
+describe('transcript memo (regression: 10k-message chats cost ~0.5 s per frame)', () => {
+  it('reuses the built transcript but still reflects edits anywhere in the thread', () => {
+    const many = Array.from({ length: 3000 }, (_, i) => msg(shop, i % 2 ? 'assistant' : 'user', `m ${i}`));
+    const tool = msg(shop, 'tool', 'x', { name: 'shell', meta: { status: 'running', args: { command: 'ls' } } });
+    many.splice(1500, 0, tool);
+    const m = base({ open: shop.id, messages: { [shop.id]: many } });
+    view(m);
+    const t0 = performance.now();
+    for (let i = 0; i < 5; i++) view(m);
+    expect((performance.now() - t0) / 5).toBeLessThan(40);
+    tool.meta!.status = 'ok';
+    many[many.length - 1] = { ...many[many.length - 1], content: 'edited last' };
+    expect(view(m).toText()).toContain('edited last');
+  });
+});

@@ -86,10 +86,37 @@ export function chatGeom(m: Model, r: Rect): ChatGeom {
 export function transcriptOf(m: Model, agentId: string, w: number): Transcript {
   const agent = m.agents.find((a) => a.id === agentId)!;
   const th = m.threads[agentId];
-  return buildTranscript(th?.messages ?? [], {
+  const messages = th?.messages ?? [];
+  // Whole-transcript memo. Building is O(messages) even with every message cached, and a frame may ask
+  // several times (render, scroll reconcile, block selection), so 10k-message chats would cost ~0.5 s a
+  // frame. The signature is a cheap pass over what can change a rendered message.
+  const sig = signature(m, agentId, messages, w);
+  const hit = memo.get(agentId);
+  if (hit && hit.sig === sig && (!hit.tr.live || hit.frame === m.frame)) return hit.tr;
+  const tr = buildTranscript(messages, {
     theme: m.theme, width: w, agent, agentsById: new Map(m.agents.map((a) => [a.id, a])), sentBy: new Map(m.agentMessages.filter((r) => r.senderMessageId).map((r) => [r.senderMessageId!, r])), expanded: m.chat[agentId]?.expanded ?? {},
     running: m.running.has(thread(agentId)), frame: m.frame, now: m.now, ascii: ascii(m), spriteMode: spriteMode(m),
   });
+  memo.set(agentId, { sig, frame: m.frame, tr });
+  if (memo.size > 50) memo.delete(memo.keys().next().value!);
+  return tr;
+}
+
+const memo = new Map<string, { sig: string; frame: number; tr: Transcript }>();
+
+function signature(m: Model, agentId: string, messages: Model['threads'][string]['messages'], w: number): string {
+  let h = 0;
+  const mix = (n: number) => { h = (Math.imul(h, 31) + n) | 0; };
+  const str = (s: string) => { for (let i = 0; i < s.length; i++) mix(s.charCodeAt(i)); };
+  for (const x of messages) {
+    str(x.id); mix(x.content.length); mix(x.meta?.streaming ? 1 : 0); str(String(x.meta?.status ?? '')); mix(x.createdAt % 1_000_003);
+    mix(String(x.meta?.text ?? '').length);
+  }
+  for (const r of m.agentMessages) { str(r.id); str(r.status); mix(r.updatedAt % 1_000_003); }
+  const ex = m.chat[agentId]?.expanded ?? {};
+  for (const k of Object.keys(ex)) if (ex[k]) str(k);
+  const day = new Date(m.now).toDateString();
+  return `${h}|${messages.length}|${w}|${m.theme.name}|${ascii(m)}|${spriteMode(m)}|${m.running.has(thread(agentId))}|${day}|${m.agents.length}|${m.agents.map((a) => a.name).join(',').length}`;
 }
 
 // ---- the whole screen --------------------------------------------------------------------------------

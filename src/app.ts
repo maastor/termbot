@@ -88,7 +88,7 @@ export async function runApp(o: AppOpts): Promise<number> {
     term.write(out.render(f));
     const dt = performance.now() - t0;
     frames++; totalMs += dt; slowest = Math.max(slowest, dt);
-    if (o.perf) { samples.push(dt); if (samples.length > 5000) samples.shift(); if (frames % 10 === 0) log.info('render', perfStats()); }
+    if (o.perf) { samples.push(dt); if (samples.length > 5000) samples.shift(); log.info('render', perfStats()); }
   };
   const requestRender = () => {
     if (renderQueued) return;

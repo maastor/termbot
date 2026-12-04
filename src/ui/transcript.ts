@@ -9,7 +9,8 @@ import { clipLine, lineWidth, wrap } from './wrap.js';
 
 export type BlockKind = 'message' | 'tool' | 'code' | 'agent';
 export interface Block { kind: BlockKind; msgId: string; start: number; end: number; text: string; code?: CodeBlock; toolName?: string }
-export interface Transcript { lines: Line[]; blocks: Block[] }
+/** `live`: something animates (spinner, streaming), so the result depends on the frame counter. */
+export interface Transcript { lines: Line[]; blocks: Block[]; live?: boolean }
 
 export interface TranscriptOpts {
   theme: Theme;
@@ -59,6 +60,7 @@ export function buildTranscript(messages: Message[], o: TranscriptOpts): Transcr
   const vis = messages.filter(visible);
   let prev: Message | null = null;
   let sawAssistant = false;
+  let anyLive = false;
   for (let i = 0; i < vis.length; i++) {
     const m = vis[i];
     if (!prev || !sameDay(prev.createdAt, m.createdAt)) {
@@ -75,10 +77,11 @@ export function buildTranscript(messages: Message[], o: TranscriptOpts): Transcr
     const rec = m.role === 'tool' && m.name === 'send_to_agent' ? o.sentBy?.get(m.id) : undefined;
     const live = (m.role === 'assistant' && !!m.meta?.streaming && o.running) || (m.role === 'tool' && toolStatus(m) === 'running' && !rec) || (!!rec && (rec.status === 'queued' || rec.status === 'running'));
     const key = `${rec ? `${rec.status}|${rec.reply?.length ?? 0}|${rec.updatedAt}|` : ''}${m.id}|${m.content.length}|${m.meta?.status ?? ''}|${m.meta?.streaming ? 1 : 0}|${o.width}|${o.expanded[m.id] ? 1 : 0}|${t.name}|${header ? 1 : 0}|${o.ascii ? 1 : 0}|${m.meta?.reply?.length ?? ''}`;
+    if (live) anyLive = true;
     let piece = live ? undefined : cache.get(key);
     if (!piece) {
       piece = rec ? outgoingCard(m, rec, o) : renderMessage(m, header, o);
-      if (!live) { if (cache.size > 4000) cache.clear(); cache.set(key, piece); }
+      if (!live) { if (cache.size > 60_000) cache.clear(); cache.set(key, piece); }
     }
     const base = lines.length;
     if (prev && (m.role !== prev.role || header || isAgentMessage(m))) lines.push([]);
@@ -92,7 +95,7 @@ export function buildTranscript(messages: Message[], o: TranscriptOpts): Transcr
     lines.push([]);
     lines.push(thinking(o));
   }
-  return { lines, blocks };
+  return { lines, blocks, live: anyLive || !!o.running };
 }
 
 function thinking(o: TranscriptOpts): Line {
