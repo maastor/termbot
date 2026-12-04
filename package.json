@@ -1,0 +1,44 @@
+{
+  "name": "local-grokbot-tui",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Terminal client for local-grokbot: pixel-art bots, streaming chat, approvals, tasks, routines, memory, skills and files.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "grokbot-tui": "bin/grokbot-tui.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "files": [
+    "bin",
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx src/cli.ts",
+    "start": "node bin/grokbot-tui.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:integration": "vitest run -c vitest.integration.config.ts",
+    "demo:seed": "tsx scripts/demo-seed.ts",
+    "screenshots": "tsx scripts/screenshots.ts"
+  },
+  "dependencies": {
+    "highlight.js": "^11.12.0",
+    "marked": "^18.4.0",
+    "string-width": "^9.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@xterm/headless": "^6.0.0",
+    "playwright-core": "^1.65.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  }
+}
