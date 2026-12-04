@@ -65,6 +65,17 @@ What termBot doesn't do yet, or does differently from the mockup and the web UI.
   the work thread, so termBot shows it in the chains view (`C`, then `t`); the target's bot row still gets the
   unread dot.
 
+## Maestro 912ddb9 features (client side)
+
+- **Rooms:** no member picker (names, comma separated); no per-room hop limit editor; `?limit=` is not sent because
+  Maestro rejects it ("limit must be integer", see the report); a room doesn't show unread counts.
+- **Usage:** price table (`PUT /api/usage/prices`) and the by-day chart are web-only.
+- **Secrets:** the stored-secrets list (`GET /api/bot-secrets`) and deleting one are web-only. Tool cards for
+  `request_secret` and `http_request` show as ordinary tool cards.
+- **Onboarding:** the first bot gets the default template; the daily brief and template picker are web-only.
+- **Approvals:** the per-bot and per-chat level editors, the rules list, and `via.kind = external_event` labels are
+  web-only. MCP servers and routine triggers have no termBot screens.
+
 ## Not planned
 
 - Running without a server (termBot is a pure client by design).

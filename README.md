@@ -27,6 +27,10 @@ settings stay on the server, so termBot and the web UI can be used side by side.
   type badges (fact, preference, workstream, journal) with `f` / `v` filters, `t` to retype and `s` to move it
   between the bot and shared. Skills show the bot's own beside shared ones (`space` switches a shared one off
   for this bot). `n` starts a new bot from a template.
+- **Secrets, group chats, usage and first-run setup** (servers that have them): a bot that needs a key shows a card;
+  `enter` opens a masked prompt (the value is never echoed or kept), `x` declines. `M` opens group chats (`@name`
+  completion, live replies), `U` the usage and caps screen, `P` pauses or resumes the current bot. A fresh server
+  offers a short setup (name, time zone, style) on first launch.
 - **Bot chains and approval levels** (servers that have them): `C` shows who asked whom as a tree, with
   priority and question badges, cancel (`x`), the work thread (`t`) and answering clarifying questions
   (`Q` in the chat). Approval cards show the level in effect and offer *always allow* for this bot (`A`) or
@@ -185,6 +189,10 @@ Files: `~/.config/termbot/config.json` (settings, mode 0600, migrated from older
 | | `A g` | Always allow for this bot / every bot (servers with approval levels) |
 | | `Y N` | Allow / deny all pending of the same bot and tool |
 | Approvals list `^p` | `B D` | Allow / deny everything pending (always-ask ones are skipped) |
+| Secret card | `enter x esc` | Type the secret (masked), decline, later |
+| Everywhere | `S M U P` | Answer a secret request, group chats, usage and caps, pause / resume this bot |
+| Group chat | `enter`, `tab`, `^x`, `^d`, `esc` | Send, complete @name, stop, clear, back |
+| Usage | `c b p P r` | Global caps, bot caps, pause bot, pause all, refresh |
 | Bots, chat | `C` | Bot chains (servers with bot messaging v2) |
 | Chat | `x`, `Q` | Cancel the selected bot message, answer a bot's question |
 | Chains view | `↑ ↓ enter`, `x t a g r esc` | Open, cancel, work thread, answer, go to bot, refresh, back |

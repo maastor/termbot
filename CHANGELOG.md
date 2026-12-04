@@ -20,7 +20,23 @@ project uses [Semantic Versioning](https://semver.org/).
 - On bot messaging v2 servers the incoming bot-to-bot card is in the work thread, not the target's chat: read it
   with `C` then `t`. Tests that expected it in the target's chat now check the work thread on such servers.
 
-### Added
+### Added (Maestro 912ddb9 and later)
+- **Secret requests** (`S`, or the card on the asking bot's chat): who asks, the label, the origin it is limited to and
+  why; `enter` opens a masked field (dots only), `x` declines, `esc` leaves it pending. The value goes only into the
+  `POST /api/secret-requests/:id` body: never the composer, drafts, history, toasts, notifications or the screen. A
+  request answered elsewhere closes the prompt.
+- **Group chats** (`M`): list, open, send, `@name` completion (tab), live replies with an "… is replying" line, system
+  notes (red for errors), "asked by", `^x` stop, `^d` clear, `n` new / `e` edit / `d` delete.
+- **Usage, caps and pause** (`U`; `P` pauses or resumes the current bot): today and month totals, per-bot rows, caps
+  (`c` all bots, `b` one bot), a paused marker in the bot list and header, and explanations for runs refused by a
+  pause or a cap.
+- **First-run setup**: a fresh server (`GET /api/onboarding` says `needed`) offers "Set up now" or "Skip"; the form asks
+  name, time zone, answer style, about you and a first bot, validated before posting. `esc` asks again next launch.
+- Approvals: `approval_policy_changed` refreshes the level line; remembered decisions and bulk use the
+  `/decide` and `/bulk` routes (verified against Maestro 912ddb9).
+### Fixed
+- `esc` in the chain tree (and inside a group chat) steps back to the list instead of closing the overlay.
+
 - Bot messaging v2, feature-detected (`bot-messaging-v2` in `/api/health` features; falls back to
   `/api/capabilities`, then a probe of `/api/agent-messages/chains`; `TERMBOT_MESSAGING=1|0` overrides): `C`
   opens the **chains** view (who asked whom, as a tree by `parentId`), with status glyphs for all seven
