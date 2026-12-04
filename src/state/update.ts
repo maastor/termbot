@@ -120,7 +120,7 @@ function loadAgentMessages(_m: Model, ctx: Ctx) {
     m.features.agentMessaging = !!r;
     m.agentMessages = r?.messages ?? [];
     m.agentUnread = r?.unread ?? {};
-    if (r && m.openId && (r.unread[m.openId] ?? 0) > 0) markAgentRead(m, m.openId, ctx);
+    if (r && m.openId && (r.unread?.[m.openId] ?? 0) > 0) markAgentRead(m, m.openId, ctx);
   }, () => {});
 }
 
