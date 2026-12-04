@@ -71,6 +71,8 @@ export class Api {
   takeovers = () => this.get<Takeover[] | { takeovers: Takeover[] }>('/api/browser/takeovers');
   /** Bots with an open browser: [{agentId, url, title}]. */
   browserSessions = () => this.get<unknown>('/api/browser/sessions');
+  /** A fresh single-use link for the web takeover page (servers that keep the live URL credential-free). */
+  takeoverLink = (id: string) => this.post<{ url: string; path?: string; expiresAt?: number; loopbackOnly?: boolean }>(`/api/browser/takeovers/${enc(id)}/link`);
   takeoverDone = (id: string) => this.post<{ ok: true }>(`/api/browser/takeovers/${enc(id)}/done`);
   takeoverCancel = (id: string) => this.post<{ ok: true }>(`/api/browser/takeovers/${enc(id)}/cancel`);
   takeoverHeaded = (id: string) => this.post<{ ok: true }>(`/api/browser/takeovers/${enc(id)}/headed`);

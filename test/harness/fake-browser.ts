@@ -20,6 +20,8 @@ export class FakeBrowserServer {
   /** Messages the client sent over the websocket (parsed). */
   received: any[] = [];
   resolved: { id: string; status: string }[] = [];
+  /** Takeover ids a link was issued for. */
+  links: string[] = [];
   frameTimer: NodeJS.Timeout | null = null;
   sentFrames = 0;
 
@@ -59,6 +61,13 @@ export class FakeBrowserServer {
     if (p === '/api/capabilities') return this.json(res, 200, { features: ['browser-takeover'] });
     if (p === '/api/browser/takeovers' && req.method === 'GET') return this.json(res, 200, this.takeovers.filter((t) => t.status === 'pending'));
     if (p === '/api/browser/sessions') return this.json(res, 200, this.sessions);
+    const lk = /^\/api\/browser\/takeovers\/([^/]+)\/link$/.exec(p);
+    if (lk && req.method === 'POST') {
+      const t = this.takeovers.find((x) => x.id === decodeURIComponent(lk[1]) && x.status === 'pending');
+      if (!t) return this.json(res, 404, { error: 'Takeover not found' });
+      this.links.push(t.id);
+      return this.json(res, 200, { path: t.liveUrl, url: `${this.url}${t.liveUrl}#single-use-${this.links.length}`, expiresAt: Date.now() + 900_000, loopbackOnly: true });
+    }
     const m = /^\/api\/browser\/takeovers\/([^/]+)\/(done|cancel|headed)$/.exec(p);
     if (m && req.method === 'POST') {
       const t = this.takeovers.find((x) => x.id === decodeURIComponent(m[1]) && x.status === 'pending');
@@ -92,6 +101,8 @@ export class FakeBrowserServer {
   private upgrade(req: http.IncomingMessage, sock: net.Socket) {
     const p = new URL(req.url ?? '/', this.url).pathname;
     if (!/^\/api\/(browser\/takeovers\/[^/]+|agents\/[^/]+\/browser)\/ws$/.test(p)) { sock.end('HTTP/1.1 404 Not Found\r\n\r\n'); return; }
+    // like the real server: an owner API client (x-grokbot) with no Origin
+    if (req.headers['x-grokbot'] !== '1' || req.headers.origin) { sock.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
     const accept = crypto.createHash('sha1').update(String(req.headers['sec-websocket-key']) + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
     sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     this.sockets.add(sock);

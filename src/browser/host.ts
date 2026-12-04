@@ -11,7 +11,7 @@ import { decodeJpeg, detectGfx, isImageGfx, itermImage, kittyDelete, kittyImage,
 import { BrowserSession, type IncomingFrame, type WsFactory } from './session.js';
 
 const KITTY_ID = 7331;
-const ENDED = new Set(['done', 'cancelled', 'canceled', 'expired', 'closed', 'ended']);
+const ENDED = new Set(['done', 'cancelled', 'canceled', 'expired', 'closed', 'ended', 'error']);
 
 export interface HostIO {
   write(s: string, flushed?: () => void): void;
@@ -61,6 +61,7 @@ export class BrowserHost {
         else if (st.status === 'watch') { b.mode = 'watch'; b.input = 'termbot'; }
         else if (st.status === 'control') b.mode = 'control';
       }),
+      notice: (n) => this.io.dispatch((m) => { m.toast = { text: n.message, kind: n.reason === 'watch_only' ? 'info' : 'error', at: m.now }; }),
       closed: (reason) => {
         this.io.log.info('browser view closed', { reason });
         this.io.dispatch((m) => { if (m.browser) { m.browser.state = 'closed'; m.browser.error = reason; m.browser.input = 'termbot'; } });

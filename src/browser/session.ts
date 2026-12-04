@@ -24,13 +24,16 @@ export interface SessionHandlers {
   frame(f: IncomingFrame): void;
   page(p: Extract<ServerMsg, { type: 'page' }>): void;
   status(s: Extract<ServerMsg, { type: 'status' }>): void;
+  /** An informational message from the server (a refused navigation, watch-only). */
+  notice?(n: Extract<ServerMsg, { type: 'notice' }>): void;
   closed(reason: string, clean: boolean): void;
 }
 
 export const defaultWs: WsFactory = (url) => {
   const W = (globalThis as any).WebSocket;
   if (!W) throw new Error('This runtime has no WebSocket (needs Node 22+).');
-  return new W(url) as WsLike;
+  // The server's owner marker, as on every API call (undici's WebSocket takes headers; it sends no Origin).
+  return new W(url, { headers: { 'x-grokbot': '1' } }) as WsLike;
 };
 
 export class BrowserSession {
@@ -66,6 +69,7 @@ export class BrowserSession {
       else if (msg.type === 'meta') this.meta = { ...this.meta, ...msg.metadata };
       else if (msg.type === 'page') this.h.page(msg);
       else if (msg.type === 'status') this.h.status(msg);
+      else if (msg.type === 'notice') this.h.notice?.(msg);
       return;
     }
     const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : null;

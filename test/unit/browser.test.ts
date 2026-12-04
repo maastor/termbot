@@ -103,6 +103,7 @@ describe('coordinates: terminal → page', () => {
 describe('protocol details', () => {
   it('parses server messages defensively', () => {
     expect(parseServerMsg('{"type":"frame","data":"AAA","seq":3,"metadata":{"deviceWidth":1280}}')).toEqual({ type: 'frame', data: 'AAA', seq: 3, metadata: { deviceWidth: 1280 } });
+    expect(parseServerMsg('{"type":"notice","message":"Watch only","reason":"watch_only"}')).toEqual({ type: 'notice', message: 'Watch only', reason: 'watch_only' });
     expect(parseServerMsg('{"type":"page","url":"https://x.test/","secure":true}')).toEqual({ type: 'page', url: 'https://x.test/', title: undefined, secure: true });
     expect(parseServerMsg('nope')).toBeNull();
     expect(parseServerMsg('{"type":"frame"}')).toBeNull();
@@ -376,5 +377,20 @@ describe('viewer host (graphics writes, terminal modes, no logging of content)',
       expect(a.writes.join('')).toMatch(re);
     }
     vi.useRealTimers();
+  });
+});
+
+describe('real websocket factory', () => {
+  it('sends the owner marker and no Origin (the server refuses sockets that look like a web page)', async () => {
+    const { defaultWs } = await import('../../src/browser/session.js');
+    const http = await import('node:http');
+    const seen = await new Promise<{ xg?: string; origin?: string }>((resolve) => {
+      const srv = http.createServer().listen(0, '127.0.0.1', () => {
+        srv.on('upgrade', (req, sock) => { resolve({ xg: req.headers['x-grokbot'] as string, origin: req.headers.origin }); sock.destroy(); srv.close(); });
+        const ws = defaultWs(`ws://127.0.0.1:${(srv.address() as import('node:net').AddressInfo).port}/x`) as unknown as { onerror: () => void };
+        ws.onerror = () => {};
+      });
+    });
+    expect(seen).toEqual({ xg: '1', origin: undefined });
   });
 });

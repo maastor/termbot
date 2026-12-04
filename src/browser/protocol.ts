@@ -17,7 +17,8 @@ export type ServerMsg =
   | { type: 'frame'; data: string; seq?: number; metadata?: Partial<FrameMeta> }
   | { type: 'meta'; seq?: number; metadata: Partial<FrameMeta> }
   | { type: 'page'; url: string; title?: string; secure?: boolean }
-  | { type: 'status'; status: string; reason?: string };
+  | { type: 'status'; status: string; reason?: string }
+  | { type: 'notice'; message: string; reason?: string };
 export type MouseType = 'mousePressed' | 'mouseReleased' | 'mouseMoved' | 'mouseWheel';
 export type ClientMsg =
   | { type: 'hello'; mode: 'watch' | 'control'; maxWidth: number; maxHeight: number; quality: number; format: 'jpeg' }
@@ -38,6 +39,7 @@ export function parseServerMsg(text: string): ServerMsg | null {
   if (j.type === 'meta' && j.metadata && typeof j.metadata === 'object') return { type: 'meta', seq: num(j.seq), metadata: j.metadata };
   if (j.type === 'page' && typeof j.url === 'string') return { type: 'page', url: j.url, title: typeof j.title === 'string' ? j.title : undefined, secure: typeof j.secure === 'boolean' ? j.secure : undefined };
   if (j.type === 'status' && typeof j.status === 'string') return { type: 'status', status: j.status, reason: typeof j.reason === 'string' ? j.reason : undefined };
+  if (j.type === 'notice' && typeof j.message === 'string') return { type: 'notice', message: j.message, reason: typeof j.reason === 'string' ? j.reason : undefined };
   return null;
 }
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);

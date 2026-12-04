@@ -116,9 +116,10 @@ export type TakeoverAction = 'open' | 'headed' | 'copy' | 'done' | 'cancel' | 'v
 export function takeoverAction(m: Model, t: Takeover, a: TakeoverAction, ctx: Ctx) {
   switch (a) {
     case 'open': {
-      const link = liveLink(m, t);
-      if (ctx.host.ssh && !ctx.host.display) { qr(m, t); toast(m, 'Over SSH there\'s no browser here: scan the code or copy the link.', 'info'); return; }
-      ctx.openUrl(link).then(() => ctx.dispatch((m) => toast(m, 'Opened the takeover page in your browser.', 'ok')), (e) => ctx.dispatch((m) => { qr(m, t); toast(m, `Couldn't open a browser (${errText(e)}). Here is the link.`, 'error'); }));
+      if (ctx.host.ssh && !ctx.host.display) { withLink(m, t, ctx, (m, l) => { qr(m, t, l); toast(m, 'Over SSH there\'s no browser here: scan the code or copy the link.', 'info'); }); return; }
+      withLink(m, t, ctx, (_m, l) => {
+        ctx.openUrl(l.url).then(() => ctx.dispatch((m) => toast(m, 'Opened the takeover page in your browser.', 'ok')), (e) => ctx.dispatch((m) => { qr(m, t, l); toast(m, `Couldn't open a browser (${errText(e)}). Here is the link.`, 'error'); }));
+      });
       return;
     }
     case 'headed': {
@@ -127,7 +128,7 @@ export function takeoverAction(m: Model, t: Takeover, a: TakeoverAction, ctx: Ct
       run(ctx, ctx.api.takeoverHeaded(t.id), (m) => toast(m, 'Opened a browser window on this machine. Press d here when you\'re done.', 'ok'), (m, e) => toast(m, e instanceof ApiError && (e.status === 409 || e.status === 501) ? `No window: ${e.message}` : `Couldn't open a window: ${errText(e)}`, 'error'));
       return;
     }
-    case 'copy': ctx.copy(shareLink(m, t)); qr(m, t); return;
+    case 'copy': withLink(m, t, ctx, (m, l) => { ctx.copy(l.url); qr(m, t, l); }); return;
     case 'view': openViewer(m, ctx, t.agentId, t); return;
     case 'later': m.dismissedTakeovers.add(t.id); toast(m, 'Left waiting. ^p shows it with the approvals.', 'info'); return;
     case 'done': case 'cancel': {
@@ -142,10 +143,25 @@ export function takeoverAction(m: Model, t: Takeover, a: TakeoverAction, ctx: Ct
   }
 }
 
-function qr(m: Model, t: Takeover) {
-  const link = shareLink(m, t);
-  const note = isLoopback(link) ? 'Copied. This link points at this computer (127.0.0.1): a phone can only open it if the server is reachable from it (HOST=0.0.0.0, a tunnel or Tailscale).' : 'Copied to the clipboard. Scan it with your phone\'s camera.';
-  m.overlays.push({ kind: 'qr', title: `Take over ${agentById(m, t.agentId)?.name ?? 'the browser'}`, url: link, note });
+export interface TakeoverLink { url: string; loopbackOnly: boolean; singleUse: boolean }
+
+/**
+ * The link to hand to a person. Servers that keep `liveUrl` credential-free issue a fresh single-use link with
+ * POST …/link (the token is in the URL fragment); older ones put a usable link in liveUrl/shareUrl.
+ */
+function withLink(m: Model, t: Takeover, ctx: Ctx, then: (m: Model, l: TakeoverLink) => void) {
+  const fallback: TakeoverLink = { url: shareLink(m, t), loopbackOnly: false, singleUse: false };
+  run(ctx, ctx.api.takeoverLink(t.id), (m, r) => then(m, r?.url ? { url: r.url, loopbackOnly: !!r.loopbackOnly, singleUse: true } : fallback), (m, e) => {
+    if (e instanceof ApiError && (e.status === 404 || e.status === 405) && (e.status === 405 || /^Route /.test(errText(e)))) then(m, fallback); // an older server: no /link route
+    else if (e instanceof ApiError && e.status === 404) { m.takeovers = m.takeovers.filter((x) => x.id !== t.id); toast(m, 'That takeover had already ended.', 'info'); }
+    else toast(m, `Couldn't get a link: ${errText(e)}`, 'error');
+  });
+}
+
+function qr(m: Model, t: Takeover, l: TakeoverLink) {
+  const here = l.loopbackOnly || isLoopback(l.url);
+  const note = (l.singleUse ? 'Copied. One use, 15 minutes: open it once. ' : 'Copied. ') + (here ? 'It points at the server\'s machine (127.0.0.1): a phone can only open it if the server is reachable from it (Settings → Browser → live view from other devices, a tunnel or Tailscale).' : 'Scan it with your phone\'s camera.');
+  m.overlays.push({ kind: 'qr', title: `Take over ${agentById(m, t.agentId)?.name ?? 'the browser'}`, url: l.url, note });
 }
 
 /** Key on the takeover card under the chat. */

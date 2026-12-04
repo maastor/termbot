@@ -75,16 +75,34 @@ describe('takeover card', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(t.ctx.opened).toEqual(['http://127.0.0.1:7777/takeover/tk1?t=secret']);
   });
+  it('o asks the server for a fresh single-use link (the live URL carries no credential) and opens that', async () => {
+    const link = 'http://127.0.0.1:7777/takeover/tk1#tok-single-use';
+    const t = setup({ responses: { takeoverLink: { path: '/takeover/tk1', url: link, expiresAt: NOW + 900_000, loopbackOnly: true } } });
+    t.request({ liveUrl: '/takeover/tk1' }); t.press('o');
+    await settle(t.ctx); await new Promise((r) => setTimeout(r, 0));
+    expect(t.ctx.calls.find((c) => c.name === 'takeoverLink')?.args).toEqual(['tk1']);
+    expect(t.ctx.opened).toEqual([link]);
+  });
+  it('an older server without /link: the live URL itself is used; an ended takeover says so', async () => {
+    const old = setup({ responses: { takeoverLink: new ApiError(404, 'http_404', 'Route POST:/api/browser/takeovers/tk1/link not found') } });
+    old.request(); old.press('o'); await settle(old.ctx); await new Promise((r) => setTimeout(r, 0));
+    expect(old.ctx.opened).toEqual(['http://127.0.0.1:7777/takeover/tk1?t=secret']);
+    const gone = setup({ responses: { takeoverLink: new ApiError(404, 'not_found', 'Takeover not found') } });
+    gone.request(); gone.press('o'); await settle(gone.ctx);
+    expect(gone.ctx.opened).toEqual([]);
+    expect(gone.m.toast?.text).toMatch(/already ended/);
+    expect(gone.m.takeovers).toEqual([]);
+  });
   it('o over SSH (no display) shows the QR code instead; a failed open falls back to it too', async () => {
     const t = setup();
     t.ctx.host = { display: false, ssh: true };
-    t.request(); t.press('o');
+    t.request(); t.press('o'); await settle(t.ctx);
     expect(t.ctx.opened).toEqual([]);
     expect(t.m.overlays.at(-1)?.kind).toBe('qr');
     const u = setup();
     u.ctx.openFails = 'xdg-open not found';
     u.request(); u.press('o');
-    await new Promise((r) => setTimeout(r, 0));
+    await settle(u.ctx); await new Promise((r) => setTimeout(r, 0));
     expect(u.m.overlays.at(-1)?.kind).toBe('qr');
     expect(u.m.toast?.text).toMatch(/xdg-open not found/);
   });
@@ -105,10 +123,10 @@ describe('takeover card', () => {
     noWindow.request({ headed: false }); noWindow.press('h');
     expect(noWindow.m.toast?.text).toMatch(/can't open a window/);
   });
-  it('c copies the share link and draws a QR code with a phone note', () => {
+  it('c copies the share link and draws a QR code with a phone note', async () => {
     const t = setup();
     t.request({ shareUrl: 'http://192.168.1.20:7777/takeover/tk1?t=secret' });
-    t.press('c');
+    t.press('c'); await settle(t.ctx);
     expect(t.ctx.copied).toEqual(['http://192.168.1.20:7777/takeover/tk1?t=secret']);
     const s = t.screen();
     expect(s).toContain('Take over Shopping');
@@ -116,8 +134,13 @@ describe('takeover card', () => {
     expect(s).toContain('Scan it with your phone');
     t.press('escape');
     // without a share link the loopback link warns that a phone can't reach it
-    const u = setup(); u.request(); u.press('c');
-    expect(u.screen()).toContain('points at this computer');
+    const u = setup(); u.request(); u.press('c'); await settle(u.ctx);
+    expect(u.screen()).toContain('points at the server');
+    // a single-use link from the server says so
+    const v = setup({ responses: { takeoverLink: { url: 'http://127.0.0.1:7777/takeover/tk1#abc', loopbackOnly: true } } });
+    v.request(); v.press('c'); await settle(v.ctx);
+    expect(v.ctx.copied).toEqual(['http://127.0.0.1:7777/takeover/tk1#abc']);
+    expect(v.screen()).toContain('One use, 15 minutes');
   });
   it('d and x tell the server; a 404 means it already ended; esc leaves it for ^p', async () => {
     const t = setup();
