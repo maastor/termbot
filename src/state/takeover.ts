@@ -21,7 +21,7 @@ export function advertises(x: Partial<Health> | Record<string, unknown> | null |
   const o = x as Record<string, any>;
   if (Array.isArray(o.features) && o.features.includes(FEATURE)) return true;
   const c = o.capabilities && typeof o.capabilities === 'object' ? o.capabilities : o;
-  return c.browserTakeover === true || c[FEATURE] === true || (c.browser && typeof c.browser === 'object' && c.browser.takeover === true);
+  return c.browserTakeover === true || c[FEATURE] === true || (!!c.browser && typeof c.browser === 'object' && c.browser.takeover === true);
 }
 
 /** TERMBOT_TAKEOVER=1 forces it on (servers that haven't advertised yet), =0 off. */
