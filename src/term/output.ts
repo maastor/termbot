@@ -70,24 +70,39 @@ export class Output {
     if (!prev) out += `${ESC}0m${ESC}2J`;
     let curStyle = '';
     let curLink = '';
+    const same = (a: Frame['cells'][number] | undefined, b: Frame['cells'][number]) => !!a && a.ch === b.ch && !!a.cont === !!b.cont && styleKey(a.style) === styleKey(b.style);
     for (let y = 0; y < f.rows; y++) {
-      let x = 0;
-      let cursorAt = -1;
-      while (x < f.cols) {
-        const i = y * f.cols + x;
-        const c = f.cells[i];
-        const p = prev?.cells[i];
-        if (prev && p && p.ch === c.ch && p.cont === c.cont && styleKey(p.style) === styleKey(c.style)) { x++; continue; }
-        if (c.cont) { x++; continue; }
-        if (cursorAt !== x) out += `${ESC}${y + 1};${x + 1}H`;
+      const row = y * f.cols;
+      // Redraw one contiguous span per row: from the first to the last changed cell, widened so it never
+      // starts or ends inside a wide character (old or new). Writing into half of a wide character makes
+      // terminals blank the other half, which is how glyphs next to emoji used to vanish.
+      let lo = 0, hi = f.cols - 1;
+      if (prev) {
+        while (lo < f.cols && same(prev.cells[row + lo], f.cells[row + lo])) lo++;
+        if (lo === f.cols) continue;
+        while (hi > lo && same(prev.cells[row + hi], f.cells[row + hi])) hi--;
+        while (lo > 0 && (f.cells[row + lo].cont || prev.cells[row + lo].cont)) lo--;
+        while (hi + 1 < f.cols && (f.cells[row + hi + 1].cont || prev.cells[row + hi + 1].cont)) hi++;
+      }
+      out += `${ESC}${y + 1};${lo + 1}H`;
+      let x = lo;
+      while (x <= hi) {
+        const c = f.cells[row + x];
+        if (c.cont) { out += sgr({}, depth); curStyle = ''; out += ' '; x++; continue; }
         const k = styleKey({ ...c.style, link: undefined });
         if (k !== curStyle) { out += sgr(c.style, depth); curStyle = k; }
         const link = this.caps.links ? c.style.link ?? '' : '';
         if (link !== curLink) { out += `\x1b]8;;${link}\x1b\\`; curLink = link; }
+        const wide = f.cells[row + x + 1]?.cont && x + 1 < f.cols;
+        // Blank the second cell first: if this terminal thinks the grapheme is narrow, no stale glyph remains.
+        if (wide) out += `${ESC}${y + 1};${x + 2}H ${ESC}${y + 1};${x + 1}H`;
         out += c.ch || ' ';
-        const w = f.cells[i + 1]?.cont && x + 1 < f.cols ? 2 : 1;
-        x += w;
-        cursorAt = x;
+        if (wide) {
+          x += 2;
+          // Terminals disagree on emoji widths (VS16, ZWJ, older Unicode tables). Re-anchor the cursor
+          // after every wide grapheme so one disagreement can't shift the rest of the row.
+          if (x <= hi) out += `${ESC}${y + 1};${x + 1}H`;
+        } else x++;
       }
     }
     if (curLink) out += `\x1b]8;;\x1b\\`;

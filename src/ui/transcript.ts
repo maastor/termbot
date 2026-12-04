@@ -99,9 +99,9 @@ function thinking(o: TranscriptOpts): Line {
 }
 
 function renderMessage(m: Message, header: boolean, o: TranscriptOpts): Piece {
+  if (isAgentMessage(m)) return agentCard(m, o);
   if (m.role === 'user') return userBubble(m, o);
   if (m.role === 'tool') return toolCard(m, o);
-  if (isAgentMessage(m)) return agentCard(m, o);
   return assistant(m, header, o);
 }
 

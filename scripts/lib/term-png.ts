@@ -1,3 +1,4 @@
+import { Unicode11Addon } from '@xterm/addon-unicode11';
 /**
  * Terminal capture → PNG. ANSI bytes are replayed into a headless xterm.js (a real terminal emulator),
  * the resulting screen is read cell by cell and drawn as HTML, then Chrome screenshots it.
@@ -29,6 +30,8 @@ export interface Shot { ansi: string; cols: number; rows: number; title?: string
 
 export async function ansiToHtml(s: Shot): Promise<string> {
   const term = new Terminal({ cols: s.cols, rows: s.rows, allowProposedApi: true, scrollback: 0 });
+  term.loadAddon(new Unicode11Addon());
+  term.unicode.activeVersion = '11';
   await new Promise<void>((r) => term.write(s.ansi, () => r()));
   const buf = term.buffer.active;
   const fg0 = s.defaultFg ?? '#d7dcef', bg0 = s.defaultBg ?? '#0e1222';

@@ -1,3 +1,4 @@
+import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,6 +32,8 @@ export class Pty {
   constructor(o: PtyOpts = {}) {
     this.cols = o.cols ?? 140; this.rows = o.rows ?? 40;
     this.term = new Terminal({ cols: this.cols, rows: this.rows, allowProposedApi: true, scrollback: 0 });
+    this.term.loadAddon(new Unicode11Addon());
+    this.term.unicode.activeVersion = '11';
     const cmd = o.cmd ?? ['node', path.join(ROOT, 'bin/grokbot-tui.js'), ...(o.args ?? [])];
     const env: Record<string, string> = { ...process.env as Record<string, string>, TERM: 'xterm-256color', COLORTERM: 'truecolor', LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', GROKBOT_NO_UPDATE_CHECK: '1' };
     delete env.NO_COLOR; delete env.FORCE_COLOR;
