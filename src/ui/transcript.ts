@@ -58,6 +58,7 @@ export function buildTranscript(messages: Message[], o: TranscriptOpts): Transcr
   const blocks: Block[] = [];
   const vis = messages.filter(visible);
   let prev: Message | null = null;
+  let sawAssistant = false;
   for (let i = 0; i < vis.length; i++) {
     const m = vis[i];
     if (!prev || !sameDay(prev.createdAt, m.createdAt)) {
@@ -67,7 +68,10 @@ export function buildTranscript(messages: Message[], o: TranscriptOpts): Transcr
       lines.push([{ text: (o.ascii ? '-' : '─').repeat(side), style: { fg: t.rule || undefined } }, { text: label, style: { fg: t.dim || undefined } }, { text: (o.ascii ? '-' : '─').repeat(Math.max(0, o.width - side - width(label))), style: { fg: t.rule || undefined } }]);
       lines.push([]);
     }
-    const header = isAgentMessage(m) ? false : m.role === 'user' || m.role === 'tool' ? m.role === 'user' : !prev || prev.role === 'user' || m.createdAt - prev.createdAt > 10 * 60_000 || !sameDay(prev.createdAt, m.createdAt);
+    // An assistant header opens each reply: the first assistant message since the last user turn
+    // (tool cards in between don't count), or after a long pause.
+    const header = isAgentMessage(m) ? false : m.role === 'user' || m.role === 'tool' ? m.role === 'user' : !sawAssistant || !prev || m.createdAt - prev.createdAt > 10 * 60_000 || !sameDay(prev.createdAt, m.createdAt);
+    if (m.role === 'user' || isAgentMessage(m)) sawAssistant = false; else if (m.role === 'assistant' && (m.content || m.meta?.streaming)) sawAssistant = true;
     const rec = m.role === 'tool' && m.name === 'send_to_agent' ? o.sentBy?.get(m.id) : undefined;
     const live = (m.role === 'assistant' && !!m.meta?.streaming && o.running) || (m.role === 'tool' && toolStatus(m) === 'running' && !rec) || (!!rec && (rec.status === 'queued' || rec.status === 'running'));
     const key = `${rec ? `${rec.status}|${rec.reply?.length ?? 0}|${rec.updatedAt}|` : ''}${m.id}|${m.content.length}|${m.meta?.status ?? ''}|${m.meta?.streaming ? 1 : 0}|${o.width}|${o.expanded[m.id] ? 1 : 0}|${t.name}|${header ? 1 : 0}|${o.ascii ? 1 : 0}|${m.meta?.reply?.length ?? ''}`;

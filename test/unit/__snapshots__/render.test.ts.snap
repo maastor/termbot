@@ -1,0 +1,340 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`render snapshots > approval overlay and inline approval bar 1`] = `
+"╭────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────╮
+│                                        │    ▄▄▄▀▀▄▄▄                                                                 │
+│  Grok Bot                    2 unread  │   ██▀▀▀██▀▀█                                                   ● connected  │
+│                                        │  █▀▀██▀▀█▀▀▀█  Shopping ★                                                   │
+│      ▄▄▄▀▀▄▄▄           ▄▄▄▄▄▄         │     █▀▀▀▀█     Finds the best price  ⚠ 1 pending approval                   │
+│     ██▀▀▀██▀▀█        ▄▀█▀▀▀▀▀▀▄       │     █▀▀█▀▀     mock                                                         │
+│    █▀▀██▀▀█▀▀▀█       █▀▀███▀███       │     ▀▀▀▀▀▀                                                                  │
+│       █▀▀▀▀█          █▀██▀███▀█       │                                                                             │
+│       █▀▀█▀▀          ███▀▀▀▀███       │── 1 Chat ─ 2 Tasks ─ 3 Routines ─ 4 Memory ─ 5 Skills ─ 6 Files ────────────│
+│       ▀▀▀▀▀▀          ▀▀▀▀▀▀▀▀▀▀       │                                                                             │
+│    ⚠1 Shopping ★       Research        │  ───────────────────────────────── Today ─────────────────────────────────  │
+│                                        │                                                                             │
+│  PERSONAL ORGANIZATION                 │                                                              12:50 PM  You  │
+│                                        │                                    Find me an espresso machine under £400   │
+│  ▄▄▀▀▄▄ Calendar╭─ Pending approvals (1) ──────────────────────────────────────────────────────────╮                 │
+│  █▀▀▀▀█ Dentist │                                                                                  │ ✓ done · 1.2s   │
+│                 │                                                                                  │                 │
+│                 │                                                                                  │                 │
+│                 │                                                                                  │                 │
+│                 │                                                                                  │                 │
+│                 │                                                                                  │                 │
+│                 ╰─────────────────────────────── y approve · n deny · enter open chat · esc close ─╯                 │
+│                                        │                                                                             │
+│                                        │                                                                      bash   │
+│                                        │   echo clean                                                                │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                              12:58 PM  You  │
+│                                        │                                             Which is easiest to clean? 👋   │
+│                                        │                                                                             │
+│                                        │ ╭─ ⚠ Approval needed ─────────────────────────────────────────────────────╮ │
+│                                        │ │ shell: $ ls -la /                                                       │ │
+│                                        │ │ Command touches an absolute path                                        │ │
+│                                        │ ╰──────────────────────────────────────── y approve · n deny · esc later ─╯ │
+│ esc close                                                                                                            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
+`;
+
+exports[`render snapshots > ascii + no colour keeps the layout and uses no box or block glyphs 1`] = `
+"+----------------------------------------------------------------------------------------------------------------------+
+|                                        |    ########                                                                 |
+|  Grok Bot                    2 unread  |   #+oo+%%oo#                                                   * connected  |
+|                                        |  ###%%oo%%###  Shopping *                                                   |
+|      ########           ######         |     #====#     Finds the best price                                         |
+|     #+oo+%%oo#        ##++++++##       |     #@o=@o     mock                                                         |
+|    ###%%oo%%###       #+@o%%@o%#       |     ######                                                                  |
+|       #====#          #*%%%%%%*#       |                                                                             |
+|       #@o=@o          #%%%@@%%%#       |-- 1 Chat - 2 Tasks - 3 Routines - 4 Memory - 5 Skills - 6 Files ------------|
+|       ######          ##########       |                                                                             |
+|     Shopping *         Research        |  --------------------------------- Today ---------------------------------  |
+|                                        |                                                                             |
+|  PERSONAL ORGANIZATION                 |                                                              12:50 PM  You  |
+|                                        |                                    Find me an espresso machine under £400   |
+|    ^^   Calendar             12:00 PM  |                                                                             |
+|  %^%%^% Dentist moved to 14:30      ●  |   > > web_search  espresso under 400                        v done · 1.2s   |
+|                                        |                                                                             |
+|                                        |  Shopping  12:50 PM · grok-4                                                |
+|                                        |  Here are three:                                                            |
+|                                        |                                                                             |
+|                                        |   * Sage Bambino Plus · £299                                                |
+|                                        |   * De'Longhi Dedica · £199                                                 |
+|                                        |                                                                             |
+|                                        |                                                                      bash   |
+|                                        |   echo clean                                                                |
+|                                        |                                                                             |
+|                                        |                                                                             |
+|                                        |                                                              12:58 PM  You  |
+|                                        |                                             Which is easiest to clean? 👋   |
+|                                        |                                                                             |
+|                                        |                                                                             |
+|                                        | +-------------------------------------------------------------------------+ |
+|                                        | | Message Shopping                                                        | |
+|                                        | +---------------------------------------------- enter send · ^j new line -+ |
+| esc bots · ^r run code · ^o editor · ^x image · ^g attach pane · ^k commands                                         |
++----------------------------------------------------------------------------------------------------------------------+"
+`;
+
+exports[`render snapshots > bot list only (nothing open) 1`] = `
+"╭────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────╮
+│                                        │                                                                             │
+│  Grok Bot                    2 unread  │                                                                             │
+│                                        │                                                                             │
+│      ▄▄▄▀▀▄▄▄           ▄▄▄▄▄▄         │                                                                             │
+│     ██▀▀▀██▀▀█        ▄▀█▀▀▀▀▀▀▄       │                                                                             │
+│    █▀▀██▀▀█▀▀▀█       █▀▀███▀███       │                                                                             │
+│       █▀▀▀▀█          █▀██▀███▀█       │                                                                             │
+│       █▀▀█▀▀          ███▀▀▀▀███       │                                                                             │
+│       ▀▀▀▀▀▀          ▀▀▀▀▀▀▀▀▀▀       │                                                                             │
+│     Shopping  ★        Research        │                                                                             │
+│                                        │                                   ▄▄▄▄▄▄                                    │
+│  PERSONAL ORGANIZATION                 │                                 ▄▀█▀▀▀▀▀▀▄                                  │
+│                                        │                                 █▀█▀███▀██                                  │
+│  ▄▄▀▀▄▄ Calendar             12:00 PM  │                                 █▀██▀███▀█                                  │
+│  █▀▀▀▀█ Dentist moved to 14:30      ●  │                                 ███▀▀▀▀███                                  │
+│                                        │                                 ▀▀▀▀▀▀▀▀▀▀                                  │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                        Pick a bot to start chatting                         │
+│                                        │          enter opens the highlighted bot · ^k for everything else           │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│ enter open · / filter · n new · p pin · s section · ^g attach pane · ^k commands · ? help                            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
+`;
+
+exports[`render snapshots > bot-to-bot cards: outgoing, incoming and reply 1`] = `
+"╭────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────╮
+│                                        │     ▄▄▄▄▄▄                                                                  │
+│  Grok Bot                    2 unread  │   ▄▀█▀▀▀▀▀▀▄                                                   ● connected  │
+│                                        │   █▀▀███▀███   Research                                                     │
+│      ▄▄▄▀▀▄▄▄           ▄▄▄▄▄▄         │   █▀██▀███▀█   Research bot                                                 │
+│     ██▀▀▀██▀▀█        ▄▀█▀▀▀▀▀▀▄       │   ███▀▀▀▀███   mock                                                         │
+│    █▀▀██▀▀█▀▀▀█       █▀▀███▀███       │   ▀▀▀▀▀▀▀▀▀▀                                                                │
+│       █▀▀▀▀█          █▀██▀███▀█       │                                                                             │
+│       █▀▀█▀▀          ███▀▀▀▀███       │── 1 Chat ─ 2 Tasks ─ 3 Routines ─ 4 Memory ─ 5 Skills ─ 6 Files ────────────│
+│       ▀▀▀▀▀▀          ▀▀▀▀▀▀▀▀▀▀       │                                                                             │
+│     Shopping ★         Research        │  ───────────────────────────────── Today ─────────────────────────────────  │
+│                                        │                                                                             │
+│  PERSONAL ORGANIZATION                 │                                                              11:43 AM  You  │
+│                                        │                                           ask Shopping: cheapest Bambino?   │
+│  ▄▄▀▀▄▄ Calendar             12:00 PM  │                                                                             │
+│  █▀▀▀▀█ Dentist moved to 14:30      ●  │  ▎ ▄▀██▀▄ Research → Shopping                         ✓ replied  12:59 PM   │
+│                                        │  ▎ █▀██▀█ cheapest Bambino?                                                 │
+│                                        │  ▎        ▸ reply from Shopping  £279 at Currys                             │
+│                                        │  ▎                                                                          │
+│                                        │                                                                             │
+│                                        │  ▎ ▄▀██▀▄ Reply from Shopping                         ✓ replied  11:42 AM   │
+│                                        │  ▎  █▀▀█  £279 at Currys                                                    │
+│                                        │  ▎                                                                          │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │ ╭─────────────────────────────────────────────────────────────────────────╮ │
+│                                        │ │ Message Research                                                        │ │
+│                                        │ ╰────────────────────────────────────────────── enter send · ^j new line ─╯ │
+│ esc bots · ^r run code · ^o editor · ^x image · ^g attach pane · ^k commands                                         │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
+`;
+
+exports[`render snapshots > can't-reach and first-run screens 1`] = `
+"╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                        ▄▄▄▄▄▄                                                        │
+│                                                      ▄▀█▀▀▀▀▀▀▄                                                      │
+│                                                      █▀▀███▀███                                                      │
+│                                                      █▀██▀███▀█                                                      │
+│                                                      ███▀▀▀▀███                                                      │
+│                                                      ▀▀▀▀▀▀▀▀▀▀                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                    Can't reach Grok Bot at http://127.0.0.1:7777                                     │
+│                                                                                                                      │
+│                                                  connection refused                                                  │
+│                                                                                                                      │
+│                          Is the server running? Start it with \`npm start\` in local-grokbot.                          │
+│                                                                                                                      │
+│                                 Retrying in 4s   r retry now · s server URL · q quit                                 │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
+`;
+
+exports[`render snapshots > command palette 1`] = `
+"╭────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────╮
+│                                        │                                                                             │
+│  Grok Bot                    2 unread  │                                                                             │
+│                                        │                                                                             │
+│      ▄▄▄▀▀▄▄▄         ╭─ Commands ───────────────────────────────────────────────────────────╮                       │
+│     ██▀▀▀██▀▀█        │ ❯ res                                                                │                       │
+│    █▀▀██▀▀█▀▀▀█       │──────────────────────────────────────────────────────────────────────│                       │
+│       █▀▀▀▀█          │                                                                      │                       │
+│       █▀▀█▀▀          │                                                                      │                       │
+│       ▀▀▀▀▀▀          │                                                                      │                       │
+│     Shopping  ★       │                                                                      │                       │
+│                       ╰───────────────────────────────────────── ↑↓ · enter run · esc close ─╯                       │
+│  PERSONAL ORGANIZATION                 │                                 ▄▀█▀▀▀▀▀▀▄                                  │
+│                                        │                                 █▀█▀███▀██                                  │
+│  ▄▄▀▀▄▄ Calendar             12:00 PM  │                                 █▀██▀███▀█                                  │
+│  █▀▀▀▀█ Dentist moved to 14:30      ●  │                                 ███▀▀▀▀███                                  │
+│                                        │                                 ▀▀▀▀▀▀▀▀▀▀                                  │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                        Pick a bot to start chatting                         │
+│                                        │          enter opens the highlighted bot · ^k for everything else           │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│ esc close                                                                                                            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
+`;
+
+exports[`render snapshots > help overlay 1`] = `
+"╭────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────╮
+│              ╭─ Keyboard shortcuts ───────────────────────────────────────────────────────────────────╮              │
+│  Grok Bot    │                                                                                        │ ● connected  │
+│              │ Everywhere                                                                             │              │
+│      ▄▄▄▀▀▄▄▄│   ^c          Stop the reply / clear input / quit (twice)                              │              │
+│     ██▀▀▀██▀▀│   ^k          Command palette (also : when not typing)                                 │              │
+│    █▀▀██▀▀█▀▀│   ^p          Pending approvals (all bots)                                             │              │
+│       █▀▀▀▀█ │   ^g          Attach pane: tool output and tasks of this bot                           │              │
+│       █▀▀█▀▀ │   ^t          Switch theme (navy / light / high contrast)                              │s ────────────│
+│       ▀▀▀▀▀▀ │   tab         Next pane                                                                │              │
+│     Shopping │   S-tab       Previous pane                                                            │────────────  │
+│              │   :           Command palette                                                          │              │
+│  PERSONAL ORG│   ?           This help                                                                │2:50 PM  You  │
+│              │   1–7         Chat, Tasks, Routines, Memory, Skills, Files, Settings                   │ under £400   │
+│  ▄▄▀▀▄▄ Calen│                                                                                        │              │
+│  █▀▀▀▀█ Denti│ Bots list                                                                              │done · 1.2s   │
+│              │   ↑↓ jk       Move                                                                     │              │
+│              │   ←→ hl       Move in the pinned grid                                                  │              │
+│              │   enter       Open chat                                                                │              │
+│              │   /           Filter bots                                                              │              │
+│              │   g G         First / last bot                                                         │              │
+│              │   n           New bot                                                                  │              │
+│              │   e           Edit bot (name, title, emoji, colour, prompt)                            │              │
+│              │   r           Rename bot                                                               │       bash   │
+│              │   x           Delete bot                                                               │              │
+│              │   p           Pin / unpin                                                              │              │
+│              │   *           Make primary (★)                                                         │              │
+│              │   s           Move to section                                                          │2:58 PM  You  │
+│              │                                                                                        │o clean? 👋   │
+│              │ Chat transcript                                                                        │              │
+│              │   esc         Back to bots                                                             │              │
+│              │   ↑↓ jk       Scroll                                                                   │────────────╮ │
+│              │   pgup pgdn   Page                                                                     │            │ │
+│              │   ^u ^d       Half page                                                                │j new line ─╯ │
+│ esc close    ╰──────────────────────────────────────────────────────────────── ↑↓ scroll · esc close ─╯              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
+`;
+
+exports[`render snapshots > main view with grid, sections, unread and an open chat 1`] = `
+"╭────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────╮
+│                                        │    ▄▄▄▀▀▄▄▄                                                                 │
+│  Grok Bot                    2 unread  │   ██▀▀▀██▀▀█                                                   ● connected  │
+│                                        │  █▀▀██▀▀█▀▀▀█  Shopping ★                                                   │
+│      ▄▄▄▀▀▄▄▄           ▄▄▄▄▄▄         │     █▀▀▀▀█     Finds the best price                                         │
+│     ██▀▀▀██▀▀█        ▄▀█▀▀▀▀▀▀▄       │     █▀▀█▀▀     mock                                                         │
+│    █▀▀██▀▀█▀▀▀█       █▀▀███▀███       │     ▀▀▀▀▀▀                                                                  │
+│       █▀▀▀▀█          █▀██▀███▀█       │                                                                             │
+│       █▀▀█▀▀          ███▀▀▀▀███       │── 1 Chat ─ 2 Tasks ─ 3 Routines ─ 4 Memory ─ 5 Skills ─ 6 Files ────────────│
+│       ▀▀▀▀▀▀          ▀▀▀▀▀▀▀▀▀▀       │                                                                             │
+│     Shopping ★         Research        │  ───────────────────────────────── Today ─────────────────────────────────  │
+│                                        │                                                                             │
+│  PERSONAL ORGANIZATION                 │                                                              12:50 PM  You  │
+│                                        │                                    Find me an espresso machine under £400   │
+│  ▄▄▀▀▄▄ Calendar             12:00 PM  │                                                                             │
+│  █▀▀▀▀█ Dentist moved to 14:30      ●  │   ▸ ⌕ web_search  espresso under 400                        ✓ done · 1.2s   │
+│                                        │                                                                             │
+│                                        │  Shopping  12:50 PM · grok-4                                                │
+│                                        │  Here are three:                                                            │
+│                                        │                                                                             │
+│                                        │   • Sage Bambino Plus · £299                                                │
+│                                        │   • De'Longhi Dedica · £199                                                 │
+│                                        │                                                                             │
+│                                        │                                                                      bash   │
+│                                        │   echo clean                                                                │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                              12:58 PM  You  │
+│                                        │                                             Which is easiest to clean? 👋   │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │ ╭─────────────────────────────────────────────────────────────────────────╮ │
+│                                        │ │ Message Shopping                                                        │ │
+│                                        │ ╰────────────────────────────────────────────── enter send · ^j new line ─╯ │
+│ esc bots · ^r run code · ^o editor · ^x image · ^g attach pane · ^k commands                                         │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
+`;
+
+exports[`render snapshots > narrow terminal shows one pane 1`] = `
+"╭────────────────────────────────────────────────────────────────────╮
+│                                                       ● connected  │
+│  ▄▀██▀▄  Shopping ★                                                │
+│   █▀▀█   Finds the best price                                      │
+│── 1 Chat ─ 2 Tasks ─ 3 Routines ─ 4 Memory ─ 5 Skills ─ 6 Files ───│
+│   ▸ ⌕ web_search  espresso under 400               ✓ done · 1.2s   │
+│                                                                    │
+│  Shopping  12:50 PM · grok-4                                       │
+│  Here are three:                                                   │
+│                                                                    │
+│   • Sage Bambino Plus · £299                                       │
+│   • De'Longhi Dedica · £199                                        │
+│                                                                    │
+│                                                             bash   │
+│   echo clean                                                       │
+│                                                                    │
+│                                                                    │
+│                                                     12:58 PM  You  │
+│                                    Which is easiest to clean? 👋   │
+│ ╭────────────────────────────────────────────────────────────────╮ │
+│ │ Message Shopping                                               │ │
+│ ╰───────────────────────────────────── enter send · ^j new line ─╯ │
+│ esc bots · ^r run code · ^o editor · ^x image · ^g attach pane     │
+╰────────────────────────────────────────────────────────────────────╯"
+`;

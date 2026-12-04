@@ -304,7 +304,7 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
   f.line(tx, ty + 1, clipLine(sub, r.w - (tx - r.x) - 2));
   if (big) {
     const h = m.conn.health;
-    if (h) f.text(tx, ty + 2, truncate(`${h.provider}${h.model ? ` · ${h.model}` : ''}`, r.w - (tx - r.x) - 2), { fg: C(t.faint) });
+    if (h) f.text(tx, ty + 2, truncate(`${h.provider}${h.model && h.model !== h.provider ? ` · ${h.model}` : ''}`, r.w - (tx - r.x) - 2), { fg: C(t.faint) });
   }
 }
 

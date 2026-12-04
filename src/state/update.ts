@@ -299,7 +299,7 @@ export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
       if (i >= 0) m.agentMessages[i] = r; else m.agentMessages.push(r);
       if (m.agentMessages.length > 2000) m.agentMessages.splice(0, m.agentMessages.length - 2000);
       // Pings: incoming message for a bot that isn't open; a reply that arrived for the sender.
-      const ping = (id: string) => { if (id === m.openId && m.termFocused) markAgentRead(m, id, ctx); else run(ctx, ctx.api.agentUnread(), (m, u) => { m.agentUnread = u; }, () => {}); };
+      const ping = (id: string) => { if (id === m.openId && m.termFocused) markAgentRead(m, id, ctx); else { m.agentUnread[id] = (m.agentUnread[id] ?? 0) + 1; run(ctx, ctx.api.agentUnread(), (m, u) => { m.agentUnread = u; }, () => {}); } }; // optimistic, then server truth
       if (e.type === 'agent_message.created' && r.readAt == null) ping(r.toAgentId);
       if (e.type === 'agent_message.updated' && r.replyMessageId && r.replyReadAt == null) ping(r.fromAgentId);
       break;
@@ -906,6 +906,9 @@ function inputKey(m: Model, k: Key, a: Action | null, ctx: Ctx) {
     history(m, k.id === 'up' ? -1 : 1);
     return;
   }
+  // "end to jump down" (shown under a scrolled transcript) works from the composer once the cursor is
+  // already at the end of the text, so it never fights normal line editing.
+  if ((k.id === 'end' || k.id === 'ctrl+end') && (k.id === 'ctrl+end' || m.input.cursor === m.input.text.length)) return chatAction(m, 'bottom', ctx);
   const e = editKey(m.input, k.id, k.text, true);
   if (e) { m.input = e; m.histIdx = null; }
 }

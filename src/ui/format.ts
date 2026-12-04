@@ -59,7 +59,9 @@ export function toolSummary(name: string, args: any): string {
     case 'spawn_task': return a.title ?? '';
     case 'load_skill': case 'save_skill': return a.name ?? '';
     case 'create_routine': return `${a.name ?? ''} · ${a.cron ?? ''}`;
-    case 'send_to_agent': return `→ ${a.agent ?? a.to ?? a.agentId ?? ''}: ${a.message ?? a.content ?? ''}`;
+    case 'send_to_agent': return `→ ${a.target_id ?? a.target ?? a.agent ?? a.to ?? a.agentId ?? ''}: ${a.message ?? a.content ?? ''}`;
+    case 'read_agent_transcript': return `${a.target_id ?? ''}`;
+    case 'list_agents': return '';
     default: return Object.values(a).map((v) => (typeof v === 'string' ? v : JSON.stringify(v))).join(' ').slice(0, 200);
   }
 }
