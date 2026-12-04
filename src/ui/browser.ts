@@ -75,7 +75,7 @@ export function drawViewer(f: Frame, m: Model) {
   // footer
   f.fill(g.footer, bar);
   const keys = footerKeys(m);
-  f.line(1, g.footer.y, keys.flatMap(([k, d], i) => [{ text: `${i ? ' · ' : ''}${k}`, style: { ...bar, fg: C(t.strong), bold: true } }, { text: ` ${d}`, style: { ...bar, fg: C(t.dim) } }]), m.cols - 2);
+  f.line(1, g.footer.y, keys.flatMap(([k, d], i) => [{ text: `${i ? ' · ' : ''}${k}`, style: { ...bar, fg: C(t.strong), bold: true } }, { text: k ? ` ${d}` : d, style: { ...bar, fg: C(t.dim) } }]), m.cols - 2);
 }
 
 export function footerKeys(m: Model): [string, string][] {
