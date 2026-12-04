@@ -1,12 +1,12 @@
 {
-  "name": "local-grokbot-tui",
+  "name": "termbot",
   "version": "0.1.0",
   "private": true,
   "description": "Terminal client for local-grokbot: pixel-art bots, streaming chat, approvals, tasks, routines, memory, skills and files.",
   "type": "module",
   "license": "MIT",
   "bin": {
-    "grokbot-tui": "bin/grokbot-tui.js"
+    "termbot": "bin/termbot.js"
   },
   "engines": {
     "node": ">=22.13"
@@ -18,7 +18,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "dev": "tsx src/cli.ts",
-    "start": "node bin/grokbot-tui.js",
+    "start": "node bin/termbot.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:integration": "vitest run -c vitest.integration.config.ts",

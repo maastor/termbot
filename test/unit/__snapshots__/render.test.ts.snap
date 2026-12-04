@@ -3,7 +3,7 @@
 exports[`render snapshots > approval overlay and inline approval bar 1`] = `
 "╭────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────╮
 │                                        │    ▄▄▄▀▀▄▄▄                                                                 │
-│  Grok Bot                    2 unread  │   ██▀▀▀██▀▀█                                                   ● connected  │
+│  termBot                     2 unread  │   ██▀▀▀██▀▀█                                                   ● connected  │
 │                                        │  █▀▀██▀▀█▀▀▀█  Shopping ★                                                   │
 │      ▄▄▄▀▀▄▄▄           ▄▄▄▄▄▄         │     █▀▀▀▀█     Finds the best price  ⚠ 1 pending approval                   │
 │     ██▀▀▀██▀▀█        ▄▀█▀▀▀▀▀▀▄       │     █▀▀█▀▀     mock                                                         │
@@ -42,7 +42,7 @@ exports[`render snapshots > approval overlay and inline approval bar 1`] = `
 exports[`render snapshots > ascii + no colour keeps the layout and uses no box or block glyphs 1`] = `
 "+----------------------------------------------------------------------------------------------------------------------+
 |                                        |    ########                                                                 |
-|  Grok Bot                    2 unread  |   #+oo+%%oo#                                                   * connected  |
+|  termBot                     2 unread  |   #+oo+%%oo#                                                   * connected  |
 |                                        |  ###%%oo%%###  Shopping *                                                   |
 |      ########           ######         |     #====#     Finds the best price                                         |
 |     #+oo+%%oo#        ##++++++##       |     #@o=@o     mock                                                         |
@@ -81,7 +81,7 @@ exports[`render snapshots > ascii + no colour keeps the layout and uses no box o
 exports[`render snapshots > bot list only (nothing open) 1`] = `
 "╭────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────╮
 │                                        │                                                                             │
-│  Grok Bot                    2 unread  │                                                                             │
+│  termBot                     2 unread  │                                                                             │
 │                                        │                                                                             │
 │      ▄▄▄▀▀▄▄▄           ▄▄▄▄▄▄         │                                                                             │
 │     ██▀▀▀██▀▀█        ▄▀█▀▀▀▀▀▀▄       │                                                                             │
@@ -120,7 +120,7 @@ exports[`render snapshots > bot list only (nothing open) 1`] = `
 exports[`render snapshots > bot-to-bot cards: outgoing, incoming and reply 1`] = `
 "╭────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────╮
 │                                        │     ▄▄▄▄▄▄                                                                  │
-│  Grok Bot                    2 unread  │   ▄▀█▀▀▀▀▀▀▄                                                   ● connected  │
+│  termBot                     2 unread  │   ▄▀█▀▀▀▀▀▀▄                                                   ● connected  │
 │                                        │   █▀▀███▀███   Research                                                     │
 │      ▄▄▄▀▀▄▄▄           ▄▄▄▄▄▄         │   █▀██▀███▀█   Research bot                                                 │
 │     ██▀▀▀██▀▀█        ▄▀█▀▀▀▀▀▀▄       │   ███▀▀▀▀███   mock                                                         │
@@ -173,7 +173,7 @@ exports[`render snapshots > can't-reach and first-run screens 1`] = `
 │                                                      ▀▀▀▀▀▀▀▀▀▀                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
-│                                    Can't reach Grok Bot at http://127.0.0.1:7777                                     │
+│                                  Can't reach local-grokbot at http://127.0.0.1:7777                                  │
 │                                                                                                                      │
 │                                                  connection refused                                                  │
 │                                                                                                                      │
@@ -198,7 +198,7 @@ exports[`render snapshots > can't-reach and first-run screens 1`] = `
 exports[`render snapshots > command palette 1`] = `
 "╭────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────╮
 │                                        │                                                                             │
-│  Grok Bot                    2 unread  │                                                                             │
+│  termBot                     2 unread  │                                                                             │
 │                                        │                                                                             │
 │      ▄▄▄▀▀▄▄▄         ╭─ Commands ───────────────────────────────────────────────────────────╮                       │
 │     ██▀▀▀██▀▀█        │ ❯ res                                                                │                       │
@@ -237,7 +237,7 @@ exports[`render snapshots > command palette 1`] = `
 exports[`render snapshots > help overlay 1`] = `
 "╭────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────╮
 │              ╭─ Keyboard shortcuts ───────────────────────────────────────────────────────────────────╮              │
-│  Grok Bot    │                                                                                        │ ● connected  │
+│  termBot     │                                                                                        │ ● connected  │
 │              │ Everywhere                                                                             │              │
 │      ▄▄▄▀▀▄▄▄│   ^c          Stop the reply / clear input / quit (twice)                              │              │
 │     ██▀▀▀██▀▀│   ^k          Command palette (also : when not typing)                                 │              │
@@ -276,7 +276,7 @@ exports[`render snapshots > help overlay 1`] = `
 exports[`render snapshots > main view with grid, sections, unread and an open chat 1`] = `
 "╭────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────╮
 │                                        │    ▄▄▄▀▀▄▄▄                                                                 │
-│  Grok Bot                    2 unread  │   ██▀▀▀██▀▀█                                                   ● connected  │
+│  termBot                     2 unread  │   ██▀▀▀██▀▀█                                                   ● connected  │
 │                                        │  █▀▀██▀▀█▀▀▀█  Shopping ★                                                   │
 │      ▄▄▄▀▀▄▄▄           ▄▄▄▄▄▄         │     █▀▀▀▀█     Finds the best price                                         │
 │     ██▀▀▀██▀▀█        ▄▀█▀▀▀▀▀▀▄       │     █▀▀█▀▀     mock                                                         │

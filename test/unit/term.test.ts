@@ -145,6 +145,6 @@ describe('caps', () => {
   });
   it('turns hyperlinks off under tmux unless asked', () => {
     expect(detectCaps({ TERM: 'tmux-256color', TMUX: '/tmp/x', LANG: 'en_US.UTF-8' }).links).toBe(false);
-    expect(detectCaps({ TERM: 'tmux-256color', TMUX: '/tmp/x', GROKBOT_LINKS: '1', LANG: 'en_US.UTF-8' }).links).toBe(true);
+    expect(detectCaps({ TERM: 'tmux-256color', TMUX: '/tmp/x', TERMBOT_LINKS: '1', LANG: 'en_US.UTF-8' }).links).toBe(true);
   });
 });

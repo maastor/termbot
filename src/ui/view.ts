@@ -156,7 +156,7 @@ function drawBots(f: Frame, m: Model, r: Rect, L: Layout) {
     f.text(inner.x + 2, inner.y + 1, q || 'filter bots…', q ? { fg: C(t.strong) } : { fg: C(t.faint) }, inner.w - 2);
     if (m.filter.active) f.cursor = { x: inner.x + 2 + width(q.slice(0, m.filter.text.cursor)), y: inner.y + 1 };
   } else {
-    f.text(inner.x, inner.y + 1, 'Grok Bot', { fg: C(t.strong), bold: true });
+    f.text(inner.x, inner.y + 1, 'termBot', { fg: C(t.strong), bold: true });
     const right = total ? `${total} unread` : L.single ? connLabel(m).text : '';
     if (right) f.text(inner.x + inner.w - width(right), inner.y + 1, right, total ? { fg: C(t.dim) } : { fg: C(connLabel(m).color) });
   }
@@ -477,7 +477,7 @@ function connectionScreen(f: Frame, m: Model) {
   const say = (s: string, st: Style, center = true) => { for (const l of wrap([{ text: s, style: st }], w)) { f.line(center ? Math.floor((m.cols - lineWidth(l)) / 2) : x, y++, l, w); } };
   const busy = m.conn.state === 'connecting' || m.conn.state === 'discovering';
   if (busy) {
-    say(m.conn.state === 'discovering' ? 'Looking for Grok Bot on this computer…' : `Connecting to ${m.conn.url}…`, { fg: C(t.strong), bold: true });
+    say(m.conn.state === 'discovering' ? 'Looking for local-grokbot on this computer…' : `Connecting to ${m.conn.url}…`, { fg: C(t.strong), bold: true });
     return;
   }
   if (m.conn.state === 'incompatible') {
@@ -488,13 +488,13 @@ function connectionScreen(f: Frame, m: Model) {
   }
   const secs = m.conn.nextRetryAt ? Math.max(0, Math.ceil((m.conn.nextRetryAt - m.now) / 1000)) : 0;
   if (m.firstRun) {
-    say('Welcome to Grok Bot for the terminal', { fg: C(t.strong), bold: true }); y++;
+    say('Welcome to termBot', { fg: C(t.strong), bold: true }); y++;
     say("This app is a client for local-grokbot, and it couldn't find one running on this computer.", { fg: C(t.fg) }); y++;
     const steps = ['1. Start the server:  cd local-grokbot && npm install && npm start', '2. It listens on http://127.0.0.1:7777 by default; this screen connects as soon as it is up.', `3. Running it elsewhere? Press s to enter its URL (saved to your config).`];
     for (const s of steps) say(s, { fg: C(t.dim) }, false);
     y++;
   } else {
-    say(`Can't reach Grok Bot at ${m.conn.url}`, { fg: C(t.err), bold: true }); y++;
+    say(`Can't reach local-grokbot at ${m.conn.url}`, { fg: C(t.err), bold: true }); y++;
     if (m.conn.error) say(m.conn.error, { fg: C(t.fg) });
     y++;
     say('Is the server running? Start it with `npm start` in local-grokbot.', { fg: C(t.dim) });

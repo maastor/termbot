@@ -1,3 +1,4 @@
+import { envVar } from './env.js';
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 import { Api, cmpVersion, MIN_SERVER } from './api/client.js';
@@ -5,16 +6,16 @@ import { runApp } from './app.js';
 import { DEFAULT_CONFIG, loadConfig, type Config } from './config.js';
 import { DEFAULT_URL, discover, isGrokbotHealth } from './discover.js';
 import { Logger } from './log.js';
-import { paths } from './paths.js';
+import { migrateLegacyDirs, paths } from './paths.js';
 import { detectCaps, type Caps } from './term/caps.js';
 import { VERSION } from './version.js';
 
-export const HELP = `grokbot-tui ${VERSION} — terminal client for local-grokbot
+export const HELP = `termBot ${VERSION} — terminal client for local-grokbot
 
 Usage
-  grokbot-tui [options]          open the app
-  grokbot-tui doctor [options]   check the terminal, config and server; exit 1 on problems
-  grokbot-tui --help | --version
+  termbot [options]              open the app
+  termbot doctor [options]       check the terminal, config and server; exit 1 on problems
+  termbot --help | --version
 
 Options
   -s, --server <url>     server URL (default: discover on 127.0.0.1:7777–7787)
@@ -32,10 +33,10 @@ Options
   -v, --version          print the version
 
 Environment
-  GROKBOT_URL            server URL (same as --server)
+  TERMBOT_URL            server URL (same as --server)
   NO_COLOR, COLORTERM    colour detection
-  GROKBOT_TUI_HOME       keep config, state and log in this one folder
-  GROKBOT_NO_UPDATE_CHECK=1, CI   disable the update check
+  TERMBOT_HOME           keep config, state and log in this one folder
+  TERMBOT_NO_UPDATE_CHECK=1, CI   disable the update check
   VISUAL / EDITOR, PAGER used by ^o
 
 Files
@@ -59,11 +60,12 @@ export function parse(argv: string[], env: NodeJS.ProcessEnv = process.env): Par
       config: { type: 'string' }, 'log-level': { type: 'string' }, help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' }, perf: { type: 'boolean' },
     },
   });
+  const legacy = migrateLegacyDirs(env);
   const p = paths(env);
   const configFile = values.config ?? p.config;
   const loaded = loadConfig(configFile);
   const cfg: Config = { ...loaded.config };
-  const warnings = [...loaded.warnings];
+  const warnings = [...loaded.warnings, ...legacy.map((f) => `Copied settings from the old grokbot-tui folder to ${f}.`)];
   if (values.theme) { if (['navy', 'light', 'contrast'].includes(values.theme)) cfg.theme = values.theme as Config['theme']; else throw new UsageError(`Unknown theme "${values.theme}" (navy, light or contrast).`); }
   if (values['no-mouse']) cfg.mouse = false;
   if (values['no-update-check']) cfg.updateCheck = false;
@@ -78,7 +80,7 @@ export function parse(argv: string[], env: NodeJS.ProcessEnv = process.env): Par
   if (values.ascii) over.unicode = false;
   if (cfg.links === 'off') over.links = false; else if (cfg.links === 'on') over.links = true;
   const caps = detectCaps(env, over);
-  let url = values.server ?? env.GROKBOT_URL ?? (cfg.server || null);
+  let url = values.server ?? envVar(env, 'URL') ?? (cfg.server || null);
   if (url) {
     if (!/^https?:\/\//i.test(url)) url = `http://${url}`;
     try { new URL(url); } catch { throw new UsageError(`Not a valid server URL: ${url}`); }
@@ -97,7 +99,7 @@ export async function doctor(p: Parsed, out: (s: string) => void = (s) => proces
     if (status === 'fail') fail++; if (status === 'warn') warn++;
     out(`${status === 'ok' ? '✓' : status === 'warn' ? '!' : '✗'} ${name.padEnd(10)} ${detail}${fix ? `\n             → ${fix}` : ''}`);
   };
-  out(`grokbot-tui ${VERSION} doctor\n`);
+  out(`termBot ${VERSION} doctor\n`);
   const major = Number(process.versions.node.split('.')[0]);
   line(major >= 22 ? 'ok' : 'fail', 'node', `v${process.versions.node}`, major >= 22 ? undefined : 'Install Node.js 22.13 or newer.');
   const tty = process.stdout.isTTY;
@@ -105,12 +107,12 @@ export async function doctor(p: Parsed, out: (s: string) => void = (s) => proces
   const c = p.caps;
   line(c.color ? 'ok' : 'warn', 'colour', c.color === 24 ? 'truecolor' : c.color === 256 ? '256 colours' : c.color === 16 ? '16 colours' : 'none (NO_COLOR)', c.color && c.color < 24 ? 'Set COLORTERM=truecolor if your terminal supports it, for the best avatars.' : undefined);
   line(c.unicode ? 'ok' : 'warn', 'unicode', c.unicode ? 'UTF-8' : 'no UTF-8 locale: ASCII mode', c.unicode ? undefined : 'Set LANG=en_US.UTF-8 (or similar).');
-  if (c.tmux) line('ok', 'tmux', 'detected: links off unless GROKBOT_LINKS=1; copy/notify use passthrough', 'In tmux ≥ 3.3: set -g allow-passthrough on; set -g set-clipboard on; set -ga terminal-features "*:hyperlinks"');
+  if (c.tmux) line('ok', 'tmux', 'detected: links off unless TERMBOT_LINKS=1; copy/notify use passthrough', 'In tmux ≥ 3.3: set -g allow-passthrough on; set -g set-clipboard on; set -ga terminal-features "*:hyperlinks"');
   const pp = paths();
   line(fs.existsSync(p.configFile) ? 'ok' : 'ok', 'config', fs.existsSync(p.configFile) ? `${p.configFile}` : `${p.configFile} (not created yet; defaults)`);
   for (const w of p.warnings) line('warn', 'config', w);
   try { fs.mkdirSync(pp.stateDir, { recursive: true }); fs.accessSync(pp.stateDir, fs.constants.W_OK); line('ok', 'state', pp.stateDir); }
-  catch { line('fail', 'state', `${pp.stateDir} is not writable`, 'Fix the folder permissions or set GROKBOT_TUI_HOME.'); }
+  catch { line('fail', 'state', `${pp.stateDir} is not writable`, 'Fix the folder permissions or set TERMBOT_HOME.'); }
   let url = p.url;
   if (!url) { url = await discover(); if (url) line('ok', 'discover', `found ${url}`); else { line('fail', 'server', `no server on 127.0.0.1:7777–7787`, 'Start it: cd local-grokbot && npm start (or pass --server URL).'); url = null; } }
   if (url) {
@@ -156,13 +158,13 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   let p: Parsed;
   try { p = parse(argv); }
   catch (e: any) {
-    if (e instanceof UsageError || e?.code?.startsWith?.('ERR_PARSE_ARGS')) { process.stderr.write(`grokbot-tui: ${e.message}\nTry grokbot-tui --help\n`); return 2; }
+    if (e instanceof UsageError || e?.code?.startsWith?.('ERR_PARSE_ARGS')) { process.stderr.write(`termbot: ${e.message}\nTry termbot --help\n`); return 2; }
     throw e;
   }
   if (p.cmd === 'help') { process.stdout.write(HELP); return 0; }
   if (p.cmd === 'version') { process.stdout.write(`${VERSION}\n`); return 0; }
   if (p.cmd === 'doctor') return doctor(p);
-  if (!process.stdin.isTTY || !process.stdout.isTTY) { process.stderr.write('grokbot-tui needs an interactive terminal. Try `grokbot-tui doctor` to check the setup.\n'); return 2; }
+  if (!process.stdin.isTTY || !process.stdout.isTTY) { process.stderr.write('termbot needs an interactive terminal. Try `termbot doctor` to check the setup.\n'); return 2; }
   const pp = paths();
   const log = new Logger(pp.log, p.logLevel);
   log.info('start', { version: VERSION, node: process.versions.node, term: process.env.TERM, color: p.caps.color, unicode: p.caps.unicode, tmux: p.caps.tmux, cols: process.stdout.columns, rows: process.stdout.rows });
@@ -172,12 +174,12 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     process.stdout.write('\x1b[?1000l\x1b[?1002l\x1b[?1006l\x1b[?1004l\x1b[?2004l\x1b[0m\x1b[?25h\x1b[?1049l');
     try { process.stdin.setRawMode?.(false); } catch { /* closed */ }
     log.error('crash', { err: e as Error });
-    process.stderr.write(`\ngrokbot-tui crashed: ${(e as Error)?.stack ?? e}\nDetails were written to ${pp.log}. Please report it with that file.\n`);
+    process.stderr.write(`\ntermbot crashed: ${(e as Error)?.stack ?? e}\nDetails were written to ${pp.log}. Please report it with that file.\n`);
     process.exit(70);
   };
   process.on('uncaughtException', crash);
   process.on('unhandledRejection', crash);
-  if (process.env.GROKBOT_TUI_CRASH_TEST === '1') setTimeout(() => { throw new Error('crash test (GROKBOT_TUI_CRASH_TEST=1)'); }, 800);
+  if (envVar(process.env, 'CRASH_TEST') === '1') setTimeout(() => { throw new Error('crash test (TERMBOT_CRASH_TEST=1)'); }, 800);
   const code = await runApp({ cfg: p.cfg, configFile: p.configFile, stateFile: pp.state, caps: p.caps, log, url: p.url, firstRun: p.firstRun, perf: argv.includes('--perf') });
   log.close();
   return code;

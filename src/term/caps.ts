@@ -1,3 +1,4 @@
+import { envVar } from '../env.js';
 export type ColorDepth = 0 | 16 | 256 | 24;
 
 export interface Caps {
@@ -24,8 +25,8 @@ export function detectCaps(env: NodeJS.ProcessEnv = process.env, over: Partial<C
   else if (env.FORCE_COLOR === '3') color = 24;
   const tmux = !!env.TMUX || term.startsWith('tmux') || term.startsWith('screen');
   const lang = `${env.LC_ALL ?? ''}${env.LC_CTYPE ?? ''}${env.LANG ?? ''}`;
-  const unicode = env.GROKBOT_ASCII ? false : process.platform === 'win32' ? !!(env.WT_SESSION || env.TERM_PROGRAM) : lang === '' || /utf-?8/i.test(lang);
+  const unicode = envVar(env, 'ASCII') ? false : process.platform === 'win32' ? !!(env.WT_SESSION || env.TERM_PROGRAM) : lang === '' || /utf-?8/i.test(lang);
   // Links: most modern terminals; tmux only passes them with `set -ga terminal-features "*:hyperlinks"` (3.4+).
-  const links = color !== 0 && term !== 'linux' && !(tmux && !env.GROKBOT_LINKS);
+  const links = color !== 0 && term !== 'linux' && !(tmux && !envVar(env, 'LINKS'));
   return { color, links, unicode, tmux, sync: true, ...over };
 }

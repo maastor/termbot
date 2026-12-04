@@ -23,7 +23,7 @@ export interface Config {
 export const CONFIG_VERSION = 1;
 export const DEFAULT_CONFIG: Config = {
   version: 1, server: '', theme: 'navy', notify: 'off', avatars: 'auto', mouse: true, links: 'auto',
-  updateCheck: true, updateUrl: 'https://api.github.com/repos/maastor/local-grokbot-tui/releases/latest', logLevel: 'info',
+  updateCheck: true, updateUrl: 'https://api.github.com/repos/maastor/termbot/releases/latest', logLevel: 'info',
 };
 
 const THEMES = ['navy', 'light', 'contrast'];
@@ -45,7 +45,7 @@ export function migrateConfig(raw: any): { config: Config; migrated: boolean; wa
     c.version = 1;
     migrated = Object.keys(raw ?? {}).length > 0;
   }
-  if (c.version > CONFIG_VERSION) warnings.push(`config.json is from a newer grokbot-tui (version ${c.version}); unknown settings are ignored.`);
+  if (c.version > CONFIG_VERSION) warnings.push(`config.json is from a newer termbot (version ${c.version}); unknown settings are ignored.`);
   const out: Config = { ...DEFAULT_CONFIG };
   if (typeof c.server === 'string') out.server = c.server.trim();
   if (THEMES.includes(c.theme)) out.theme = c.theme; else if (c.theme !== undefined) warnings.push(`Unknown theme "${c.theme}"; using navy.`);

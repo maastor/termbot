@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 /** Where the real local-grokbot checkout is (integration and e2e tests start it). */
-export const SERVER_DIR = path.resolve(process.env.GROKBOT_SERVER_DIR ?? path.join(path.dirname(new URL(import.meta.url).pathname), '../../../local-grokbot'));
+export const SERVER_DIR = path.resolve(process.env.TERMBOT_SERVER_DIR ?? process.env.GROKBOT_SERVER_DIR ?? path.join(path.dirname(new URL(import.meta.url).pathname), '../../../local-grokbot'));
 export const serverAvailable = () => fs.existsSync(path.join(SERVER_DIR, 'dist/server/index.js'));
 
 export async function freePort(): Promise<number> {
@@ -22,7 +22,7 @@ export class TestServer {
   url = '';
   log = '';
   constructor(public port = 0, dataDir?: string, private env: Record<string, string> = {}) {
-    this.dataDir = dataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'grokbot-tui-srv-'));
+    this.dataDir = dataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-srv-'));
   }
   async start() {
     if (!this.port) this.port = await freePort();

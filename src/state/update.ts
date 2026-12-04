@@ -780,7 +780,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
 }
 
 function serverForm(m: Model, ctx: Ctx) {
-  form(m, 'Server', [field('url', 'Grok Bot server URL', m.conn.url, { placeholder: 'http://127.0.0.1:7777', hint: 'saved to your config' })], (v) => {
+  form(m, 'Server', [field('url', 'local-grokbot server URL', m.conn.url, { placeholder: 'http://127.0.0.1:7777', hint: 'saved to your config' })], (v) => {
     let url = v.url.trim();
     if (!url) return;
     if (!/^https?:\/\//.test(url)) url = `http://${url}`;
@@ -820,9 +820,9 @@ function runCode(m: Model, ctx: Ctx) {
   const code = b.code.code;
   let cmd: string;
   if (!lang || /^(sh|bash|shell|zsh|console)$/.test(lang)) cmd = code.split('\n').map((l) => l.replace(/^\$\s+/, '')).join('\n');
-  else if (/^(py|python|python3)$/.test(lang)) cmd = `python3 - <<'GROKBOT_EOF'\n${code}\nGROKBOT_EOF`;
-  else if (/^(js|javascript|node|mjs)$/.test(lang)) cmd = `node --input-type=module - <<'GROKBOT_EOF'\n${code}\nGROKBOT_EOF`;
-  else if (/^(ts|typescript)$/.test(lang)) cmd = `npx --yes tsx - <<'GROKBOT_EOF'\n${code}\nGROKBOT_EOF`;
+  else if (/^(py|python|python3)$/.test(lang)) cmd = `python3 - <<'TERMBOT_EOF'\n${code}\nTERMBOT_EOF`;
+  else if (/^(js|javascript|node|mjs)$/.test(lang)) cmd = `node --input-type=module - <<'TERMBOT_EOF'\n${code}\nTERMBOT_EOF`;
+  else if (/^(ts|typescript)$/.test(lang)) cmd = `npx --yes tsx - <<'TERMBOT_EOF'\n${code}\nTERMBOT_EOF`;
   else { toast(m, `Don't know how to run ${lang} code.`, 'info'); return; }
   m.input = ed(`run: ${cmd}`);
   m.focus = 'input';

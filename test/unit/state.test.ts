@@ -11,7 +11,7 @@ import { parse, UsageError } from '../../src/cli.js';
 import { Api, ApiError, cmpVersion } from '../../src/api/client.js';
 import { EventStream } from '../../src/api/events.js';
 import { isGrokbotHealth } from '../../src/discover.js';
-import { paths } from '../../src/paths.js';
+import { migrateLegacyDirs, paths } from '../../src/paths.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'gbt-unit-'));
 
@@ -118,10 +118,11 @@ describe('log', () => {
 });
 
 describe('cli parse', () => {
-  const env = (o: Record<string, string> = {}) => ({ GROKBOT_TUI_HOME: tmp(), TERM: 'xterm-256color', LANG: 'en_US.UTF-8', ...o });
+  const env = (o: Record<string, string> = {}) => ({ TERMBOT_HOME: tmp(), TERM: 'xterm-256color', LANG: 'en_US.UTF-8', ...o });
   it('reads flags, env and normalises the URL', () => {
     expect(parse(['-s', 'localhost:7777/'], env()).url).toBe('http://localhost:7777');
-    expect(parse([], env({ GROKBOT_URL: 'http://h:9' })).url).toBe('http://h:9');
+    expect(parse([], env({ TERMBOT_URL: 'http://h:9' })).url).toBe('http://h:9');
+    expect(parse([], env({ GROKBOT_URL: 'http://old:9' })).url).toBe('http://old:9');
     expect(parse(['--no-color'], env()).caps.color).toBe(0);
     expect(parse(['--color', '256'], env()).caps.color).toBe(256);
     expect(parse(['--ascii'], env()).caps.unicode).toBe(false);
@@ -136,9 +137,22 @@ describe('cli parse', () => {
     expect(() => parse(['frobnicate'], env())).toThrow(UsageError);
     expect(() => parse(['--bogus'], env())).toThrow();
   });
-  it('puts files under XDG dirs or GROKBOT_TUI_HOME', () => {
-    expect(paths({ GROKBOT_TUI_HOME: '/x' }).log).toBe('/x/tui.log');
-    expect(paths({ XDG_CONFIG_HOME: '/c', XDG_STATE_HOME: '/s', HOME: '/h' }).config).toBe('/c/grokbot-tui/config.json');
+  it('puts files under XDG dirs or TERMBOT_HOME (old GROKBOT_TUI_HOME still read)', () => {
+    expect(paths({ TERMBOT_HOME: '/x' }).log).toBe('/x/termbot.log');
+    expect(paths({ GROKBOT_TUI_HOME: '/y' }).config).toBe('/y/config.json');
+    expect(paths({ TERMBOT_HOME: '/x', GROKBOT_TUI_HOME: '/y' }).config).toBe('/x/config.json');
+    expect(paths({ XDG_CONFIG_HOME: '/c', XDG_STATE_HOME: '/s', HOME: '/h' }).config).toBe('/c/termbot/config.json');
+  });
+  it('copies config and state from the old grokbot-tui folders once', () => {
+    const h = tmp();
+    const env = { HOME: h, XDG_CONFIG_HOME: path.join(h, 'c'), XDG_STATE_HOME: path.join(h, 's') };
+    fs.mkdirSync(path.join(h, 'c', 'grokbot-tui'), { recursive: true });
+    fs.writeFileSync(path.join(h, 'c', 'grokbot-tui', 'config.json'), JSON.stringify({ version: 1, server: 'http://old:1' }));
+    const r = parse([], { ...env, TERM: 'xterm', LANG: 'en_US.UTF-8' });
+    expect(r.url).toBe('http://old:1');
+    expect(r.warnings.join()).toMatch(/old grokbot-tui folder/);
+    expect(fs.existsSync(path.join(h, 'c', 'termbot', 'config.json'))).toBe(true);
+    expect(migrateLegacyDirs(env)).toEqual([]);
   });
 });
 

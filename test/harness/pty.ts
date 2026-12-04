@@ -34,8 +34,8 @@ export class Pty {
     this.term = new Terminal({ cols: this.cols, rows: this.rows, allowProposedApi: true, scrollback: 0 });
     this.term.loadAddon(new Unicode11Addon());
     this.term.unicode.activeVersion = '11';
-    const cmd = o.cmd ?? ['node', path.join(ROOT, 'bin/grokbot-tui.js'), ...(o.args ?? [])];
-    const env: Record<string, string> = { ...process.env as Record<string, string>, TERM: 'xterm-256color', COLORTERM: 'truecolor', LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', GROKBOT_NO_UPDATE_CHECK: '1' };
+    const cmd = o.cmd ?? ['node', path.join(ROOT, 'bin/termbot.js'), ...(o.args ?? [])];
+    const env: Record<string, string> = { ...process.env as Record<string, string>, TERM: 'xterm-256color', COLORTERM: 'truecolor', LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', TERMBOT_NO_UPDATE_CHECK: '1' };
     delete env.NO_COLOR; delete env.FORCE_COLOR;
     for (const [k, v] of Object.entries(o.env ?? {})) { if (v === undefined) delete env[k]; else env[k] = v; }
     this.proc = spawn('python3', [path.join(HERE, 'ptyhost.py'), String(this.cols), String(this.rows), ...cmd], { env, stdio: ['pipe', 'pipe', 'inherit'] });

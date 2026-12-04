@@ -1,3 +1,4 @@
+import { envVar } from './env.js';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -57,7 +58,7 @@ export async function runApp(o: AppOpts): Promise<number> {
   const store = new LocalStore(o.stateFile);
   const log = o.log;
   let url = o.url ?? '';
-  let api = new Api({ baseUrl: url || DEFAULT_URL, userAgent: `grokbot-tui/${VERSION}` });
+  let api = new Api({ baseUrl: url || DEFAULT_URL, userAgent: `termbot/${VERSION}` });
   let stream: EventStream | null = null;
   let healthTimer: NodeJS.Timeout | null = null;
   let healthAttempt = 0;
@@ -71,6 +72,12 @@ export async function runApp(o: AppOpts): Promise<number> {
   let renderQueued = false;
   let lastRender = 0;
   let frames = 0, slowest = 0, totalMs = 0;
+  const samples: number[] = [];
+  const perfStats = () => {
+    const sorted = [...samples].sort((a, b) => a - b);
+    const q = (p: number) => +(sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] ?? 0).toFixed(2);
+    return { frames, avgMs: +(totalMs / Math.max(1, frames)).toFixed(2), p50Ms: q(0.5), p95Ms: q(0.95), slowestMs: +slowest.toFixed(2), threadMessages: m.openId ? m.threads[m.openId]?.messages.length ?? 0 : 0, agents: m.agents.length };
+  };
   const render = () => {
     renderQueued = false;
     lastRender = Date.now();
@@ -81,7 +88,7 @@ export async function runApp(o: AppOpts): Promise<number> {
     term.write(out.render(f));
     const dt = performance.now() - t0;
     frames++; totalMs += dt; slowest = Math.max(slowest, dt);
-    if (o.perf && frames % 50 === 0) log.info('render', { frames, avgMs: +(totalMs / frames).toFixed(2), slowestMs: +slowest.toFixed(2) });
+    if (o.perf) { samples.push(dt); if (samples.length > 5000) samples.shift(); if (frames % 10 === 0) log.info('render', perfStats()); }
   };
   const requestRender = () => {
     if (renderQueued) return;
@@ -142,7 +149,7 @@ export async function runApp(o: AppOpts): Promise<number> {
     stream?.close(); stream = null;
     if (healthTimer) clearTimeout(healthTimer);
     url = next;
-    api = new Api({ baseUrl: url, userAgent: `grokbot-tui/${VERSION}` });
+    api = new Api({ baseUrl: url, userAgent: `termbot/${VERSION}` });
     m.local = store.forServer(url);
     m.conn = { state: 'connecting', attempt: 0, everOnline: false, url };
     m.agents = []; m.threads = {}; m.openId = null; m.focus = 'bots'; m.previews = {}; m.unread = {}; m.approvals = [];
@@ -248,12 +255,12 @@ export async function runApp(o: AppOpts): Promise<number> {
 
 /** Once a day, ask the release feed for a newer version. Silent on any failure; off with --no-update-check. */
 async function updateCheck(o: AppOpts, store: LocalStore, found: (v: string) => void, log: Logger) {
-  if (!o.cfg.updateCheck || process.env.CI || process.env.GROKBOT_NO_UPDATE_CHECK) return;
+  if (!o.cfg.updateCheck || process.env.CI || envVar(process.env, 'NO_UPDATE_CHECK')) return;
   const d = store.data;
   const fresh = d.updateCheckedAt && Date.now() - d.updateCheckedAt < 24 * 3600_000;
   if (fresh) { if (d.latestVersion && cmpVersion(d.latestVersion, VERSION) > 0) found(d.latestVersion); return; }
   try {
-    const r = await fetch(o.cfg.updateUrl, { headers: { accept: 'application/vnd.github+json', 'user-agent': `grokbot-tui/${VERSION}` }, signal: AbortSignal.timeout(4000) });
+    const r = await fetch(o.cfg.updateUrl, { headers: { accept: 'application/vnd.github+json', 'user-agent': `termbot/${VERSION}` }, signal: AbortSignal.timeout(4000) });
     d.updateCheckedAt = Date.now();
     if (r.ok) {
       const j: any = await r.json();

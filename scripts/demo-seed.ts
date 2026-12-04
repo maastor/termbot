@@ -1,7 +1,7 @@
 /**
  * Seed a realistic demo: bots in sections, pinned bots, chats with markdown, unread replies.
  * Writes straight into a local-grokbot DATA_DIR with the server's own Store (the server must be stopped),
- * and writes the TUI's state file (pins, sections, read marks) into GROKBOT_TUI_HOME.
+ * and writes the TUI's state file (pins, sections, read marks) into TERMBOT_HOME.
  *
  *   tsx scripts/demo-seed.ts <dataDir> <tuiHome> <serverUrlForState>
  */
@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const SERVER_DIR = path.resolve(process.env.GROKBOT_SERVER_DIR ?? path.join(import.meta.dirname, '../../local-grokbot'));
+const SERVER_DIR = path.resolve(process.env.TERMBOT_SERVER_DIR ?? process.env.GROKBOT_SERVER_DIR ?? path.join(import.meta.dirname, '../../local-grokbot'));
 
 export async function seed(dataDir: string, tuiHome: string, serverUrl: string, now = Date.now()) {
   const { Store } = await import(pathToFileURL(path.join(SERVER_DIR, 'dist/server/db.js')).href);
