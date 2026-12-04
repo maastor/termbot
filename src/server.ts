@@ -24,7 +24,10 @@ export function rootDir(env: NodeJS.ProcessEnv = process.env): string {
 export function serverPaths(env: NodeJS.ProcessEnv = process.env) {
   const root = rootDir(env);
   const dir = path.resolve(env.TERMBOT_BUNDLED_SERVER || path.join(root, 'server'));
-  return { root, dir, entry: path.join(dir, 'dist', 'server', 'index.js'), data: path.join(root, 'data'), logs: path.join(root, 'logs'), log: path.join(root, 'logs', 'server.log'), run: path.join(root, 'run', 'server.json'), install: path.join(root, 'install.json') };
+  // Release archives ship a self-contained server binary (Node not needed); source installs ship dist/.
+  const exe = path.join(dir, process.platform === 'win32' ? 'local-grokbot.exe' : 'local-grokbot');
+  const binary = fs.existsSync(exe);
+  return { root, dir, binary, exe, entry: binary ? exe : path.join(dir, 'dist', 'server', 'index.js'), data: path.join(root, 'data'), logs: path.join(root, 'logs'), log: path.join(root, 'logs', 'server.log'), run: path.join(root, 'run', 'server.json'), install: path.join(root, 'install.json') };
 }
 
 export const bundledInstalled = (env: NodeJS.ProcessEnv = process.env) => fs.existsSync(serverPaths(env).entry);
@@ -84,7 +87,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env, waitMs = 60_00
   rotate(p.log);
   const fd = fs.openSync(p.log, 'a');
   fs.writeSync(fd, `\n--- termbot started the server ${new Date().toISOString()} on port ${port} ---\n`);
-  const child = spawn(process.execPath, [p.entry], {
+  const child = spawn(p.binary ? p.exe : process.execPath, p.binary ? [] : [p.entry], {
     cwd: p.dir,
     env: { ...env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: env.TERMBOT_SERVER_DATA || p.data, NODE_ENV: 'production' },
     detached: true,

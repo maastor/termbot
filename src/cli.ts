@@ -113,7 +113,9 @@ export async function doctor(p: Parsed, out: (s: string) => void = (s) => proces
   };
   out(`termBot ${VERSION} doctor\n`);
   const major = Number(process.versions.node.split('.')[0]);
-  line(major >= 22 ? 'ok' : 'fail', 'node', `v${process.versions.node}`, major >= 22 ? undefined : 'Install Node.js 22.13 or newer.');
+  const bun = (process.versions as Record<string, string | undefined>).bun;
+  if (bun) line('ok', 'runtime', `self-contained binary (Bun ${bun}); no Node.js needed`);
+  else line(major >= 22 ? 'ok' : 'fail', 'node', `v${process.versions.node}`, major >= 22 ? undefined : 'Install Node.js 22.13 or newer.');
   const tty = process.stdout.isTTY;
   line(tty ? 'ok' : 'warn', 'terminal', tty ? `${process.stdout.columns}×${process.stdout.rows}, TERM=${process.env.TERM ?? '(unset)'}` : 'stdout is not a terminal (fine for this check)');
   const c = p.caps;
