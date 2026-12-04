@@ -314,15 +314,17 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
   const av = avatarLines(agent, t.bg || '#000000', spriteMode(m));
   const sp = big ? av.big : av.small;
   const sw = big ? 12 : 6;
-  sp.forEach((l, i) => f.line(r.x + 2, r.y + (big ? 0 : 1) + i, l, sw));
+  // Small header: the sprite and three text rows fit in the 3 rows above the tab strip.
+  sp.slice(0, big ? undefined : 3).forEach((l, i) => f.line(r.x + 2, r.y + i, l, sw));
   const tx = r.x + 2 + sw + 2;
-  const ty = big ? r.y + 2 : r.y + 1;
+  const ty = big ? r.y + 2 : r.y;
   const conn = connLabel(m);
   const cw = width(conn.text);
+  const nameW = r.w - (tx - r.x) - 2 - (big ? 0 : cw + 2);
   f.text(r.x + r.w - cw - 2, r.y + (big ? 1 : 0), conn.text, { fg: C(conn.color) });
   const star = m.local.primary === agent.id ? (ascii(m) ? ' *' : ' ★') : '';
-  f.text(tx, ty, truncate(agent.name, r.w - (tx - r.x) - 2), { fg: C(t.strong), bold: true });
-  if (star) f.text(tx + width(truncate(agent.name, r.w - (tx - r.x) - 2)), ty, star, { fg: C(t.star) });
+  f.text(tx, ty, truncate(agent.name, nameW), { fg: C(t.strong), bold: true });
+  if (star) f.text(tx + width(truncate(agent.name, nameW)), ty, star, { fg: C(t.star) });
   const sub: Line = [];
   const running = m.running.has(thread(agent.id));
   if (running) sub.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} working · ^c to stop`, style: { fg: C(t.running) } });
@@ -330,7 +332,7 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
   const pend = m.approvals.filter((a) => a.agentId === agent.id).length;
   if (pend) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '!' : '⚠'} ${pend} pending approval${pend > 1 ? 's' : ''}`, style: { fg: C(t.warn) } });
   f.line(tx, ty + 1, clipLine(sub, r.w - (tx - r.x) - 2));
-  if (big) {
+  {
     const h = m.conn.health;
     const label = runLabel(m.runSettings[agent.id], h ? { provider: h.provider, model: h.model } : undefined);
     if (label) {

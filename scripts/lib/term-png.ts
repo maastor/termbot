@@ -90,7 +90,7 @@ export async function ansiToHtml(s: Shot): Promise<string> {
   .bl::before { left:50%; bottom:50%; border-right:none; border-top:none; border-bottom-left-radius: 6px; width: 60%; height: 60%; }
   .br::before { right:50%; bottom:50%; border-left:none; border-top:none; border-bottom-right-radius: 6px; width: 60%; height: 60%; }
   .sq::before { border-radius: 0 !important; }
-  </style></head><body><div class="win"><div class="bar"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span class="t">${esc(s.title ?? 'grokbot-tui')}</span></div><div class="scr">${rows.join('')}</div></div></body></html>`;
+  </style></head><body><div class="win"><div class="bar"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span class="t">${esc(s.title ?? 'termbot')}</span></div><div class="scr">${rows.join('')}</div></div></body></html>`;
 }
 
 const CHROME = [process.env.CHROME_PATH, '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].filter(Boolean) as string[];

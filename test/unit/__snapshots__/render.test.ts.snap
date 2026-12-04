@@ -314,9 +314,9 @@ exports[`render snapshots > main view with grid, sections, unread and an open ch
 
 exports[`render snapshots > narrow terminal shows one pane 1`] = `
 "╭────────────────────────────────────────────────────────────────────╮
-│                                                       ● connected  │
-│  ▄▀██▀▄  Shopping ★                                                │
+│  ▄▀██▀▄  Shopping ★                                   ● connected  │
 │   █▀▀█   Finds the best price                                      │
+│          mock                                                      │
 │── 1 Chat ─ 2 Tasks ─ 3 Routines ─ 4 Memory ─ 5 Skills ─ 6 Files ───│
 │   ▸ ⌕ web_search  espresso under 400               ✓ done · 1.2s   │
 │                                                                    │
