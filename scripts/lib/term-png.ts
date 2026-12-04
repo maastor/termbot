@@ -96,14 +96,25 @@ export async function ansiToHtml(s: Shot): Promise<string> {
 const CHROME = [process.env.CHROME_PATH, '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].filter(Boolean) as string[];
 
 let browser: Browser | null = null;
-export async function shoot(s: Shot, outPng: string) {
-  const html = await ansiToHtml(s);
+async function chrome() {
   if (!browser) {
     const executablePath = CHROME.find((p) => fs.existsSync(p));
     if (!executablePath) throw new Error('No Chrome found; set CHROME_PATH');
     browser = await chromium.launch({ executablePath, args: ['--no-sandbox'] });
   }
-  const page = await browser.newPage({ deviceScaleFactor: 2, viewport: { width: 400, height: 300 } });
+  return browser;
+}
+/** Render an HTML page to a JPEG, the way a CDP screencast frame would look. */
+export async function pageJpegOf(html: string, width = 1280, height = 800): Promise<Buffer> {
+  const page = await (await chrome()).newPage({ viewport: { width, height } });
+  await page.setContent(html);
+  const jpg = await page.screenshot({ type: 'jpeg', quality: 70 });
+  await page.close();
+  return jpg;
+}
+export async function shoot(s: Shot, outPng: string) {
+  const html = await ansiToHtml(s);
+  const page = await (await chrome()).newPage({ deviceScaleFactor: 2, viewport: { width: 400, height: 300 } });
   await page.setContent(html);
   await page.evaluate(() => document.fonts.ready);
   const body = await page.$('body');

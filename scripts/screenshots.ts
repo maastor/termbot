@@ -12,7 +12,8 @@ import { KEYS, Pty, ROOT, sleep } from '../test/harness/pty.ts';
 import { TestServer, freePort } from '../test/harness/server.ts';
 import { seed } from './demo-seed.ts';
 import { buildDist } from '../test/harness/build.ts';
-import { closeBrowser, shoot } from './lib/term-png.ts';
+import { closeBrowser, pageJpegOf, shoot } from './lib/term-png.ts';
+import { FakeBrowserServer } from '../test/harness/fake-browser.ts';
 
 const arg = (name: string, dflt?: string) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : dflt; };
 const out = path.resolve(ROOT, arg('--out', 'docs/screenshots')!);
@@ -29,21 +30,35 @@ async function snap(p: Pty, name: string) {
   console.log('saved', path.relative(ROOT, file));
 }
 
-async function withDemo(fn: (p: Pty, url: string) => Promise<void>, size = { cols: 140, rows: 40 }) {
+async function withDemo(fn: (p: Pty, url: string) => Promise<void>, size = { cols: 140, rows: 40 }, front?: (upstream: string) => Promise<{ url: string; stop(): Promise<void> }>, env: Record<string, string> = {}) {
   const port = await freePort();
   const srv = new TestServer(port);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-shots-'));
   await seed(srv.dataDir, home, `http://127.0.0.1:${port}`);
   await srv.start();
-  const p = new Pty({ ...size, env: { TERMBOT_HOME: home, TERMBOT_NO_UPDATE_CHECK: '1' } });
+  const proxy = front ? await front(srv.url) : null;
+  if (proxy) { const cfgFile = path.join(home, 'config.json'); fs.writeFileSync(cfgFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(cfgFile, 'utf8')), server: proxy.url })); }
+  const p = new Pty({ ...size, env: { TERMBOT_HOME: home, TERMBOT_NO_UPDATE_CHECK: '1', ...env } });
   try {
     await p.waitFor('Shopping');
     await sleep(1200);
     await fn(p, srv.url);
   } finally {
-    await p.kill(); await srv.stop(); srv.cleanup(); fs.rmSync(home, { recursive: true, force: true });
+    await p.kill(); await proxy?.stop(); await srv.stop(); srv.cleanup(); fs.rmSync(home, { recursive: true, force: true });
   }
 }
+
+const LOGIN_PAGE = `<!doctype html><html><body style="margin:0;font:16px system-ui,sans-serif;background:#f4f6fa">
+<div style="background:#00539f;height:70px;display:flex;align-items:center;padding:0 40px;color:#fff;font:700 30px system-ui">● ShopMart <span style="margin-left:auto;font:16px system-ui">Basket £42.10</span></div>
+<div style="background:#ee1c2e;height:12px"></div>
+<div style="display:flex;justify-content:center;padding-top:60px">
+ <div style="background:#fff;width:480px;padding:40px;border-radius:12px;box-shadow:0 4px 20px #0002">
+  <h1 style="margin:0 0 8px;font-size:32px;color:#1a1a1a">Sign in</h1>
+  <p style="color:#555;margin:0 0 28px">We sent a 6-digit code to •••• 7123</p>
+  <div style="border:2px solid #00539f;border-radius:8px;height:56px;margin-bottom:20px;display:flex;align-items:center;padding:0 16px;font-size:26px;letter-spacing:12px;color:#222">4 8 1 _ _ _</div>
+  <div style="background:#00539f;color:#fff;border-radius:28px;height:56px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:20px">Continue</div>
+  <p style="color:#00539f;text-align:center;margin-top:24px">Resend code</p>
+ </div></div></body></html>`;
 
 const open = async (p: Pty, name: string) => {
   await p.keys(KEYS.esc, KEYS.esc, '/'); await p.type(name); await p.keys(KEYS.enter);
@@ -115,6 +130,25 @@ try {
     await snap(p, 'templates');
     await p.keys(KEYS.esc);
   });
+  // Browser takeover (fake takeover server in front of the demo one): the card, then the live view in half blocks.
+  {
+    const frame = await pageJpegOf(LOGIN_PAGE);
+    let fake: FakeBrowserServer | null = null;
+    await withDemo(async (p, url) => {
+      const bots = await (await fetch(url + '/api/agents', { headers: { 'x-grokbot': '1' } })).json() as { id: string; name: string }[];
+      await open(p, 'Shopping');
+      await sleep(500);
+      fake!.request({ agentId: bots.find((b) => b.name === 'Shopping')!.id, reason: 'ShopMart wants the 2FA code sent to your phone', url: 'https://www.shopmart.co.uk/account/login', title: 'Sign in | ShopMart' });
+      await p.waitFor('Needs you in the browser');
+      await snap(p, 'takeover-card');
+      await p.keys('v');
+      await p.waitFor('YOU HAVE THE PAGE');
+      await p.waitFor(/▀{20}/);
+      await sleep(800);
+      await snap(p, 'browser-halfblock');
+      await p.keys('\x1d', 'q');
+    }, { cols: 120, rows: 40 }, async (up) => (fake = await new FakeBrowserServer(up, () => frame, { fps: 5, page: { url: 'https://www.shopmart.co.uk/account/login', title: 'Sign in | ShopMart', secure: true } }).start()), { TERMBOT_GRAPHICS: 'halfblock' });
+  }
   await withDemo(async (p) => {
     await open(p, 'Shopping');
     await snap(p, 'narrow');
