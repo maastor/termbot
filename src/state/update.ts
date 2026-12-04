@@ -243,10 +243,46 @@ export function onHello(m: Model, h: Hello, reconnect: boolean, ctx: Ctx) {
   m.conn = { ...m.conn, state: 'online', everOnline: true, attempt: 0, error: undefined };
   m.running = new Set(h.running);
   if (Array.isArray(h.approvals)) m.approvals = h.approvals;
-  if (first) loadAll(m, ctx);
+  if (first) { loadAll(m, ctx); if (m.firstRun) onboard(m, ctx); }
   else if (reconnect && h.replay !== 'exact') { loadAll(m, ctx); toast(m, 'Reconnected — refreshed everything.', 'ok'); }
   else if (reconnect) toast(m, 'Reconnected.', 'ok');
   ctx.log.info('hello', { replay: h.replay, reconnect });
+}
+
+type CliInfo = { id: string; label?: string; installed?: boolean; auth?: { signedIn?: boolean; loggedIn?: boolean; method?: string } };
+
+/**
+ * First run: if the server has no working provider yet, offer the coding-agent CLIs it detected
+ * (GET /api/cli: claude, cursor-agent, gemini, codex, grok, agy) with mock as the fallback.
+ * Servers without /api/cli skip this silently.
+ */
+export function onboard(m: Model, ctx: Ctx) {
+  if (m.local.onboarded) return;
+  run(ctx, Promise.all([ctx.api.providers(), ctx.api.get<{ clis?: CliInfo[] }>('/api/cli')]), (m, [pv, cl]) => {
+    if (!Array.isArray(cl?.clis) || !Array.isArray(pv?.providers)) return;
+    const def = pv.default?.provider;
+    const cur = pv.providers.find((p) => p.id === def);
+    const ready = !!def && def !== 'mock' && (cur?.kind === 'cli' || !cur?.needsKey || !!cur?.keySet);
+    const done = () => { m.local.onboarded = true; ctx.persist(); };
+    if (ready) return done();
+    const items: { label: string; value: string; hint?: string; disabled?: string }[] = [];
+    const sorted = [...cl.clis].sort((a, b) => Number(!!b.installed) - Number(!!a.installed));
+    for (const c of sorted) {
+      const signed = c.auth?.signedIn ?? c.auth?.loggedIn;
+      items.push({ label: c.label ?? c.id, value: c.id, hint: c.installed ? (signed === false ? 'installed · sign in first' : 'installed') : undefined, disabled: c.installed ? undefined : 'not installed' });
+    }
+    items.push({ label: 'Mock (offline demo, no AI)', value: 'mock', hint: def === 'mock' ? 'current' : '' });
+    items.push({ label: 'Decide later', value: '' });
+    const found = cl.clis.filter((c) => c.installed).length;
+    m.overlays.push({ kind: 'picker', title: 'Welcome to termBot: pick a brain for your bots', idx: 0,
+      note: found ? `Found ${found} coding-agent CLI${found > 1 ? 's' : ''} on this computer. They use your own subscription; no API key needed. Change it any time in 7 Settings, or per bot with m.` : 'No coding-agent CLIs found (claude, cursor-agent, gemini, codex, grok, agy). Mock works offline; add an API key or install a CLI later in 7 Settings.',
+      items, pick: (v) => {
+        done();
+        if (!v) return;
+        const model = (pv.providers.find((p) => p.id === v) as { staticModels?: string[] } | undefined)?.staticModels?.[0] ?? '';
+        run(ctx, ctx.api.putSettings({ provider: v, model }), (m) => { toast(m, v === 'mock' ? 'Using the mock provider.' : `Your bots now use ${items.find((i) => i.value === v)?.label}.`, 'ok'); for (const id of Object.keys(m.runSettings)) loadRun(m, id, ctx); });
+      } });
+  }, () => {});
 }
 
 export function onReset(m: Model, ctx: Ctx) { loadAll(m, ctx); }

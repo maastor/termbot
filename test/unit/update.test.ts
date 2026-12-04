@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { key, type Key } from '../../src/term/input.js';
-import { update, onEvent, tick } from '../../src/state/update.js';
+import { update, onEvent, onHello, tick } from '../../src/state/update.js';
 import type { Model } from '../../src/state/model.js';
 import { view } from '../../src/ui/view.js';
 import { agent, fakeCtx, msg, onlineModel, settle, NOW } from '../helpers/fixtures.js';
@@ -263,3 +263,38 @@ describe('ESC glued to the next key (regression: "\\x1b/" in one read became alt
     expect(t.m.focus).not.toBe('bots');
   });
 });
+
+describe('first-run onboarding (pick a CLI provider)', () => {
+  const providers = { providers: [{ id: 'mock', label: 'Mock', kind: 'mock', staticModels: ['mock'] }, { id: 'claude-code', label: 'Claude Code', kind: 'cli', staticModels: ['sonnet'] }, { id: 'codex', label: 'Codex CLI', kind: 'cli', staticModels: [] }], default: { provider: 'mock', model: 'mock' } };
+  const clis = { clis: [{ id: 'codex', label: 'Codex CLI', installed: false }, { id: 'claude-code', label: 'Claude Code', installed: true, auth: { signedIn: true } }] };
+  const hello = { bootId: 'b', running: [], approvals: [], replay: 'exact' };
+  it('offers installed CLIs first, disables missing ones, and sets the provider', async () => {
+    let m!: Model;
+    m = onlineModel([A], {});
+    m.firstRun = true; m.conn.everOnline = false;
+    const ctx = fakeCtx(() => m, { providers, get: (p: string) => (p === '/api/cli' ? clis : []), putSettings: { provider: 'claude-code' } });
+    onHello(m, hello as never, false, ctx);
+    await settle(ctx);
+    const o = m.overlays.at(-1) as { kind: string; items: { label: string; value: string; disabled?: string }[]; note?: string };
+    expect(o.kind).toBe('picker');
+    expect(o.items.map((i) => i.value)).toEqual(['claude-code', 'codex', 'mock', '']);
+    expect(o.items[1].disabled).toBe('not installed');
+    expect(o.note).toMatch(/Found 1 coding-agent CLI/);
+    update(m, { type: 'key', key: K('enter') }, ctx);
+    await settle(ctx);
+    expect(ctx.calls.find((c) => c.name === 'putSettings')?.args[0]).toEqual({ provider: 'claude-code', model: 'sonnet' });
+    expect(m.local.onboarded).toBe(true);
+  });
+  it('is skipped on servers without /api/cli, when a provider is ready, and when not a first run', async () => {
+    for (const [first, get, def] of [[true, (p: string) => (p === '/api/cli' ? new ApiErr() : []), 'mock'], [true, () => clis, 'xai-cli'], [false, () => clis, 'mock']] as const) {
+      let m!: Model;
+      m = onlineModel([A], {});
+      m.firstRun = first; m.conn.everOnline = false;
+      const ctx = fakeCtx(() => m, { providers: { ...providers, providers: [...providers.providers, { id: 'xai-cli', kind: 'cli' }], default: { provider: def, model: '' } }, get });
+      onHello(m, hello as never, false, ctx);
+      await settle(ctx);
+      expect(m.overlays).toEqual([]);
+    }
+  });
+});
+class ApiErr extends Error { status = 404; }
