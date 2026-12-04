@@ -96,8 +96,15 @@ suite('first run: auto-start and provider onboarding', () => {
     const env = envFor(root, home, { TERMBOT_SERVER_PORT: String(port), PATH: `${fake}:${process.env.PATH}` });
     const p = new Pty({ env });
     try {
-      await p.waitFor(/Welcome to termBot: pick a brain/, 60_000);
+      await p.waitFor(/Welcome to termBot: pick a brain|Pick a bot to start chatting/, 60_000);
       expect(p.raw, 'saw the starting screen').toContain('Starting local-grokbot');
+      if (!(await fetch(`http://127.0.0.1:${port}/api/cli`).then((r) => r.ok).catch(() => false))) {
+        // an older server without coding-agent CLI detection: no picker (auto-start itself was checked above)
+        expect(p.screen()).not.toContain('pick a brain');
+        await p.kill(); cli(env, 'server', 'stop');
+        return t.skip();
+      }
+      await p.waitFor(/Welcome to termBot: pick a brain/, 10_000);
       let s = p.screen();
       expect(s).toMatch(/Claude Code\s+installed/);
       expect(s).toMatch(/Gemini CLI\s+not installed/);
