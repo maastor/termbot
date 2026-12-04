@@ -1,4 +1,4 @@
-import type { Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, Memory, MemoryType, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView } from './types.js';
+import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, Memory, MemoryType, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView } from './types.js';
 
 /**
  * The server's CSRF marker. Maestro reads `x-maestro`; servers from before the rename only know `x-grokbot`, so both
@@ -156,6 +156,33 @@ export class Api {
   markAgentRead = (agentId: string) => this.post<{ marked: number; unread: Record<string, number> }>('/api/agent-messages/read', { agentId });
   messagingPolicy = (id: string) => this.get<{ accept: 'all' | 'chosen' | 'none'; allowFrom: string[] }>(`/api/agents/${enc(id)}/messaging`);
   putMessagingPolicy = (id: string, p: { accept: 'all' | 'chosen' | 'none'; allowFrom?: string[] }) => this.put<unknown>(`/api/agents/${enc(id)}/messaging`, p);
+
+  // ---- secret requests (docs/SECRETS.md). The value only ever goes in the POST body. ----
+  secretRequests = () => this.get<SecretRequest[]>('/api/secret-requests');
+  answerSecret = (id: string, a: { value: string } | { decline: true }) => this.post<{ status: string }>(`/api/secret-requests/${enc(id)}`, a);
+
+  // ---- group chats (docs/GROUP-CHATS.md) ----
+  rooms = () => this.get<Room[]>('/api/rooms');
+  createRoom = (b: { name: string; memberIds: string[]; leadAgentId?: string; maxHops?: number }) => this.post<Room>('/api/rooms', b);
+  updateRoom = (id: string, b: { name?: string; memberIds?: string[]; leadAgentId?: string | null; maxHops?: number }) => this.req<Room>('PATCH', `/api/rooms/${enc(id)}`, b);
+  deleteRoom = (id: string) => this.del<unknown>(`/api/rooms/${enc(id)}`);
+  /** No limit by default: Maestro fde81e9..912ddb9 rejects `?limit=<n>` on this route ("limit must be integer"); the server's default is 200. */
+  roomMessages = (id: string, limit?: number) => this.get<RoomView>(`/api/rooms/${enc(id)}/messages${limit ? `?limit=${limit}` : ''}`);
+  postRoomMessage = (id: string, content: string) => this.post<{ message: RoomMessage; woke?: string[] }>(`/api/rooms/${enc(id)}/messages`, { content });
+  clearRoom = (id: string) => this.del<unknown>(`/api/rooms/${enc(id)}/messages`);
+  stopRoom = (id: string) => this.post<{ stopped?: number }>(`/api/rooms/${enc(id)}/stop`, {});
+
+  // ---- usage, caps, pause (docs/USAGE.md) ----
+  usage = (days = 30) => this.get<Usage>(`/api/usage?days=${days}`);
+  setCaps = (b: { global?: CapSet | null; bots?: Record<string, CapSet | null> }) => this.put<unknown>('/api/usage/caps', b);
+  pause = () => this.get<Pause>('/api/pause');
+  setPause = (paused: boolean) => this.put<Pause>('/api/pause', { paused });
+  setAgentPause = (id: string, paused: boolean) => this.put<Pause>(`/api/agents/${enc(id)}/pause`, { paused });
+
+  // ---- first-run setup (docs/ONBOARDING.md) ----
+  onboarding = () => this.get<OnboardingState>('/api/onboarding');
+  completeOnboarding = (b: OnboardingBody) => this.post<unknown>('/api/onboarding/complete', b);
+  skipOnboarding = () => this.post<unknown>('/api/onboarding/skip', {});
 }
 
 const enc = encodeURIComponent;

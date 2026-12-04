@@ -17,6 +17,10 @@ import { chatGeom, keyCtx, pendingForOpen, transcriptOf } from '../ui/view.js';
 import { filteredCommands } from './commands.js';
 import { CARD_KEYS, detect, isOpen, onTakeoverEvent, openViewer, takeoverAction, takeoverForOpen, viewerKey, viewerMouse, viewerPaste, type TakeoverAction } from './takeover.js';
 import { detectMessaging, onBotMsgEvent, refreshPeer, openChains, cancelMessage, answerQuestion, chainsKey, isLive } from './botmsg.js';
+import { loadRooms, onRoomEvent, openRooms, roomsKey } from './rooms.js';
+import { loadPause, onUsageEvent, openUsage, usageKey, togglePauseBot, togglePauseAll } from './usage.js';
+import { checkOnboarding } from './onboarding.js';
+import { loadSecrets, onSecretEvent, pendingSecretForOpen, answerSecret, declineSecret, answerFirstSecret } from './secrets.js';
 import { detectApprovals, onApprovalEvent, decideApproval, decideLike, decideAll, loadPolicy } from './approvals.js';
 import { ed, editKey, insert, vertical, type Editor } from './editor.js';
 import { isBound, lookup, lookupNotTyping, type Action } from './keymap.js';
@@ -61,7 +65,7 @@ export function createModel(o: InitOpts): Model {
     openId: null, view: 'chat', threads: {}, chat: {}, input: ed(), drafts: {}, histIdx: null, histDraft: '', attachments: [],
     panels: { idx: 0, loading: false, filesPath: '.', scroll: 0, memType: 'all', memScope: 'all' }, attachPane: false, overlays: [], toast: null, quitArmedAt: 0, termFocused: true,
     takeovers: [], dismissedTakeovers: new Set(), browserSessions: {}, browser: null, termInfo: { cell: null, pixelMouse: false, da1: null },
-    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false }, templates: [], runSettings: {}, agentMessages: [], peers: {}, policy: {}, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
+    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false }, templates: [], runSettings: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
   } as Model;
 }
 
@@ -109,6 +113,10 @@ export function loadAll(m: Model, ctx: Ctx) {
   run(ctx, ctx.api.approvals(), (m, a) => { m.approvals = a; });
   run(ctx, ctx.api.tasks(), (m, t) => { m.panels.tasks = asList(t); }, () => {});
   loadAgentMessages(m, ctx);
+  loadSecrets(m, ctx);
+  loadRooms(m, ctx);
+  loadPause(m, ctx);
+  checkOnboarding(m, ctx);
   // bot identity (typed memory, scoped skills, templates) is a newer server feature: detect it, never assume it
   run(ctx, ctx.api.templates(), (m, t) => { m.templates = asList(t); m.features.identity = m.templates.length > 0; }, (m) => { m.templates = []; m.features.identity = false; });
   // browser takeover: advertised in /api/health `features` or /api/capabilities (docs/BROWSER-CLIENT.md)
@@ -318,6 +326,10 @@ export function onReset(m: Model, ctx: Ctx) { loadAll(m, ctx); }
 export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
   if (onTakeoverEvent(m, e, ctx)) return;
   onBotMsgEvent(m, e, ctx);
+  if (onSecretEvent(m, e, ctx)) return;
+  onRoomEvent(m, e, ctx);
+  onUsageEvent(m, e, ctx);
+  if (e.type === 'approval_policy_changed' && m.openId) loadPolicy(m, ctx, m.openId);
   if (onApprovalEvent(m, e, ctx)) return;
   switch (e.type) {
     case 'message': case 'message_updated': upsertMessage(m, e.message, ctx); break;
@@ -608,9 +620,9 @@ function attachPath(m: Model, p: string, ctx: Ctx) {
 }
 
 // ---- dialogs -------------------------------------------------------------------------------------------
-function field(key: string, label: string, value = '', more: Partial<FormField> = {}): FormField { return { key, label, value: ed(value), ...more }; }
+export function field(key: string, label: string, value = '', more: Partial<FormField> = {}): FormField { return { key, label, value: ed(value), ...more }; }
 
-function form(m: Model, title: string, fields: FormField[], submit: (v: Record<string, string>) => void, submitLabel?: string) {
+export function form(m: Model, title: string, fields: FormField[], submit: (v: Record<string, string>) => void, submitLabel?: string) {
   m.overlays.push({ kind: 'form', title, fields, idx: 0, submit, submitLabel });
 }
 
@@ -639,7 +651,7 @@ function agentForm(m: Model, ctx: Ctx, a?: Agent) {
   }, a ? 'save' : 'create');
 }
 
-function confirm(m: Model, title: string, body: string, yes: () => void, danger = false) { m.overlays.push({ kind: 'confirm', title, body, yes, danger }); }
+export function confirm(m: Model, title: string, body: string, yes: () => void, danger = false) { m.overlays.push({ kind: 'confirm', title, body, yes, danger }); }
 
 function pickSection(m: Model, a: Agent, ctx: Ctx) {
   const names = sectionNames(m);
@@ -790,6 +802,11 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'palette': m.overlays.push({ kind: 'palette', query: ed(), idx: 0 }); return;
     case 'help': m.overlays.push({ kind: 'help', scroll: 0 }); return;
     case 'approvals': m.overlays.push({ kind: 'approvals', idx: 0 }); return;
+    case 'rooms': openRooms(m, ctx); return;
+    case 'usage': openUsage(m, ctx); return;
+    case 'pause-bot': togglePauseBot(m, ctx); return;
+    case 'pause-all': togglePauseAll(m, ctx); return;
+    case 'answer-secret': answerFirstSecret(m, ctx); return;
     case 'chains': openChains(m, ctx); return;
     case 'cancel-message': {
       const b = selectedBlock(m);
@@ -1033,7 +1050,7 @@ function key(m: Model, k: Key, ctx: Ctx) {
   if (m.overlays.length) return overlayKey(m, k, ctx);
   if (m.filter.active) return filterKey(m, k, ctx);
   const ctxName = keyCtx(m);
-  const typing = ctxName === 'input' || ctxName === 'approval' || ctxName === 'takeover';
+  const typing = ctxName === 'input' || ctxName === 'approval' || ctxName === 'takeover' || ctxName === 'secret';
   const globalA = lookup('global', k.id);
   if (globalA && !(typing && k.id === 'tab' && false)) return act(m, globalA, ctx);
   if (!typing) { const na = lookupNotTyping(k.id); if (na) return act(m, na, ctx); }
@@ -1043,6 +1060,14 @@ function key(m: Model, k: Key, ctx: Ctx) {
   if (ctxName === 'takeover') {
     const t = takeoverForOpen(m);
     if (t) takeoverAction(m, t, a.replace('takeover-', '') as TakeoverAction, ctx);
+    return;
+  }
+  if (ctxName === 'secret') {
+    const r = pendingSecretForOpen(m);
+    if (!r) return;
+    if (a === 'secret-answer') answerSecret(m, r, ctx);
+    else if (a === 'secret-decline') declineSecret(m, r, ctx);
+    else if (a === 'secret-later') { m.dismissedSecrets.add(r.id); toast(m, 'Left pending. S answers it any time; the bot waits.', 'info'); }
     return;
   }
   if (ctxName === 'approval') {
@@ -1377,9 +1402,12 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
 function overlayKey(m: Model, k: Key, ctx: Ctx) {
   const o = m.overlays[m.overlays.length - 1];
   const close = () => { m.overlays.pop(); };
-  if (k.id === 'escape' && o.kind !== 'form') return close();
+  // forms handle esc themselves; the chain tree and an open room step back to their list first
+  if (k.id === 'escape' && o.kind !== 'form' && !(o.kind === 'chains' && o.chain) && !(o.kind === 'rooms' && o.room)) return close();
   switch (o.kind) {
     case 'chains': chainsKey(m, o, k, ctx, close); return;
+    case 'rooms': roomsKey(m, o, k, ctx, close); return;
+    case 'usage': usageKey(m, o, k, ctx, close); return;
     case 'qr': if (k.id === 'q' || k.id === 'enter') close(); else if (k.id === 'y') { ctx.copy(o.url); toast(m, 'Copied the link.', 'ok'); } return;
     case 'help': case 'detail': {
       const page = m.rows - 6;

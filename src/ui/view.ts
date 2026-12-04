@@ -10,6 +10,8 @@ import { runLabel } from '../state/runsettings.js';
 import { botsLayout, layout, MIN_COLS, MIN_ROWS, ROW_H, type Layout } from './layout.js';
 import { drawOverlay } from './overlays.js';
 import { drawPanel } from './panels.js';
+import { isPaused } from '../state/usage.js';
+import { pendingSecretForOpen } from '../state/secrets.js';
 import { peerLabel } from '../state/botmsg.js';
 import { kindsText, policyLine } from '../state/approvals.js';
 import { CARD_H, drawTakeoverCard, drawViewer } from './browser.js';
@@ -25,6 +27,7 @@ const C = (c: string) => c || undefined;
 export function keyCtx(m: Model): KeyCtx {
   if (m.view !== 'chat' && m.focus !== 'bots') return 'panel';
   if (m.focus === 'input' && pendingForOpen(m)) return 'approval';
+  if (m.focus === 'input' && pendingSecretForOpen(m)) return 'secret';
   if (m.focus === 'input' && takeoverForOpen(m)) return 'takeover';
   return m.focus;
 }
@@ -77,8 +80,9 @@ export function chatGeom(m: Model, r: Rect): ChatGeom {
   const maxInput = Math.max(1, Math.min(8, Math.floor(r.h / 4)));
   const shown = Math.min(maxInput, il.lines.length);
   const pending = pendingForOpen(m);
-  const takeover = !pending && takeoverForOpen(m);
-  const ih = pending ? 4 : takeover ? CARD_H : shown + 2;
+  const secret = !pending && pendingSecretForOpen(m);
+  const takeover = !pending && !secret && takeoverForOpen(m);
+  const ih = pending || secret ? 4 : takeover ? CARD_H : shown + 2;
   const input = { x: r.x + 1, y: r.y + r.h - ih, w: r.w - 2, h: ih };
   const gap = r.h >= 24 ? 1 : 0;
   const body = { x: r.x + 2, y: tabs + 1 + gap, w: r.w - 4, h: Math.max(1, input.y - tabs - 1 - gap * 2) };
@@ -230,8 +234,9 @@ function drawBots(f: Frame, m: Model, r: Rect, L: Layout) {
 function badges(m: Model, a: Agent): Line {
   const t = m.theme;
   const out: Line = [];
-  const n = m.approvals.filter((x) => x.agentId === a.id).length + (m.features.takeover ? m.takeovers.filter((x) => x.agentId === a.id).length : 0);
+  const n = m.approvals.filter((x) => x.agentId === a.id).length + (m.features.takeover ? m.takeovers.filter((x) => x.agentId === a.id).length : 0) + (m.features.secrets ? m.secrets.filter((x) => x.agentId === a.id).length : 0);
   if (n) out.push({ text: `${ascii(m) ? '!' : '⚠'}${n} `, style: { fg: C(t.warn), bold: true } });
+  if (isPaused(m, a.id)) out.push({ text: `${ascii(m) ? '||' : '⏸'} `, style: { fg: C(t.warn) } });
   if (m.running.has(thread(a.id))) out.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} `, style: { fg: C(t.running) } });
   return out;
 }
@@ -338,6 +343,7 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
   else if (agent.title) sub.push({ text: agent.title, style: { fg: C(t.dim) } });
   const peer = m.features.messagingV2 ? peerLabel(m.peers[agent.id]) : null;
   if (peer && !running) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '*' : '●'} ${peer}`, style: { fg: C(t.accent2) } });
+  if (isPaused(m, agent.id)) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '||' : '⏸'} ${m.pause.all ? 'all bots paused' : 'paused'} · P resumes`, style: { fg: C(t.warn), bold: true } });
   const pend = m.approvals.filter((a) => a.agentId === agent.id).length;
   if (pend) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '!' : '⚠'} ${pend} pending approval${pend > 1 ? 's' : ''}`, style: { fg: C(t.warn) } });
   if (m.features.takeover && m.takeovers.some((x) => x.agentId === agent.id)) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '||' : '⏸'} waiting for you in the browser`, style: { fg: C(t.warn), bold: true } });
@@ -434,6 +440,14 @@ function drawInput(f: Frame, m: Model, g: ChatGeom, agent: Agent) {
     f.text(g.input.x + 2, g.input.y + 1, truncate(summary, g.input.w - 4), { fg: C(t.strong), bold: true });
     const why = pending.kinds?.length ? `always asks: ${kindsText(pending)}${pending.reason ? ` · ${pending.reason}` : ''}` : pending.reason || 'The bot wants to run a tool that needs your OK.';
     f.text(g.input.x + 2, g.input.y + 2, truncate(why, g.input.w - 4), { fg: pending.kinds?.length ? C(t.warn) : C(t.dim) });
+    return;
+  }
+  const sec = pendingSecretForOpen(m);
+  if (sec) {
+    const st = { fg: C(t.warn) };
+    f.box(g.input, st, { ascii: ascii(m), title: [{ text: `${ascii(m) ? '*' : '🔑'} ${sec.agentName || 'A bot'} needs a secret`, style: { fg: C(t.warn), bold: true } }], footerRight: [{ text: 'enter type it (masked) · x decline · esc later', style: { fg: C(t.dim) } }] });
+    f.text(g.input.x + 2, g.input.y + 1, truncate(`${sec.label || sec.name}${sec.origin ? ` · for ${sec.origin}` : ''}`, g.input.w - 4), { fg: C(t.strong), bold: true });
+    f.text(g.input.x + 2, g.input.y + 2, truncate(sec.reason || 'The bot is paused until you answer. It only gets a reference, never the value.', g.input.w - 4), { fg: C(t.dim) });
     return;
   }
   const tk = takeoverForOpen(m);

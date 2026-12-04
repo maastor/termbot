@@ -100,6 +100,14 @@ describe('chains overlay', () => {
     expect(s.m.input.text).toBe('Answer for Cy: ');
     expect(chainsOverlay(s.m)).toBeNull();
   });
+  it('esc in the tree steps back to the list; esc in the list closes', async () => {
+    const s = setup();
+    s.m.focus = 'bots'; s.press('C'); await settle(s.ctx); s.press('enter'); await settle(s.ctx);
+    s.press('escape');
+    expect(chainsOverlay(s.m)).not.toBeNull(); expect(chainsOverlay(s.m)!.chain).toBeNull();
+    s.press('escape');
+    expect(chainsOverlay(s.m)).toBeNull();
+  });
   it('does not call cancel on a finished record', async () => {
     const s = setup();
     s.m.focus = 'bots'; s.press('C'); await settle(s.ctx); s.press('enter'); await settle(s.ctx);

@@ -21,6 +21,11 @@ export function commands(m: Model): Command[] {
   add('pick-effort', 'Effort…', undefined, open);
   add('approvals', 'Pending approvals', '^p');
   add('chains', 'Bot chains (who asked whom)', 'C', m.features.messagingV2);
+  add('rooms', 'Group chats', 'M', m.features.rooms);
+  add('usage', 'Usage and caps', 'U', m.features.usage);
+  add('pause-bot', m.pause.bots.includes(m.openId ?? '') ? 'Resume this bot' : 'Pause this bot', 'P', m.features.usage && open);
+  add('pause-all', m.pause.all ? 'Resume every bot' : 'Pause every bot', undefined, m.features.usage);
+  add('answer-secret', 'Answer a secret request', 'S', m.features.secrets && m.secrets.length > 0);
   add('attach-pane', 'Toggle attach pane', '^g');
   add('stop', 'Stop the reply', '^c', open);
   add('retry', 'Retry last message', 'R', open);

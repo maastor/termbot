@@ -160,6 +160,8 @@ function assistant(m: Message, header: boolean, o: TranscriptOpts): Piece {
     else last.push({ text: o.ascii ? '_' : '▍', style: { fg: t.accent || undefined } });
   }
   if (isError && (m.meta?.code === 'auth' || m.meta?.code === 'not_found')) lines.push([{ text: 'Check the provider key and model in Settings (7).', style: { fg: t.dim || undefined } }]);
+  if (isError && m.meta?.code === 'paused') lines.push([{ text: 'This bot (or every bot) is paused: P resumes this bot; the usage screen (U) has the global switch.', style: { fg: t.dim || undefined } }]);
+  if (isError && m.meta?.code === 'usage_cap') lines.push([{ text: 'A usage cap stopped this run: U shows the caps, c raises the global one, b a bot\'s.', style: { fg: t.dim || undefined } }]);
   if (isError && m.meta?.code === 'context_length') lines.push([{ text: 'The conversation is too long for this model: clear it (palette → Clear chat) or pick a larger model.', style: { fg: t.dim || undefined } }]);
   blocks.push({ kind: 'message', msgId: m.id, start: 0, end: lines.length, text: m.content });
   for (const c of md.code) blocks.push({ kind: 'code', msgId: m.id, start: off + c.line, end: off + c.line + c.height, text: c.code, code: c });

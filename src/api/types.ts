@@ -122,6 +122,13 @@ export type AppEvent =
   | { type: 'routine'; routine: Routine }
   | { type: 'routine_run'; run: unknown }
   | { type: 'agents_changed' }
+  | { type: 'secret_request'; request: SecretRequest }
+  | { type: 'secret_request_resolved'; id: string; status: string }
+  | { type: 'room_message'; message: RoomMessage }
+  | { type: 'rooms_changed'; roomId?: string }
+  | { type: 'pause_changed'; all: boolean; bots: string[] }
+  | { type: 'usage_changed'; agentId?: string }
+  | { type: 'approval_policy_changed'; scope: string; id: string | null }
   | { type: 'memory_changed' }
   | { type: 'identity_changed'; agentId: string | null; file?: string }
   | { type: 'takeover_request'; takeover: Takeover }
@@ -136,3 +143,21 @@ export type AppEvent =
 export interface Hello { bootId: string; lastEventId: string; running: string[]; approvals: Approval[]; replay: 'none' | 'exact' | 'catchup'; takeovers?: Takeover[] }
 
 export const agentThread = (id: string) => `agent:${id}`;
+
+/** Secret requests (Maestro docs/SECRETS.md): a bot is blocked until the value (or a decline) arrives. Values are never returned. */
+export interface SecretRequest { id: string; agentId: string; agentName: string; threadId?: string; toolMessageId?: string; name: string; label: string; origin: string; reason?: string; createdAt: number; expiresAt: number }
+
+/** Group chats (docs/GROUP-CHATS.md). */
+export interface Room { id: string; name: string; leadAgentId: string | null; maxHops: number; memberIds: string[]; createdAt: number; updatedAt: number }
+export interface RoomMessage { id: string; roomId: string; author: 'user' | 'bot' | 'system' | (string & {}); agentId: string | null; authorName: string | null; content: string; meta?: { hop?: number; byAgentId?: string; kind?: string } | null; createdAt: number }
+export interface RoomView { room: Room; messages: RoomMessage[]; running?: boolean; typing: string[] }
+
+/** Usage, caps and pause (docs/USAGE.md). */
+export interface UsageTotals { tokens: number; usd: number; calls: number }
+export interface CapSet { dailyTokens?: number | null; monthlyTokens?: number | null; dailyUsd?: number | null; monthlyUsd?: number | null }
+export interface Usage { today: UsageTotals; month: UsageTotals; byBot: Record<string, UsageTotals & { name?: string }> | { agentId: string; name?: string; tokens: number; usd: number; calls: number }[]; byDay?: unknown[]; caps: { global?: CapSet | null; bots?: Record<string, CapSet | null> }; prices?: unknown; pause?: { all: boolean; bots: string[] }; timezone?: string }
+export interface Pause { all: boolean; bots: string[] }
+
+/** First-run setup (docs/ONBOARDING.md). */
+export interface OnboardingState { needed: boolean; [k: string]: unknown }
+export interface OnboardingBody { name?: string; timezone?: string; style?: 'concise' | 'balanced' | 'detailed'; about?: string; template?: string; botName?: string; brief?: { time: string; prompt?: string; agentId?: string } }

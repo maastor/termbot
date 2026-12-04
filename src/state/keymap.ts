@@ -1,13 +1,13 @@
 import type { View } from './model.js';
 
-export type KeyCtx = 'global' | 'bots' | 'chat' | 'input' | 'approval' | 'takeover' | 'panel';
+export type KeyCtx = 'global' | 'bots' | 'chat' | 'input' | 'approval' | 'secret' | 'takeover' | 'panel';
 export type Action =
   | 'quit-or-stop' | 'palette' | 'help' | 'approvals' | 'focus-next' | 'focus-prev' | 'attach-pane' | 'theme' | 'escape'
   | 'view-chat' | 'view-tasks' | 'view-routines' | 'view-memory' | 'view-skills' | 'view-files' | 'view-settings' | 'view-identity'
   | 'up' | 'down' | 'left' | 'right' | 'open' | 'filter' | 'top' | 'bottom' | 'new-agent' | 'rename-agent' | 'delete-agent' | 'pin' | 'primary' | 'section' | 'edit-agent'
   | 'page-up' | 'page-down' | 'half-up' | 'half-down' | 'prev-block' | 'next-block' | 'toggle-block' | 'copy-block' | 'copy-last' | 'run-code' | 'pager' | 'focus-input' | 'retry' | 'clear-chat'
   | 'send' | 'newline' | 'editor' | 'attach-file' | 'run-settings'
-  | 'approve' | 'deny' | 'later' | 'chains' | 'cancel-message' | 'answer-question' | 'approve-bot' | 'approve-all-bots' | 'approve-like' | 'deny-like'
+  | 'approve' | 'deny' | 'later' | 'chains' | 'cancel-message' | 'answer-question' | 'secret-answer' | 'secret-decline' | 'secret-later' | 'answer-secret' | 'rooms' | 'usage' | 'pause-bot' | 'pause-all' | 'approve-bot' | 'approve-all-bots' | 'approve-like' | 'deny-like'
   | 'browser-view' | 'takeover-open' | 'takeover-headed' | 'takeover-view' | 'takeover-copy' | 'takeover-done' | 'takeover-cancel' | 'takeover-later'
   | 'panel-new' | 'panel-delete' | 'panel-edit' | 'panel-run' | 'panel-toggle' | 'panel-cancel' | 'panel-up-dir' | 'panel-refresh' | 'panel-key' | 'panel-model' | 'panel-provider'
   | 'memory-type' | 'memory-scope' | 'memory-set-type' | 'memory-move' | 'identity-workspace' | 'identity-prompt';
@@ -82,6 +82,9 @@ export const KEYMAP: Binding[] = [
   { ctx: 'approval', keys: ['Y'], label: 'Y N', desc: 'Allow / deny all like this one (same bot and tool)', action: 'approve-like' },
   { ctx: 'approval', keys: ['N'], label: '', desc: '', action: 'deny-like' },
   { ctx: 'approval', keys: ['escape'], label: 'esc', desc: 'Decide later', action: 'later', hint: 3 },
+  { ctx: 'secret', keys: ['enter', 'v'], label: 'enter', desc: 'Type the secret (masked, never shown or kept)', action: 'secret-answer', hint: 1 },
+  { ctx: 'secret', keys: ['x', 'n'], label: 'x', desc: 'Decline the secret request', action: 'secret-decline', hint: 2 },
+  { ctx: 'secret', keys: ['escape'], label: 'esc', desc: 'Answer later', action: 'secret-later', hint: 3 },
 
   { ctx: 'takeover', keys: ['o'], label: 'o', desc: 'Open the takeover page in your browser', action: 'takeover-open', hint: 1 },
   { ctx: 'takeover', keys: ['h'], label: 'h', desc: 'Open a browser window on this machine', action: 'takeover-headed', hint: 2 },
@@ -126,6 +129,10 @@ export const NOT_TYPING: Binding[] = [
   { ctx: 'global', keys: ['6'], label: '', desc: '', action: 'view-files' },
   { ctx: 'global', keys: ['7'], label: '', desc: '', action: 'view-settings' },
   { ctx: 'global', keys: ['8'], label: '', desc: '', action: 'view-identity' },
+  { ctx: 'global', keys: ['S'], label: 'S', desc: 'Answer a bot that is asking for a secret', action: 'answer-secret' },
+  { ctx: 'global', keys: ['M'], label: 'M', desc: 'Group chats (rooms)', action: 'rooms' },
+  { ctx: 'global', keys: ['U'], label: 'U', desc: 'Usage and caps', action: 'usage' },
+  { ctx: 'global', keys: ['P'], label: 'P', desc: 'Pause / resume this bot (usage screen: all bots)', action: 'pause-bot' },
   { ctx: 'global', keys: ['C'], label: 'C', desc: 'Bot chains: who asked whom, cancel, work threads (when the server has them)', action: 'chains' },
   { ctx: 'global', keys: ['b'], label: 'b', desc: "Watch the bot's browser live (when it has one open)", action: 'browser-view' },
 ];

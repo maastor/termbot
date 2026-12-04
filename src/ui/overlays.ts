@@ -5,10 +5,12 @@ import { filteredCommands } from '../state/commands.js';
 import { KEYMAP, NOT_TYPING, type KeyCtx } from '../state/keymap.js';
 import type { Model, Overlay } from '../state/model.js';
 import { avatarLines } from './avatar.js';
-import { ago } from './format.js';
+import { ago, SPINNER, SPINNER_ASCII } from './format.js';
 import { renderMarkdown } from './markdown.js';
 import { ascii, spriteMode, summaryOf } from './view.js';
 import { kindsText, policyLine, digestOf } from '../state/approvals.js';
+import { botRows, capsLine, fmtTokens, fmtUsd } from '../state/usage.js';
+import { creatureFor } from './avatar.js';
 import { buildTree } from '../state/botmsg.js';
 import { statusGlyph, badges } from './badges.js';
 import { qrLines } from './browser.js';
@@ -38,6 +40,8 @@ export function drawOverlay(f: Frame, m: Model, o: Overlay, top: boolean) {
     case 'palette': return palette(f, m, o, top);
     case 'approvals': return approvals(f, m, o.idx);
     case 'chains': return chains(f, m, o);
+    case 'rooms': return rooms(f, m, o);
+    case 'usage': return usageView(f, m, o);
     case 'qr': {
       const lines = qrLines(o.url, ascii(m));
       const qw = lines.length ? lineWidth(lines[0]) : 0;
@@ -110,12 +114,12 @@ function palette(f: Frame, m: Model, o: Extract<Overlay, { kind: 'palette' }>, t
   listInto(f, m, { x: r.x + 1, y: r.y + 3, w: r.w - 2, h: r.h - 4 }, cmds.map((c) => ({ label: c.group === 'Open bot' ? `${ascii(m) ? '@' : '◉'} ${c.label}` : c.label, hint: c.key ?? (c.group === 'Open bot' ? 'open' : '') })), Math.min(o.idx, cmds.length - 1), bg);
 }
 
-const CTX_TITLE: Record<KeyCtx, string> = { global: 'Everywhere', bots: 'Bots list', chat: 'Chat transcript', input: 'Message box', approval: 'Approval bar', takeover: 'Browser takeover card', panel: 'Tasks · Routines · Memory · Skills · Files · Settings' };
+const CTX_TITLE: Record<KeyCtx, string> = { global: 'Everywhere', bots: 'Bots list', chat: 'Chat transcript', input: 'Message box', approval: 'Approval bar', secret: 'Secret request card', takeover: 'Browser takeover card', panel: 'Tasks · Routines · Memory · Skills · Files · Settings' };
 
 export function helpLines(m: Model, w: number): Line[] {
   const t = m.theme;
   const out: Line[] = [];
-  const groups: KeyCtx[] = ['global', 'bots', 'chat', 'input', 'approval', ...(m.features.takeover ? ['takeover' as const] : []), 'panel'];
+  const groups: KeyCtx[] = ['global', 'bots', 'chat', 'input', 'approval', ...(m.features.secrets ? ['secret' as const] : []), ...(m.features.takeover ? ['takeover' as const] : []), 'panel'];
   for (const g of groups) {
     out.push([{ text: CTX_TITLE[g], style: { fg: C(t.accent), bold: true } }]);
     const rows = [...KEYMAP, ...(g === 'global' ? NOT_TYPING : [])].filter((b) => b.ctx === g && b.label && (b.action !== 'browser-view' || m.features.takeover));
@@ -260,5 +264,89 @@ function chains(f: Frame, m: Model, o: Extract<Overlay, { kind: 'chains' }>) {
       f.text(r.x + r.w - width(right) - 3, y, right, { ...st, fg: idx === sel ? st.fg : C(t.faint) });
       f.line(r.x + 3, y, clipLine([{ text: flag, style: { ...st, fg: idx === sel ? st.fg : C(c.active ? t.running : c.problems ? t.err : t.ok) } }, { text: agents, style: { ...st, bold: true } }, { text: `  ${(c.root?.message || '').replace(/\s+/g, ' ')}`, style: { ...st, fg: idx === sel ? st.fg : C(t.dim) } }], inner - width(right) - 2));
     }
+  }
+}
+
+/** One room message as wrapped lines: you, a bot (coloured by its robot), or a centred system note. */
+export function roomLines(m: Model, msgs: import('../api/types.js').RoomMessage[], w: number): Line[] {
+  const t = m.theme; const A = ascii(m); const out: Line[] = [];
+  for (const x of msgs) {
+    if (x.author === 'system') {
+      const err = x.meta?.kind === 'error';
+      const text = `${A ? '-' : '·'} ${x.content} ${A ? '-' : '·'}`;
+      out.push([{ text: ' '.repeat(Math.max(0, Math.floor((w - width(text)) / 2))) + text, style: { fg: C(err ? t.err : t.dim), italic: true } }]);
+      continue;
+    }
+    const user = x.author === 'user';
+    const ag = x.agentId ? m.agents.find((a) => a.id === x.agentId) : undefined;
+    const col = ag ? creatureFor(ag).palette.b : t.accent2;
+    const by = x.meta?.byAgentId ? m.agents.find((a) => a.id === x.meta!.byAgentId)?.name : undefined;
+    const head: Line = [{ text: user ? 'You' : (x.authorName || ag?.name || 'Bot'), style: { fg: C(user ? t.accent : (col ?? t.accent2)), bold: true } }, ...(by ? [{ text: `  asked by ${by}`, style: { fg: C(t.dim) } }] : []), { text: `  ${new Date(x.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`, style: { fg: C(t.faint) } }];
+    out.push(head);
+    for (const l of renderMarkdown(x.content || ' ', Math.max(10, w - 2), { theme: t, ascii: A, base: { fg: C(t.fg) } }).lines) out.push([{ text: '  ' }, ...l]);
+    out.push([]);
+  }
+  return out;
+}
+
+function rooms(f: Frame, m: Model, o: Extract<Overlay, { kind: 'rooms' }>) {
+  const t = m.theme; const A = ascii(m);
+  const r = overlayRect(m, 100, Math.min(m.rows - 2, 30));
+  const inRoom = !!o.room;
+  const bg = panel(f, m, r, inRoom ? o.room!.view.room.name : 'Group chats', inRoom ? 'enter send · tab @complete · ^x stop · ^d clear · esc back' : 'enter open · n new · e edit · d delete · esc close', t.accent2);
+  const inner = r.w - 6;
+  if (o.error) { f.text(r.x + 3, r.y + 1, truncate(o.error, inner), { fg: C(t.err), bg }); }
+  if (!inRoom) {
+    const list = o.rooms ?? [];
+    if (!list.length) { f.text(r.x + 3, r.y + 2, 'No group chats yet. n makes one: bots answer together when you @mention them.', { fg: C(t.dim), bg }); return; }
+    const visible = r.h - 4; const start = Math.max(0, Math.min(o.idx - visible + 1, list.length - visible));
+    for (let i = 0; i < visible && start + i < list.length; i++) {
+      const rm = list[start + i]; const y = r.y + 2 + i; const sel = start + i === o.idx;
+      const st: Style = sel ? { bg: C(t.selBg) ?? bg, fg: C(t.selFg), inverse: t.name === 'mono' ? true : undefined } : { bg, fg: C(t.fg) };
+      f.fill({ x: r.x + 1, y, w: r.w - 2, h: 1 }, st);
+      const names = rm.memberIds.map((id) => m.agents.find((a) => a.id === id)?.name ?? '?').join(', ');
+      const right = ago(rm.updatedAt, m.now);
+      f.text(r.x + r.w - width(right) - 3, y, right, { ...st, fg: sel ? st.fg : C(t.faint) });
+      f.line(r.x + 3, y, clipLine([{ text: rm.name, style: { ...st, bold: true } }, { text: `  ${names}`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }], inner - width(right) - 2));
+    }
+    return;
+  }
+  const room = o.room!;
+  const bodyH = r.h - 6;
+  const lines = roomLines(m, room.view.messages, inner);
+  const maxScroll = Math.max(0, lines.length - bodyH);
+  room.scroll = Math.min(room.scroll, maxScroll);
+  const from = Math.max(0, lines.length - bodyH - room.scroll);
+  for (let i = 0; i < bodyH && from + i < lines.length; i++) f.line(r.x + 3, r.y + 1 + i, clipLine(lines[from + i], inner));
+  const typing = (room.view.typing ?? []).map((id) => m.agents.find((a) => a.id === id)?.name ?? 'a bot');
+  if (typing.length) f.text(r.x + 3, r.y + r.h - 5, truncate(`${(A ? SPINNER_ASCII : SPINNER)[m.frame % (A ? 4 : 10)]} ${typing.join(', ')} ${typing.length > 1 ? 'are' : 'is'} replying…`, inner), { fg: C(t.running), bg });
+  f.box({ x: r.x + 1, y: r.y + r.h - 4, w: r.w - 2, h: 3 }, { fg: C(t.accent), bg }, { ascii: A });
+  const txt = room.input.text; const show = txt.length > inner - 4 ? txt.slice(txt.length - (inner - 4)) : txt;
+  f.text(r.x + 3, r.y + r.h - 3, show || 'Message the group · @name to ask one bot', { fg: C(show ? t.fg : t.faint), bg });
+}
+
+function usageView(f: Frame, m: Model, o: Extract<Overlay, { kind: 'usage' }>) {
+  const t = m.theme;
+  const r = overlayRect(m, 92, Math.min(m.rows - 2, 26));
+  const bg = panel(f, m, r, `Usage${m.pause.all ? ' · ALL BOTS PAUSED' : ''}`, 'c global caps · b bot caps · p pause bot · P pause all · r refresh · esc', t.accent2);
+  const inner = r.w - 6;
+  if (o.error) { f.text(r.x + 3, r.y + 2, truncate(o.error, inner), { fg: C(t.err), bg }); return; }
+  const d = o.data;
+  if (!d) { f.text(r.x + 3, r.y + 2, 'Loading…', { fg: C(t.dim), bg }); return; }
+  const tot = (n: string, x: { tokens: number; usd: number; calls: number } | undefined) => `${n}  ${fmtTokens(x?.tokens ?? 0)} tokens · ${fmtUsd(x?.usd ?? 0)} · ${x?.calls ?? 0} calls`;
+  f.text(r.x + 3, r.y + 1, truncate(tot('Today', d.today), inner), { fg: C(t.strong), bg, bold: true });
+  f.text(r.x + 3, r.y + 2, truncate(tot('Month', d.month), inner), { fg: C(t.strong), bg });
+  f.text(r.x + 3, r.y + 3, truncate(`Cap for all bots: ${capsLine(d.caps?.global)}`, inner), { fg: C(t.dim), bg });
+  const rows = botRows(m, d);
+  const visible = r.h - 7;
+  const start = Math.max(0, Math.min(o.idx - visible + 1, rows.length - visible));
+  if (!rows.length) f.text(r.x + 3, r.y + 5, 'No usage yet this month.', { fg: C(t.dim), bg });
+  for (let i = 0; i < visible && start + i < rows.length; i++) {
+    const x = rows[start + i]; const y = r.y + 5 + i; const sel = start + i === o.idx;
+    const st: Style = sel ? { bg: C(t.selBg) ?? bg, fg: C(t.selFg), inverse: t.name === 'mono' ? true : undefined } : { bg, fg: C(t.fg) };
+    f.fill({ x: r.x + 1, y, w: r.w - 2, h: 1 }, st);
+    const paused = m.pause.all || m.pause.bots.includes(x.id);
+    const cap = capsLine(d.caps?.bots?.[x.id]);
+    f.line(r.x + 3, y, clipLine([{ text: `${paused ? (ascii(m) ? '|| ' : '⏸ ') : ''}${x.name}`, style: { ...st, bold: true } }, { text: `  ${fmtTokens(x.t.tokens)} · ${fmtUsd(x.t.usd)} · ${x.t.calls} calls`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }, { text: cap === 'no caps' ? '' : `  cap ${cap}`, style: { ...st, fg: sel ? st.fg : C(t.warn) } }], inner));
   }
 }

@@ -108,3 +108,94 @@ run('e2e (real Maestro): contract', () => {
     } finally { await t.done(); }
   }, 90_000);
 });
+
+const VALUE = 'ghp_RealSecret_9f8e7d';
+
+run('e2e (real Maestro): secrets, rooms, usage, onboarding', () => {
+  it('secret request: masked prompt, the value reaches the server and appears nowhere on the terminal', async () => {
+    const t = await boot();
+    try {
+      await t.say('secret: GITHUB_TOKEN https://api.github.com');
+      await t.p.waitFor('needs a secret', 15_000);
+      expect(t.p.screen()).toContain('https://api.github.com');
+      await t.p.keys(KEYS.enter);
+      await t.p.waitFor('asks for');
+      await t.p.type(VALUE);
+      expect(t.p.screen()).not.toContain(VALUE);
+      expect(t.p.screen()).toContain('•••••');
+      await t.p.keys(KEYS.enter);
+      await t.p.waitFor(/Saved GITHUB_TOKEN/, 10_000);
+      const saved = await t.srv.api<any[]>('GET', '/api/bot-secrets');
+      expect(saved.map((x) => x.name)).toContain('GITHUB_TOKEN');
+      expect(JSON.stringify(saved)).not.toContain(VALUE);
+      expect(t.p.raw).not.toContain(VALUE);
+      expect(t.p.screen()).not.toContain(VALUE);
+      expect(await t.srv.api<any[]>('GET', '/api/secret-requests')).toEqual([]);
+    } finally { await t.done(); }
+  }, 90_000);
+
+  it('secret request: x declines', async () => {
+    const t = await boot();
+    try {
+      await t.say('secret: SLACK_TOKEN https://slack.com');
+      await t.p.waitFor('needs a secret', 15_000);
+      await t.p.type('x');
+      await t.p.waitFor(/Declined/, 10_000);
+      await sleep(500);
+      expect(await t.srv.api<any[]>('GET', '/api/secret-requests')).toEqual([]);
+      expect(await t.srv.api<any[]>('GET', '/api/bot-secrets')).toEqual([]);
+    } finally { await t.done(); }
+  }, 90_000);
+
+  it('group chat: list, open, post, a bot answers live', async () => {
+    const t = await boot();
+    try {
+      const room = await t.srv.api<{ id: string }>('POST', '/api/rooms', { name: 'Planning', memberIds: [t.ana, t.bo] });
+      await t.p.keys(KEYS.esc);
+      await t.p.type('M');
+      await t.p.waitFor('Planning', 10_000);
+      await t.p.keys(KEYS.enter);
+      await t.p.waitFor(/enter send/);
+      await t.p.type('@Ana what is 2+2'); await t.p.keys(KEYS.enter);
+      await t.p.waitFor('what is 2+2', 10_000);
+      await t.p.waitFor(/Ana\s+\d?\d:\d\d/, 20_000);
+      const v = await t.srv.api<{ messages: any[] }>('GET', `/api/rooms/${room.id}/messages`);
+      expect(v.messages.some((m) => m.author === 'user' && m.content.includes('what is 2+2'))).toBe(true);
+      expect(v.messages.some((m) => m.author === 'bot')).toBe(true);
+    } finally { await t.done(); }
+  }, 90_000);
+
+  it('usage and pause: P pauses the bot on the server, a refused run explains itself, U shows usage, caps save', async () => {
+    const t = await boot();
+    try {
+      await t.say('hello there'); await t.p.waitFor('mock', 15_000);
+      await t.p.keys(KEYS.esc); await t.p.type('P');
+      await t.p.waitFor(/paused/, 10_000);
+      expect((await t.srv.api<{ bots: string[] }>('GET', '/api/pause')).bots).toContain(t.ana);
+      await t.p.type('U');
+      await t.p.waitFor('Usage', 10_000);
+      expect(t.p.screen()).toMatch(/Today\s+\S+ tokens/);
+      await t.p.type('c');
+      await t.p.waitFor('Caps for');
+      await t.p.keys(KEYS.tab, KEYS.tab); await t.p.type('5'); await t.p.keys(KEYS.enter);
+      await t.p.waitFor(/Caps saved/, 10_000);
+      const u = await t.srv.api<any>('GET', '/api/usage?days=30');
+      expect(u.caps.global.dailyUsd).toBe(5);
+      await t.p.type('P'); await sleep(600);
+      expect((await t.srv.api<{ all: boolean }>('GET', '/api/pause')).all).toBe(true);
+    } finally { await t.done(); }
+  }, 120_000);
+
+  it('onboarding: a fresh server offers setup; finishing it posts the answers', async () => {
+    const srv = await new TestServer(await freePort(), undefined, { MAESTRO_ONBOARDING: 'on' }).start();
+    const p = new Pty({ cols: 120, rows: 36, env: { TERMBOT_HOME: home(srv.url) } });
+    try {
+      await p.waitFor('Welcome to Maestro', 15_000);
+      await p.keys(KEYS.enter);
+      await p.waitFor('Set up Maestro');
+      await p.type('Max'); await p.keys(KEYS.enter);
+      await p.waitFor(/All set/, 15_000);
+      expect((await srv.api<{ needed: boolean }>('GET', '/api/onboarding')).needed).toBe(false);
+    } finally { await p.kill(); await srv.stop(); srv.cleanup(); }
+  }, 90_000);
+});

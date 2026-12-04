@@ -1,4 +1,4 @@
-import type { Agent, AgentMessage, Approval, Chain, Health, IdentityView, Memory, MemoryType, Message, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView } from '../api/types.js';
+import type { Agent, AgentMessage, Approval, Chain, Health, IdentityView, Memory, MemoryType, Message, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, SecretRequest, Room, RoomView, Usage, Pause } from '../api/types.js';
 import type { Config } from '../config.js';
 import type { ServerLocal } from '../localstate.js';
 import type { Caps } from '../term/caps.js';
@@ -26,13 +26,15 @@ export type Overlay =
   | { kind: 'help'; scroll: number }
   | { kind: 'palette'; query: Editor; idx: number }
   | { kind: 'approvals'; idx: number }
-  | { kind: 'form'; title: string; fields: FormField[]; idx: number; submit: (values: Record<string, string>) => void; error?: string; submitLabel?: string }
+  | { kind: 'form'; title: string; fields: FormField[]; idx: number; submit: (values: Record<string, string>) => void; error?: string; submitLabel?: string; /** lets an event close this exact form (e.g. a secret request answered elsewhere) */ tag?: string }
   | { kind: 'confirm'; title: string; body: string; yes: () => void; danger?: boolean }
   | { kind: 'picker'; title: string; items: { label: string; hint?: string; value: string; disabled?: string }[]; idx: number; pick: (v: string) => void; note?: string }
   | { kind: 'detail'; title: string; text: string; markdown?: boolean; scroll: number }
   /** A link as text plus a QR code (for a phone, e.g. over SSH). */
   | { kind: 'qr'; title: string; url: string; note?: string }
   /** Bot chains (docs/BOT-MESSAGING.md): the list, then one chain as a tree. */
+  | { kind: 'rooms'; idx: number; rooms: Room[] | null; room: { view: RoomView; input: Editor; scroll: number } | null; error?: string }
+  | { kind: 'usage'; data: Usage | null; error?: string; idx: number }
   | { kind: 'chains'; idx: number; chains: Chain[] | null; chain: { id: string; messages: AgentMessage[] } | null; nodeIdx: number; error?: string };
 
 /** The in-terminal live browser (watch, or control during a takeover). See src/browser/. */
@@ -128,7 +130,7 @@ export interface Model {
   quitArmedAt: number;
   termFocused: boolean;
   /** Server features detected at connect. */
-  features: { agentMessaging: boolean; /** per-bot identity, typed memory, scoped skills and templates (docs/IDENTITY.md) */ identity: boolean; /** browser takeover + live view (docs/BROWSER-CLIENT.md) */ takeover: boolean; /** bot messaging v2: chains, cancel, intents, peer status (docs/BOT-MESSAGING.md) */ messagingV2: boolean; /** approval levels, remembered decisions, digests (docs/APPROVALS.md) */ approvalPolicy: boolean };
+  features: { agentMessaging: boolean; /** per-bot identity, typed memory, scoped skills and templates (docs/IDENTITY.md) */ identity: boolean; /** browser takeover + live view (docs/BROWSER-CLIENT.md) */ takeover: boolean; /** bot messaging v2: chains, cancel, intents, peer status (docs/BOT-MESSAGING.md) */ messagingV2: boolean; /** approval levels, remembered decisions, digests (docs/APPROVALS.md) */ approvalPolicy: boolean; /** secret requests (docs/SECRETS.md) */ secrets: boolean; /** group chats (docs/GROUP-CHATS.md) */ rooms: boolean; /** usage, caps and pause (docs/USAGE.md) */ usage: boolean };
   templates: Template[];
   agentMessages: AgentMessage[];
   /** Peer status per bot (GET /api/agents/:id/mailbox). */
@@ -136,6 +138,7 @@ export interface Model {
   /** The approval level in effect per bot, from /api/approvals/policy. */
   policy: Record<string, string>;
   /** The last approval digest the server sent. */
+  secrets: SecretRequest[]; dismissedSecrets: Set<string>; rooms: Room[]; pause: Pause; onboardingAsked: boolean;
   digest: { count: number; byAgent: Record<string, number>; byTool: Record<string, number> } | null;
   /** Server-side unread pings from bot-to-bot messages (incoming + unseen async replies). */
   agentUnread: Record<string, number>;

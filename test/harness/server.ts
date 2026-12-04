@@ -27,7 +27,7 @@ export class TestServer {
   async start() {
     if (!this.port) this.port = await freePort();
     this.url = `http://127.0.0.1:${this.port}`;
-    const env: Record<string, string> = { ...process.env as Record<string, string>, DATA_DIR: this.dataDir, PORT: String(this.port), HOST: '127.0.0.1', LOG_LEVEL: 'warn', SHELL_SANDBOX: 'off', ...this.env };
+    const env: Record<string, string> = { ...process.env as Record<string, string>, DATA_DIR: this.dataDir, PORT: String(this.port), HOST: '127.0.0.1', LOG_LEVEL: 'warn', MAESTRO_ONBOARDING: 'off', SHELL_SANDBOX: 'off', ...this.env };
     for (const k of Object.keys(env)) if (/_API_KEY$/.test(k) || k === 'LLM_PROVIDER' || k === 'LLM_MODEL' || k === 'XAI_MODEL' || k === 'OPENAI_BASE_URL') delete env[k];
     Object.assign(env, this.env);
     this.proc = spawn(process.execPath, [path.join(SERVER_DIR, 'dist/server/index.js')], { cwd: SERVER_DIR, env, stdio: ['ignore', 'pipe', 'pipe'] });
