@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptyRun, readContext, readLlm, runLabel, fetchRun, tokens } from '../../src/state/runsettings.js';
+import { emptyRun, readContext, readLayered, readLlm, runLabel, fetchRun, tokens } from '../../src/state/runsettings.js';
 import { ApiError } from '../../src/api/client.js';
 import { key } from '../../src/term/input.js';
 import { update } from '../../src/state/update.js';
@@ -36,7 +36,7 @@ describe('run settings menu', () => {
     let m!: Model;
     m = onlineModel([A], { open: A.id, messages: { [A.id]: [] } });
     const ctx = fakeCtx(() => m, {
-      get: (p: string) => (p.includes('/llm') ? llm : { provider: 'mock', model: 'mock', window: 32000, source: 'fallback', overrides: { model: null } }),
+      get: (p: string) => (p.startsWith('/api/llm/capabilities') ? new ApiError(404, 'http_404', 'not found') : p.includes('/llm') ? llm : { provider: 'mock', model: 'mock', window: 32000, source: 'fallback', overrides: { model: null } }),
       put: (_p: string, b: unknown) => ({ override: b, effective: { providerId: 'mock', model: 'mock' } }),
       providers: { providers: [{ id: 'mock', label: 'Mock', models: ['mock', 'mock-large'] }, { id: 'xai', label: 'xAI', needsKey: true, keySet: false, models: ['grok-4'] }], default: { provider: 'mock', model: 'mock' } },
     });
@@ -91,5 +91,67 @@ describe('run settings menu', () => {
     o.idx = o.items.findIndex((i) => i.value === '64000');
     t.press('enter'); await settle(t.ctx);
     expect(t.ctx.calls.find((c) => c.name === 'put')?.args).toEqual(['/api/context', { model: 'mock', contextWindow: 64000 }]);
+  });
+});
+
+describe('layered run settings (chat → agent → global, CLI providers)', () => {
+  const A = agent('Shopping');
+  const eff = (o: Record<string, unknown> = {}) => ({ providerId: 'codex', model: 'gpt-5-codex', effortLevels: ['minimal', 'low', 'medium', 'high', 'xhigh'], sources: { provider: 'agent', model: 'agent', effort: 'default', contextWindow: 'default' }, window: { tokens: 32000, source: 'fallback' }, agentic: true, ...o });
+  function setup(thread: Record<string, unknown>) {
+    let m!: Model;
+    m = onlineModel([A], { open: A.id, messages: { [A.id]: [] } });
+    const ctx = fakeCtx(() => m, {
+      get: (p: string) => p.startsWith('/api/llm/capabilities') ? { provider: 'mock', effortLevels: null }
+        : p === '/api/cli' ? { clis: [{ id: 'codex', installed: true }, { id: 'gemini-cli', installed: false, install: 'npm i -g @google/gemini-cli' }] }
+        : p.includes('/llm') ? thread : {},
+      put: (_p: string, b: unknown) => ({ override: b, agentOverride: {}, effective: eff() }),
+      providers: { providers: [
+        { id: 'xai', label: 'xAI (Grok)', kind: 'openai', needsKey: true, keySet: true, staticModels: ['grok-4.7'] },
+        { id: 'codex', label: 'Codex CLI', kind: 'cli', staticModels: [] },
+        { id: 'gemini-cli', label: 'Gemini CLI', kind: 'cli', staticModels: ['gemini-3-pro'] },
+      ], default: { provider: 'xai', model: 'grok-4.7' } },
+    });
+    const press = (...ks: string[]) => { for (const k of ks) update(m, { type: 'key', key: k.length === 1 ? key(k, {}, k) : key(k.replace('alt+', ''), { alt: k.startsWith('alt+') }) }, ctx); };
+    return { m: () => m, ctx, press };
+  }
+  it('reads layers, sources and per-model effort levels', () => {
+    const r = emptyRun();
+    readLayered(r, { override: { effort: 'high' }, agentOverride: { provider: 'codex' }, effective: eff({ effort: 'high', sources: { provider: 'agent', model: 'agent', effort: 'chat', contextWindow: 'default' } }) });
+    expect(r).toMatchObject({ layered: true, provider: 'codex', effortSupported: true, effort: 'high', chatOverride: { effort: 'high' }, agentOverride: { provider: 'codex' }, contextPerBot: true, agentic: true });
+    expect(runLabel(r)).toBe('codex · gpt-5-codex · 32k ctx · effort high · chat override');
+    const none = emptyRun();
+    readLayered(none, { override: {}, agentOverride: {}, effective: eff({ providerId: 'mock', model: 'mock', effortLevels: null }) });
+    expect(none).toMatchObject({ effortSupported: false, effortNote: 'mock has no effort setting' });
+  });
+  it('model picker lists CLI providers after API ones and disables ones not installed', async () => {
+    const t = setup({ override: {}, agentOverride: {}, effective: eff() });
+    t.press('alt+m'); await settle(t.ctx);
+    t.press('alt+m'); await settle(t.ctx);
+    expect(t.m().overlays.at(-1)).toMatchObject({ kind: 'picker' });
+    t.press('enter'); await settle(t.ctx);
+    const o = t.m().overlays.at(-1) as { items: { label: string; disabled?: string }[] };
+    const labels = o.items.map((i) => i.label);
+    expect(labels.indexOf('xAI (Grok) · grok-4.7')).toBeLessThan(labels.indexOf('CLI · Codex CLI · its default model'));
+    expect(o.items.find((i) => i.label === 'CLI · Gemini CLI · gemini-3-pro')?.disabled).toMatch(/not installed: npm i -g/);
+  });
+  it('effort writes to the agent layer by default and to the chat layer after switching scope', async () => {
+    const t = setup({ override: {}, agentOverride: { provider: 'codex' }, effective: eff() });
+    t.press('alt+m'); await settle(t.ctx); t.press('alt+m'); await settle(t.ctx);
+    t.press('down', 'down', 'enter'); // Effort
+    const pick = (label: string) => { const o = t.m().overlays.at(-1) as { items: { label: string }[]; idx: number }; o.idx = o.items.findIndex((i) => i.label === label); t.press('enter'); };
+    pick('high'); await settle(t.ctx);
+    const put1 = t.ctx.calls.filter((c) => c.name === 'put').at(-1)!;
+    expect(put1.args).toEqual([`/api/agents/${A.id}/llm`, { provider: 'codex', effort: 'high' }]);
+    t.press('alt+m'); t.press('end', 'enter'); // "Applies to" → this chat
+    expect(t.m().runSettings[A.id].scope).toBe('chat');
+    t.press('down', 'down', 'enter'); pick('low'); await settle(t.ctx);
+    const put2 = t.ctx.calls.filter((c) => c.name === 'put').at(-1)!;
+    expect(put2.args).toEqual([`/api/threads/${encodeURIComponent(`agent:${A.id}`)}/llm`, { effort: 'low' }]);
+  });
+  it('effort is disabled with the model\'s reason when the model has no levels', async () => {
+    const t = setup({ override: {}, agentOverride: {}, effective: eff({ providerId: 'mock', model: 'mock', effortLevels: null }) });
+    t.press('alt+m'); await settle(t.ctx); t.press('alt+m'); await settle(t.ctx);
+    const o = t.m().overlays.at(-1) as { items: { value: string; disabled?: string }[] };
+    expect(o.items.find((i) => i.value === 'effort')?.disabled).toBe('mock has no effort setting');
   });
 });

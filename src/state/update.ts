@@ -1,5 +1,5 @@
 import type { Api } from '../api/client.js';
-import { CONTEXT_CHOICES, emptyRun, fetchRun, tokens, type RunInfo } from './runsettings.js';
+import { CONTEXT_CHOICES, emptyRun, fetchRun, layerOf, threadLlmPath, tokens, type RunInfo } from './runsettings.js';
 import { ApiError, cmpVersion, MIN_SERVER } from '../api/client.js';
 import type { StreamStatus } from '../api/events.js';
 import type { Agent, AppEvent, Hello, Message } from '../api/types.js';
@@ -599,7 +599,7 @@ function setSection(m: Model, a: Agent, s: string, ctx: Ctx) {
 function targetAgent(m: Model): Agent | undefined { return agentById(m, m.focus === 'bots' ? m.botCursor : m.openId ?? m.botCursor); }
 
 export function loadRun(m: Model, id: string, ctx: Ctx) {
-  run(ctx, fetchRun(ctx.api, id), (m, r) => { m.runSettings[id] = r; }, (m, e) => { m.runSettings[id] = { ...emptyRun(), loaded: true, error: errText(e) }; });
+  run(ctx, fetchRun(ctx.api, id, m.runSettings[id]?.scope), (m, r) => { m.runSettings[id] = r; }, (m, e) => { m.runSettings[id] = { ...emptyRun(), loaded: true, error: errText(e) }; });
 }
 
 function openOrToast(m: Model): Agent | null {
@@ -614,11 +614,18 @@ const unsupported = 'needs a newer local-grokbot';
 function runMenu(m: Model, a: Agent, ctx: Ctx) {
   const r = m.runSettings[a.id];
   if (!r?.loaded) { loadRun(m, a.id, ctx); toast(m, 'Loading model settings…', 'info'); return; }
-  m.overlays.push({ kind: 'picker', title: `${a.name}: model settings`, idx: 0, note: 'Applies to this bot\'s chat.', items: [
-    { label: `Model      ${r.model || '—'}${r.overrideModel ? '' : '  (default)'}`, value: 'model', disabled: r.modelSupported ? undefined : unsupported },
+  const src = (k: string) => (r.layered && r.sources[k] ? `  (${r.sources[k]})` : '');
+  const items = [
+    { label: `Model      ${r.provider && r.layered ? `${r.provider} · ` : ''}${r.model || '—'}${r.layered ? src('model') : r.overrideModel ? '' : '  (default)'}`, value: 'model', disabled: r.modelSupported ? undefined : unsupported },
     { label: `Context    ${r.window ? tokens(r.window) : '—'}${r.windowSource ? `  (${r.windowSource})` : ''}`, value: 'context', disabled: r.contextSupported || r.contextPerBot ? undefined : unsupported },
-    { label: `Effort     ${r.effortSupported ? r.effort ?? 'default' : '—'}`, value: 'effort', disabled: r.effortSupported ? undefined : unsupported },
-  ], pick: (v) => (v === 'model' ? pickModel(m, a, ctx) : v === 'context' ? pickContext(m, a, ctx) : pickEffort(m, a, ctx)) });
+    { label: `Effort     ${r.effortSupported ? (r.effort ?? 'default') + src('effort') : '—'}`, value: 'effort', disabled: r.effortSupported ? undefined : r.layered ? r.effortNote ?? 'not supported by this model' : unsupported },
+  ];
+  if (r.layered) items.push({ label: `Applies to ${r.scope === 'chat' ? 'this chat only' : `${a.name} (all its chats)`}`, value: 'scope', disabled: undefined });
+  const note = r.layered ? `Chat settings sit on top of the bot's, which sit on top of the server's.${r.effortNote && r.effortSupported ? ` ${r.effortNote}.` : ''}` : 'Applies to this bot\'s chat.';
+  m.overlays.push({ kind: 'picker', title: `${a.name}: model settings`, idx: 0, note, items, pick: (v) => {
+    if (v === 'scope') { r.scope = r.scope === 'chat' ? 'agent' : 'chat'; m.overlays.pop(); return runMenu(m, a, ctx); }
+    return v === 'model' ? pickModel(m, a, ctx) : v === 'context' ? pickContext(m, a, ctx) : pickEffort(m, a, ctx);
+  } });
 }
 
 function needRun(m: Model, a: Agent, ctx: Ctx, ok: (r: RunInfo) => boolean, what: string): RunInfo | null {
@@ -630,6 +637,14 @@ function needRun(m: Model, a: Agent, ctx: Ctx, ok: (r: RunInfo) => boolean, what
 
 function putLlm(m: Model, a: Agent, body: Record<string, unknown>, ctx: Ctx, msg: string) {
   const r = m.runSettings[a.id];
+  if (r?.layered) {
+    // PUT replaces the layer's whole override: start from that layer, drop cleared fields.
+    const full: Record<string, unknown> = { ...layerOf(r), ...body };
+    for (const k of Object.keys(full)) if (full[k] === undefined || full[k] === null || full[k] === '') delete full[k];
+    const path = r.scope === 'chat' ? threadLlmPath(a.id) : `/api/agents/${encodeURIComponent(a.id)}/llm`;
+    run(ctx, ctx.api.put(path, full), (m) => { toast(m, `${msg}${r.scope === 'chat' ? ' (this chat)' : ''}`, 'ok'); loadRun(m, a.id, ctx); });
+    return;
+  }
   // PUT replaces the whole override, so carry the other fields along.
   const full: Record<string, unknown> = { provider: r?.overrideProvider || undefined, model: r?.overrideModel || undefined, ...(r?.effortSupported && r.effort ? { effort: r.effort } : {}), ...(r?.contextPerBot && r.contextOverride ? { contextWindow: r.contextOverride } : {}), ...body };
   run(ctx, ctx.api.put(`/api/agents/${encodeURIComponent(a.id)}/llm`, full), (m) => { toast(m, msg, 'ok'); loadRun(m, a.id, ctx); });
@@ -638,19 +653,29 @@ function putLlm(m: Model, a: Agent, body: Record<string, unknown>, ctx: Ctx, msg
 function pickModel(m: Model, a: Agent, ctx: Ctx) {
   const r = needRun(m, a, ctx, (r) => r.modelSupported, 'The model');
   if (!r) return;
-  run(ctx, ctx.api.providers(), (m, pv) => {
+  const clis = r.layered ? ctx.api.get<{ clis?: { id: string; installed?: boolean; install?: string; auth?: { signedIn?: boolean; loggedIn?: boolean } }[] }>('/api/cli').catch(() => ({ clis: [] })) : Promise.resolve({ clis: [] });
+  run(ctx, Promise.all([ctx.api.providers(), clis]), (m, [pv, cl]) => {
     const provs = pv.providers ?? [];
-    const items: { label: string; value: string; hint?: string; disabled?: string }[] = [{ label: 'Server default', value: '\u0000default', hint: r.overrideModel ? '' : 'current' }];
-    for (const p of provs) {
-      const usable = !p.needsKey || p.keySet;
-      for (const mod of (p.models ?? []).slice(0, 40)) items.push({ label: `${p.label ?? p.id} · ${mod}`, value: `${p.id}\u0001${mod}`, hint: mod === r.model && p.id === r.provider ? 'current' : '', disabled: usable ? undefined : 'no API key (set it in 7 Settings)' });
+    const cliById = new Map((cl.clis ?? []).map((c) => [c.id, c]));
+    const inherited = r.layered ? !layerOf(r).model && !layerOf(r).provider : !r.overrideModel;
+    const items: { label: string; value: string; hint?: string; disabled?: string }[] = [{ label: r.layered ? (r.scope === 'chat' ? 'Use the bot\'s model' : 'Use the server default') : 'Server default', value: '\u0000default', hint: inherited ? 'current' : '' }];
+    const ordered = [...provs.filter((p) => p.kind !== 'cli'), ...provs.filter((p) => p.kind === 'cli')];
+    for (const p of ordered) {
+      const isCli = p.kind === 'cli';
+      const st = cliById.get(p.id);
+      const usable = isCli ? st?.installed !== false : !p.needsKey || p.keySet;
+      const why = isCli ? `not installed${st?.install ? `: ${st.install}` : ''}` : 'no API key (set it in 7 Settings)';
+      const name = isCli ? `CLI · ${p.label ?? p.id}` : String(p.label ?? p.id);
+      const models = ((p.models ?? (p as { staticModels?: string[] }).staticModels ?? []) as string[]).slice(0, 40);
+      if (isCli && !models.length) items.push({ label: `${name} · its default model`, value: `${p.id}\u0001`, hint: p.id === r.provider ? 'current' : '', disabled: usable ? undefined : why });
+      for (const mod of models) items.push({ label: `${name} · ${mod}`, value: `${p.id}\u0001${mod}`, hint: mod === r.model && p.id === r.provider ? 'current' : '', disabled: usable ? undefined : why });
     }
     items.push({ label: 'Type a model name…', value: '\u0000custom' });
     m.overlays.push({ kind: 'picker', title: `Model for ${a.name}`, idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (v) => {
       if (v === '\u0000default') return putLlm(m, a, { provider: undefined, model: undefined }, ctx, `${a.name} uses the server default model`);
       if (v === '\u0000custom') return form(m, `Model for ${a.name}`, [field('model', 'Model id', r.model, { placeholder: 'e.g. grok-4' })], (res) => { m.overlays.pop(); putLlm(m, a, { provider: r.provider || undefined, model: res.model.trim() || undefined }, ctx, `${a.name} → ${res.model.trim()}`); });
       const [provider, model] = v.split('\u0001');
-      putLlm(m, a, { provider, model }, ctx, `${a.name} → ${model}`);
+      putLlm(m, a, { provider, model: model || undefined, ...(r.layered ? { effort: undefined, contextWindow: undefined } : {}) }, ctx, `${a.name} → ${model || provider}`);
     } });
   });
 }
@@ -679,6 +704,8 @@ function pickContext(m: Model, a: Agent, ctx: Ctx) {
 }
 
 function pickEffort(m: Model, a: Agent, ctx: Ctx) {
+  const pre = m.runSettings[a.id];
+  if (pre?.loaded && pre.layered && !pre.effortSupported) { toast(m, `Reasoning effort: ${pre.effortNote ?? 'not supported by this model'}.`, 'info'); return; }
   const r = needRun(m, a, ctx, (r) => r.effortSupported, 'Reasoning effort');
   if (!r) return;
   const items = [{ label: 'Model default', value: '', hint: r.effort ? '' : 'current' }, ...r.efforts.map((e) => ({ label: e, value: e, hint: r.effort === e ? 'current' : '' }))];

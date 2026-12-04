@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Api, MIN_SERVER, cmpVersion } from '../../src/api/client.js';
 import { EventStream } from '../../src/api/events.js';
 import type { AppEvent, Hello, Message } from '../../src/api/types.js';
-import { fetchRun } from '../../src/state/runsettings.js';
+import { fetchRun, threadLlmPath } from '../../src/state/runsettings.js';
 import { createModel, loadAll, onEvent, onHealth, openAgent, update, type Ctx } from '../../src/state/update.js';
 import type { Model } from '../../src/state/model.js';
 import { DEFAULT_CONFIG } from '../../src/config.js';
@@ -134,9 +134,28 @@ run('integration: real server', () => {
     expect(r.window).toBeGreaterThan(0);
     await api.put(`/api/agents/${a.id}/llm`, { provider: 'mock', model: 'mock-2' });
     expect((await fetchRun(api, a.id)).model).toBe('mock-2');
-    await api.put('/api/context', { model: 'mock-2', contextWindow: 64000 });
-    expect((await fetchRun(api, a.id)).window).toBe(64000);
-    await api.put('/api/context', { model: 'mock-2', contextWindow: null });
+    if (!r.layered) {
+      await api.put('/api/context', { model: 'mock-2', contextWindow: 64000 });
+      expect((await fetchRun(api, a.id)).window).toBe(64000);
+      await api.put('/api/context', { model: 'mock-2', contextWindow: null });
+    }
+    await api.put(`/api/agents/${a.id}/llm`, {});
+  });
+
+  it('layered run settings (chat → agent → global) when the server has /api/llm/capabilities', async (t) => {
+    const a = await api.createAgent({ name: 'Layers' });
+    const r0 = await fetchRun(api, a.id);
+    if (!r0.layered) return t.skip();
+    expect(r0).toMatchObject({ provider: 'mock', effortSupported: false, effortNote: 'mock has no effort setting', contextPerBot: true });
+    await api.put(`/api/agents/${a.id}/llm`, { contextWindow: 48000 });
+    const r1 = await fetchRun(api, a.id);
+    expect(r1).toMatchObject({ window: 48000, agentOverride: { contextWindow: 48000 }, sources: { contextWindow: 'agent' } });
+    await api.put(threadLlmPath(a.id), { contextWindow: 24000, effort: 'high' });
+    const r2 = await fetchRun(api, a.id, 'chat');
+    expect(r2).toMatchObject({ window: 24000, chatOverride: { contextWindow: 24000, effort: 'high' }, sources: { contextWindow: 'chat', effort: 'chat' }, requestedEffort: 'high' });
+    const cli = await api.get<{ providers: { id: string; kind: string }[] }>('/api/providers');
+    expect(cli.providers.filter((p) => p.kind === 'cli').map((p) => p.id).length).toBeGreaterThan(0);
+    await api.put(threadLlmPath(a.id), {});
     await api.put(`/api/agents/${a.id}/llm`, {});
   });
 
