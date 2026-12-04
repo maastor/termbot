@@ -30,7 +30,8 @@
     "screenshots": "tsx scripts/screenshots.ts",
     "test:e2e": "vitest run -c vitest.integration.config.ts test/e2e",
     "test:all": "npm run typecheck && npm test && npm run test:integration",
-    "prepare": "tsc -p tsconfig.json"
+    "prepare": "tsc -p tsconfig.json",
+    "build:binaries": "npm run build && bun scripts/build-binaries.ts"
   },
   "dependencies": {
     "highlight.js": "^11.12.0",

@@ -40,6 +40,31 @@ jobs:
           node bin/termbot.js --version
           node bin/termbot.js --help
 
+  installer-windows:
+    name: install.ps1 (windows, npm tarball)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: Pack, install, run, uninstall
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'pack'; New-Item -ItemType Directory $out | Out-Null
+          npm pack --pack-destination $out | Out-Null
+          $tgz = (Get-ChildItem $out -Filter 'termbot-*.tgz').FullName
+          $env:TERMBOT_ROOT = Join-Path $env:RUNNER_TEMP 'tb'
+          ./install.ps1 -Source -From $tgz -NoServer
+          $b = Join-Path $env:TERMBOT_ROOT 'bin\termbot.cmd'
+          & $b --version; if ($LASTEXITCODE) { exit 1 }
+          & $b doctor
+          $p = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not $p.Contains("$env:TERMBOT_ROOT\bin")) { throw 'not on PATH' }
+          ./install.ps1 -Source -From $tgz -NoServer   # re-run = upgrade in place
+          ./install.ps1 -Uninstall
+          if (Test-Path $env:TERMBOT_ROOT) { throw 'not removed' }
+          $p = [Environment]::GetEnvironmentVariable('Path', 'User'); if ($p -and $p.Contains("$env:TERMBOT_ROOT\bin")) { throw 'PATH not cleaned' }
+
   server:
     name: integration + e2e (${{ matrix.os }}, node ${{ matrix.node }})
     strategy:
@@ -69,12 +94,14 @@ jobs:
         if: env.HAS_SERVER_TOKEN == 'true'
         with:
           node-version: ${{ matrix.node }}
+      - uses: oven-sh/setup-bun@v2
+        if: env.HAS_SERVER_TOKEN == 'true'
       - name: Build the server
         if: env.HAS_SERVER_TOKEN == 'true'
         working-directory: local-grokbot
         run: |
           npm ci
-          npx tsc -p tsconfig.server.json
+          npm run build
       - name: Install termBot
         if: env.HAS_SERVER_TOKEN == 'true'
         working-directory: termbot

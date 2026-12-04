@@ -36,41 +36,68 @@ settings stay on the server, so termBot and the web UI can be used side by side.
 | **Narrow terminal** | **Can't reach the server** |
 | ![Narrow](docs/screenshots/narrow.png) | ![Can't reach](docs/screenshots/cant-reach.png) |
 
-## Install
-
-Requires Node.js 22.13 or newer and a terminal with UTF-8 (any modern one; tmux works).
-
-**From GitHub (npm global):**
-
-```sh
-npm install -g github:maastor/termbot   # builds on install
-termbot --version
-```
-
-**From source:**
-
-```sh
-git clone https://github.com/maastor/termbot.git
-cd termbot
-npm ci          # also builds dist/
-npm link        # puts `termbot` on your PATH (or run: node bin/termbot.js)
-```
-
-The package is marked private so it can't be published to the npm registry by accident; `npm pack` and
-installing the tarball work (that path is tested).
-
 ## Quick start
 
-1. Start the server in your local-grokbot checkout:
+```sh
+curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" https://raw.githubusercontent.com/maastor/termbot/main/install.sh | sh && ~/.termbot/bin/termbot
+```
 
-   ```sh
-   npm start          # serves http://127.0.0.1:7777 by default
-   ```
+That installs termBot and the local-grokbot server into `~/.termbot`, puts `termbot` on your PATH and opens
+it. termBot starts the server in the background, connects, and on first run offers the coding-agent CLIs it
+finds (Claude Code, Cursor, Gemini, Codex, Grok, agy) as your bots' brain, with an offline mock as the
+fallback. The server keeps running for the web UI (`termbot server status` prints its URL).
 
-2. Run `termbot`. It looks for the server on 127.0.0.1 ports 7777–7787. Anywhere else:
-   `termbot --server http://host:port` or press `s` on the "Looking for local-grokbot…" screen; the URL is
-   saved.
-3. Pick a bot with the arrow keys, `enter` to open, type, `enter` to send. `?` lists every key.
+The repositories are private, hence the token header; with the GitHub CLI signed in, use
+`gh api repos/maastor/termbot/contents/install.sh -H 'Accept: application/vnd.github.raw' | sh` instead (the
+installer then uses `gh auth token` for the downloads). On Windows (PowerShell):
+
+```powershell
+$h=@{Authorization="Bearer $env:GITHUB_TOKEN"}; irm -Headers $h https://raw.githubusercontent.com/maastor/termbot/main/install.ps1 | iex
+```
+
+## Install
+
+**What the installer does.** It downloads the prebuilt binaries for your platform from the latest GitHub
+release (termBot and the server compiled into single files with the runtime included, so no Node.js is
+needed). If there is no release for your platform it falls back to installing from source: it uses Node.js
+22.13+ if you have it, otherwise it downloads a private Node into `~/.termbot/node` (checksum-verified),
+then builds termBot and the server. Re-running it upgrades in place and keeps your data
+(`~/.termbot/data`). It only sends the token to GitHub and never prints or stores it.
+
+| Option (`install.sh` / `install.ps1`) | Environment | Meaning |
+|---|---|---|
+| `--from FILE` / `-From` | `TERMBOT_SOURCE` | Install from a release archive, an `npm pack` tarball, a source zip (e.g. the handoff `termbot.zip`) or a checkout |
+| `--server-from FILE` / `-ServerFrom` | `TERMBOT_SERVER_SOURCE` | local-grokbot source zip, tarball or checkout (e.g. `local-grokbot.zip`) |
+| `--version TAG` / `-Version` | `TERMBOT_VERSION` | Release to install (default: latest) |
+| `--source` / `-Source` | `TERMBOT_FROM_SOURCE=1` | Skip the prebuilt binaries |
+| `--no-server` / `-NoServer` | `TERMBOT_NO_SERVER=1` | Client only |
+| `--uninstall [--keep-data]` / `-Uninstall [-KeepData]` | | Stop the server, remove `~/.termbot` and the PATH entry |
+| | `TERMBOT_ROOT` | Install folder (default `~/.termbot`) |
+| | `GITHUB_TOKEN`, `TERMBOT_GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth login` | Access to the private repos |
+| | `TERMBOT_NO_MODIFY_PATH=1` | Don't edit shell profiles / the user PATH |
+
+Offline, from the handoff files:
+
+```sh
+sh install.sh --source --from /path/to/termbot.zip --server-from /path/to/local-grokbot.zip
+```
+
+**With npm** (you run the server yourself): `npm install -g github:maastor/termbot`.
+**From source:** `git clone https://github.com/maastor/termbot.git && cd termbot && npm ci && npm link`.
+
+### The bundled server
+
+| Command | Does |
+|---|---|
+| `termbot` | Finds a running server (127.0.0.1:7777–7787), or starts the bundled one and connects |
+| `termbot server start` / `stop` / `restart` | Manage it by hand (it keeps running after termBot quits, for the web UI) |
+| `termbot server status` | Running? URL (open it in a browser for the web UI), pid, log path |
+| `termbot server logs [-f]` | Last 200 lines of `~/.termbot/logs/server.log`, `-f` to follow |
+| `termbot --no-autostart` | Never start it (also `TERMBOT_NO_AUTOSTART=1`); `--server URL` uses another server |
+
+The server listens on 127.0.0.1 only (first free port of 7777–7787, or `TERMBOT_SERVER_PORT`) and keeps its
+data in `~/.termbot/data`. Its pid and URL are in `~/.termbot/run/server.json`. The shell sandbox (`bwrap`) and
+the coding-agent CLIs stay external: install them as usual.
 
 ## Configuration
 
@@ -151,6 +178,7 @@ prints a fix for each problem. It exits 1 if anything failed.
 - **Boxes or emoji look misaligned:** use a font with good Unicode coverage, or `--ascii`.
 - **Links don't open in tmux:** `TERMBOT_LINKS=1` with `set -as terminal-features ',*:hyperlinks'`.
 - **Copy doesn't work:** your terminal needs OSC 52 (in tmux: `set -g set-clipboard on`).
+- `termbot doctor` also checks the install (`~/.termbot`, PATH) and the bundled server; `termbot server logs` shows the server's log.
 - Exit codes: 0 normal, 1 quit before connecting / doctor failed, 2 usage error or incompatible server,
   70 crash (the log has details). See `man ./docs/termbot.1`.
 
@@ -163,14 +191,23 @@ npm run typecheck
 npm test                    # unit + snapshot tests, no server needed
 npm run test:integration    # integration + pty e2e against a real local-grokbot
 npm run screenshots         # regenerate docs/screenshots
+npm run build:binaries -- --server ../local-grokbot --targets linux-x64   # self-contained archives (needs Bun)
 ```
+
+Releases: push a `v*` tag. `.github/workflows/release.yml` compiles termBot and the server with
+`bun build --compile` for linux-x64, linux-arm64, darwin-arm64, darwin-x64 and windows-x64, installs each on
+its own runner (install, start the server, health check, uninstall) and publishes the archives,
+`SHA256SUMS`, `install.sh` and `install.ps1` to the GitHub release.
 
 The integration and e2e suites start a real local-grokbot (mock provider, temporary `DATA_DIR`, random port)
 from `../local-grokbot` or `TERMBOT_SERVER_DIR`, and skip when it isn't built. They always rebuild `dist/`
 first. The e2e suites drive the real binary in a pseudo-terminal and read the screen with xterm.js.
 
 CI (`.github/workflows/ci.yml`) runs typecheck and unit tests on Ubuntu, macOS and Windows with Node 22 and
-24. The server-dependent suites check out the private `maastor/local-grokbot`, which needs a repository
+24, and tests `install.ps1` on Windows (install from an npm tarball, PATH, upgrade, uninstall). The installer
+e2e test (`test/e2e/installer.test.ts`) runs `install.sh` in a clean temporary HOME from a local release
+archive and from an npm tarball, starts termBot, checks that it starts the bundled server and connects, and
+that uninstall removes everything. The server-dependent suites check out the private `maastor/local-grokbot`, which needs a repository
 secret **`SERVER_REPO_TOKEN`** (a fine-grained token with read access to that repo's contents); without it
 those jobs skip with a notice.
 
