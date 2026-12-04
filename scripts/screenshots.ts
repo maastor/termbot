@@ -82,6 +82,11 @@ try {
     await p.waitFor('✓ replied', 15_000);
     await sleep(1500);
     await snap(p, 'bot-to-bot');
+    await open(p, 'Shopping');
+    await p.keys(KEYS.esc, 'e');
+    await p.waitFor('default robot');
+    await snap(p, 'edit-bot');
+    await p.keys(KEYS.esc);
   });
   // Bot identity (servers that have it): soul and rules, typed memory, this bot's vs shared skills, templates.
   await withDemo(async (p, url) => {

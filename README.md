@@ -46,8 +46,8 @@ settings stay on the server, so termBot and the web UI can be used side by side.
 | ![Identity view](docs/screenshots/identity.png) | ![Memory with type badges](docs/screenshots/memory-types.png) |
 | **This bot's skills vs shared** | **New bot from a template** |
 | ![Skills](docs/screenshots/skills-scoped.png) | ![Template picker](docs/screenshots/templates.png) |
-| **First run: pick a brain** | |
-| ![Onboarding](docs/screenshots/onboarding.png) | |
+| **First run: pick a brain** | **Edit a bot: 🤖 robot by default** |
+| ![Onboarding](docs/screenshots/onboarding.png) | ![Edit bot with the avatar hint](docs/screenshots/edit-bot.png) |
 
 ## Quick start
 

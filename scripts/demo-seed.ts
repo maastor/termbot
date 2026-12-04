@@ -21,21 +21,22 @@ export async function seed(dataDir: string, tuiHome: string, serverUrl: string, 
   const today = (h: number, m: number) => at(0, h, m);
   const mk = (name: string, title: string, avatar: string, color: string) => store.createAgent({ name, title, avatar, color, description: title, systemPrompt: '' });
 
-  const shopping = mk('Shopping', 'Finds the best price for anything', '🛍️', '#f472b6');
-  const travel = mk('Travel Planner', 'Flights, trains and hotels', '✈️', '#38bdf8');
+  // Unset avatars (the server's 🤖 / #6366f1) are robots varied by id; 🍄 👻 🐱 🫧 pick creatures.
+  const shopping = mk('Shopping', 'Finds the best price for anything', '🤖', '#6366f1');
+  const travel = mk('Travel Planner', 'Flights, trains and hotels', '🤖', '#6366f1');
   const fitness = mk('Fitness Coach', 'Workouts and recovery', '🍄', '#f87171');
   const finance = mk('Finance', 'Budget and bills', '👻', '#a78bfa');
-  const calendar = mk('Calendar', 'Keeps your week in order', '📅', '#34d399');
-  const inbox = mk('Inbox Zero', 'Triage and reply drafts', '📬', '#fbbf24');
+  const calendar = mk('Calendar', 'Keeps your week in order', '🤖', '#6366f1');
+  const inbox = mk('Inbox Zero', 'Triage and reply drafts', '🤖', '#6366f1');
   const meals = mk('Meal Planner', 'Recipes and shopping lists', '🐱', '#fb923c');
-  const deep = mk('Deep Research', 'Long-form research with sources', '🔭', '#60a5fa');
-  const market = mk('Market Watch', 'Momentum names and breakouts', '📈', '#4ade80');
+  const deep = mk('Deep Research', 'Long-form research with sources', '🤖', '#6366f1');
+  const market = mk('Market Watch', 'Momentum names and breakouts', '🤖', '#6366f1');
   const papers = mk('Paper Digest', 'Summaries of new AI papers', '🫧', '#c084fc');
-  const editor = mk('Editor', 'Tightens your writing', '✍️', '#e879f9');
-  const news = mk('Newsletter', 'Weekly issue drafts', '📰', '#facc15');
-  const review = mk('Code Review', 'Reviews PRs for bugs', '🤓', '#2dd4bf');
-  const devops = mk('DevOps', 'Deploys, logs and alerts', '🛠️', '#94a3b8');
-  const bugs = mk('Bug Hunter', 'Reproduces and bisects bugs', '🐞', '#f43f5e');
+  const editor = mk('Editor', 'Tightens your writing', '🤖', '#6366f1');
+  const news = mk('Newsletter', 'Weekly issue drafts', '🤖', '#6366f1');
+  const review = mk('Code Review', 'Reviews PRs for bugs', '🤖', '#6366f1');
+  const devops = mk('DevOps', 'Deploys, logs and alerts', '🤖', '#6366f1');
+  const bugs = mk('Bug Hunter', 'Reproduces and bisects bugs', '🤖', '#6366f1');
 
   const t = (a: any) => `agent:${a.id}`;
   const say = (a: any, role: string, content: string, createdAt: number, meta?: any, extra: any = {}) => store.addMessage({ threadId: t(a), agentId: a.id, role, content, createdAt, meta, ...extra });
