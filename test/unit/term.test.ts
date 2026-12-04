@@ -148,3 +148,19 @@ describe('caps', () => {
     expect(detectCaps({ TERM: 'tmux-256color', TMUX: '/tmp/x', TERMBOT_LINKS: '1', LANG: 'en_US.UTF-8' }).links).toBe(true);
   });
 });
+
+describe('stale ESC (regression: esc then `/` under load became alt+/ and the next letters ran as list keys)', () => {
+  it('a lone ESC older than the timeout resolves to escape before the next byte is parsed', () => {
+    const p = new InputParser();
+    expect(p.feed('\x1b', 1000)).toEqual([]);
+    const evs = p.feed('/', 1000 + 200);
+    expect(evs.map((e) => e.type === 'key' && e.key.id)).toEqual(['escape', '/']);
+  });
+  it('a quick ESC + key is still alt+key, and split CSI sequences still join', () => {
+    const p = new InputParser();
+    p.feed('\x1b', 1000);
+    expect(p.feed('m', 1005).map((e) => e.type === 'key' && e.key.id)).toEqual(['alt+m']);
+    p.feed('\x1b[', 2000);
+    expect(p.feed('A', 2002).map((e) => e.type === 'key' && e.key.id)).toEqual(['up']);
+  });
+});

@@ -12,7 +12,7 @@ import type { Logger } from './log.js';
 import type { Model } from './state/model.js';
 import { act, createModel, onEvent, onHealth, onHello, onReset, onStreamStatus, reconcile, tick, update, type Ctx } from './state/update.js';
 import type { Caps } from './term/caps.js';
-import { InputParser } from './term/input.js';
+import { ESC_TIMEOUT_MS, InputParser } from "./term/input.js";
 import { Output } from './term/output.js';
 import { osc52, osc9, passthrough, Terminal } from './term/terminal.js';
 import { view } from './ui/view.js';
@@ -208,7 +208,7 @@ export async function runApp(o: AppOpts): Promise<number> {
   const onData = (d: string) => {
     if (escTimer) { clearTimeout(escTimer); escTimer = null; }
     handle(parser.feed(d));
-    if (parser.pending) escTimer = setTimeout(() => { escTimer = null; handle(parser.flush()); }, 30);
+    if (parser.pending) escTimer = setTimeout(() => { escTimer = null; handle(parser.flush()); }, ESC_TIMEOUT_MS);
   };
   const onResize = () => { const s = term.size; m.cols = s.cols; m.rows = s.rows; out.reset(); render(); };
 

@@ -211,3 +211,36 @@ describe('views (regression: 4 then n created a bot instead of a memory)', () =>
     expect((o as { title: string }).title).not.toMatch(/New bot/);
   });
 });
+
+describe('focus after overlays (regression: `/` ignored after denying from ^p while the bot is replying)', () => {
+  const ap = { id: 'ap9', agentId: A.id, threadId: `agent:${A.id}`, tool: 'shell', args: { command: 'df -h /' }, reason: 'absolute path', createdAt: NOW, expiresAt: NOW + 600_000 };
+  it('deny from ^p, esc, `/` opens the bot filter and typed text goes into it', async () => {
+    const t = setup({ open: A.id, messages: { [A.id]: [msg(A, 'user', 'run: df -h /')] } });
+    t.m.running.add(`agent:${A.id}`);
+    t.m.focus = 'input';
+    onEvent(t.m, { type: 'approval_request', approval: ap } as never, t.ctx);
+    t.press('ctrl+p', 'n');
+    await settle(t.ctx);
+    onEvent(t.m, { type: 'approval_resolved', id: ap.id } as never, t.ctx);
+    t.press('escape', 'escape', '/');
+    expect(t.m.filter.active).toBe(true);
+    t.type('Research');
+    expect(t.m.filter.text.text).toBe('Research');
+    expect(t.m.overlays.length).toBe(0);
+  });
+
+  it.each([
+    ['help', ['?']], ['palette', ['ctrl+k']], ['approvals', ['ctrl+p']], ['model settings', ['alt+m']],
+    ['new-bot form', ['escape', 'n']], ['attach pane', ['ctrl+g']], ['memory view', ['4']],
+  ])('closing %s and going back to the list leaves `/` working', (_n, open) => {
+    const t = setup({ open: A.id, messages: { [A.id]: [msg(A, 'user', 'hi')] } });
+    t.m.focus = 'chat';
+    t.press(...open);
+    for (let i = 0; i < 4 && (t.m.overlays.length || t.m.focus !== 'bots'); i++) t.press('escape');
+    expect(t.m.overlays).toEqual([]);
+    expect(t.m.focus).toBe('bots');
+    t.press('/');
+    expect(t.m.filter.active).toBe(true);
+  });
+});
+

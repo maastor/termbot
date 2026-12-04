@@ -59,13 +59,21 @@ const PASTE_END = '\x1b[201~';
  * A lone ESC is ambiguous (escape key vs. start of a sequence); the caller calls `flush()` after a short
  * timeout to emit it as the escape key.
  */
+export const ESC_TIMEOUT_MS = 30;
+
 export class InputParser {
   private buf = '';
   private pasting: string | null = null;
+  private pendingSince = 0;
 
-  feed(data: string): InputEvent[] {
-    this.buf += data;
+  /**
+   * `now` lets a stale lone ESC resolve on its own: if the event loop was busy (a big render) and the
+   * flush timer hadn't fired yet, the next key must not be glued onto the old ESC as alt+key.
+   */
+  feed(data: string, now = Date.now()): InputEvent[] {
     const out: InputEvent[] = [];
+    if (this.buf && this.pasting === null && now - this.pendingSince >= ESC_TIMEOUT_MS) out.push(...this.flush());
+    this.buf += data;
     while (this.buf.length) {
       if (this.pasting !== null) {
         const end = this.buf.indexOf(PASTE_END);
@@ -77,7 +85,7 @@ export class InputParser {
         continue;
       }
       const r = this.one();
-      if (r === null) break; // incomplete
+      if (r === null) { this.pendingSince = now; break; } // incomplete
       out.push(...r);
     }
     return out;
