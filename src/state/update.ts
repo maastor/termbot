@@ -97,7 +97,7 @@ export function loadAll(m: Model, ctx: Ctx) {
   run(ctx, ctx.api.agents(), (m, agents) => { setAgents(m, agents, ctx); loadPreviews(m, ctx); });
   run(ctx, ctx.api.approvals(), (m, a) => { m.approvals = a; });
   run(ctx, ctx.api.health(), (m, h) => { if (isGrokbotHealth(h)) m.conn.health = h; }, () => {});
-  run(ctx, ctx.api.tasks(), (m, t) => { m.panels.tasks = t; }, () => {});
+  run(ctx, ctx.api.tasks(), (m, t) => { m.panels.tasks = asList(t); }, () => {});
   loadAgentMessages(m, ctx);
   if (m.openId) loadThread(m, m.openId, ctx);
   if (m.view !== 'chat') loadPanel(m, ctx);
@@ -207,10 +207,10 @@ export function loadPanel(m: Model, ctx: Ctx) {
   const done = (m: Model) => { m.panels.loading = false; clampPanel(m); };
   const fail = (m: Model, e: unknown) => { m.panels.loading = false; m.panels.error = errText(e); };
   switch (v) {
-    case 'tasks': return run(ctx, ctx.api.tasks(), (m, x) => { m.panels.tasks = x; done(m); }, fail);
-    case 'routines': return run(ctx, ctx.api.routines(), (m, x) => { m.panels.routines = x; done(m); }, fail);
-    case 'memory': return run(ctx, ctx.api.memory(), (m, x) => { m.panels.memory = x; done(m); }, fail);
-    case 'skills': return run(ctx, ctx.api.skills(), (m, x) => { m.panels.skills = x; done(m); }, fail);
+    case 'tasks': return run(ctx, ctx.api.tasks(), (m, x) => { m.panels.tasks = asList(x); done(m); }, fail);
+    case 'routines': return run(ctx, ctx.api.routines(), (m, x) => { m.panels.routines = asList(x); done(m); }, fail);
+    case 'memory': return run(ctx, ctx.api.memory(), (m, x) => { m.panels.memory = asList(x); done(m); }, fail);
+    case 'skills': return run(ctx, ctx.api.skills(), (m, x) => { m.panels.skills = asList(x); done(m); }, fail);
     case 'files': return run(ctx, ctx.api.workspace(m.panels.filesPath), (m, x) => { m.panels.files = x; done(m); }, fail);
     case 'settings': {
       run(ctx, ctx.api.settings(), (m, x) => { m.panels.settings = x; }, () => {});
@@ -598,6 +598,9 @@ function setSection(m: Model, a: Agent, s: string, ctx: Ctx) {
 // ---- actions ---------------------------------------------------------------------------------------------
 function targetAgent(m: Model): Agent | undefined { return agentById(m, m.focus === 'bots' ? m.botCursor : m.openId ?? m.botCursor); }
 
+/** Server lists are checked at the boundary: anything that isn't an array (or { items: [] }) is empty. */
+function asList<T>(x: T): T { const v = x as unknown as { items?: unknown }; return (Array.isArray(x) ? x : Array.isArray(v?.items) ? v.items : []) as T; }
+
 export function loadRun(m: Model, id: string, ctx: Ctx) {
   run(ctx, fetchRun(ctx.api, id, m.runSettings[id]?.scope), (m, r) => { m.runSettings[id] = r; }, (m, e) => { m.runSettings[id] = { ...emptyRun(), loaded: true, error: errText(e) }; });
 }
@@ -728,7 +731,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'attach-pane':
       m.attachPane = !m.attachPane;
       if (m.attachPane && (layout(m).right?.w ?? 0) < 70 && !layout(m).attach) toast(m, 'The attach pane needs a wider terminal (about 130 columns).', 'info');
-      if (m.attachPane) run(ctx, ctx.api.tasks(), (m, t) => { m.panels.tasks = t; }, () => {});
+      if (m.attachPane) run(ctx, ctx.api.tasks(), (m, t) => { m.panels.tasks = asList(t); }, () => {});
       return;
     case 'theme': setTheme(m, nextTheme(m), ctx); return;
     case 'focus-next': cycleFocus(m, 1); return;
