@@ -2,7 +2,7 @@
 
 ![termBot: pinned bots with pixel avatars, sections, and a streaming chat](docs/screenshots/main.png)
 
-**termBot is a terminal client for [Maestro](https://github.com/maastor/maestro).** All your bots
+**termBot is a terminal bot client.** All your bots
 live on one screen: favourites as pixel-art tiles, the rest in sections, unread dots, and a chat with real
 Markdown, tool cards, approvals and bot-to-bot messages. It is a pure client: chats, tools, memory and
 settings stay on the server, so termBot and the web UI can be used side by side.
