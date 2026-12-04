@@ -4,6 +4,7 @@ import type { ServerLocal } from '../localstate.js';
 import type { Caps } from '../term/caps.js';
 import type { Theme } from '../ui/theme.js';
 import type { Editor } from './editor.js';
+import type { Ctx } from './update.js';
 
 export type Focus = 'bots' | 'chat' | 'input';
 export const VIEWS = ['chat', 'tasks', 'routines', 'memory', 'skills', 'files', 'settings', 'identity'] as const;
@@ -33,8 +34,9 @@ export type Overlay =
   /** A link as text plus a QR code (for a phone, e.g. over SSH). */
   | { kind: 'qr'; title: string; url: string; note?: string }
   /** Bot chains (docs/BOT-MESSAGING.md): the list, then one chain as a tree. */
+  | { kind: 'admin'; a: AdminState }
   | { kind: 'rooms'; idx: number; rooms: Room[] | null; room: { view: RoomView; input: Editor; scroll: number } | null; error?: string }
-  | { kind: 'usage'; data: Usage | null; error?: string; idx: number }
+  | { kind: 'usage'; data: Usage | null; error?: string; idx: number; metric?: 'usd' | 'tokens'; days?: number }
   | { kind: 'chains'; idx: number; chains: Chain[] | null; chain: { id: string; messages: AgentMessage[] } | null; nodeIdx: number; error?: string };
 
 /** The in-terminal live browser (watch, or control during a takeover). See src/browser/. */
@@ -138,7 +140,7 @@ export interface Model {
   /** The approval level in effect per bot, from /api/approvals/policy. */
   policy: Record<string, string>;
   /** The last approval digest the server sent. */
-  secrets: SecretRequest[]; dismissedSecrets: Set<string>; rooms: Room[]; pause: Pause; onboardingAsked: boolean;
+  secrets: SecretRequest[]; dismissedSecrets: Set<string>; rooms: Room[]; /** roomId → replies you have not seen (client-side; the server keeps no read marks for rooms) */ roomUnread: Record<string, number>; roomSeeded: Set<string>; pause: Pause; onboardingAsked: boolean;
   digest: { count: number; byAgent: Record<string, number>; byTool: Record<string, number> } | null;
   /** Server-side unread pings from bot-to-bot messages (incoming + unseen async replies). */
   agentUnread: Record<string, number>;
@@ -149,3 +151,16 @@ export interface Model {
 
 export const DEFAULT_CHAT = (): ChatState => ({ scroll: 0, sel: null, expanded: {}, lastTotal: 0 });
 export const thread = (id: string) => `agent:${id}`;
+
+/** A list screen with actions: the shape every management screen (policy, rules, MCP, triggers, secrets, pickers) uses. */
+export interface AdminRow { id: string; label: string; detail?: string; tone?: 'ok' | 'warn' | 'err' | 'dim'; checked?: boolean; data?: any }
+export interface AdminKey { keys: string[]; label: string; run: (m: Model, ctx: Ctx, row: AdminRow | undefined, a: AdminState) => void; needsRow?: boolean }
+export interface AdminState {
+  screen: string; title: string; rows: AdminRow[]; idx: number; loading: boolean; error?: string;
+  /** Lines above the list (a chart, a summary). */
+  head?: string[]; keys: AdminKey[]; empty?: string;
+  /** Re-reads the rows; called on `r` and when a matching event arrives. */
+  reload?: (m: Model, ctx: Ctx, a: AdminState) => void;
+  /** Event types that should trigger `reload`. */
+  on?: string[];
+}

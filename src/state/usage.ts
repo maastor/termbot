@@ -3,7 +3,8 @@ import { ApiError } from '../api/client.js';
 import type { CapSet, Usage, UsageTotals } from '../api/types.js';
 import type { Key } from '../term/input.js';
 import type { Model } from './model.js';
-import { agentById, errText, field, form, run, toast, type Ctx } from './update.js';
+import { adminOverlay, loadRows, openAdmin } from './admin.js';
+import { agentById, confirm, errText, field, form, run, toast, type Ctx } from './update.js';
 
 type UsageOverlay = Extract<Model['overlays'][number], { kind: 'usage' }>;
 export const usageOverlay = (m: Model): UsageOverlay | null => (m.overlays.find((o) => o.kind === 'usage') as UsageOverlay | undefined) ?? null;
@@ -38,7 +39,7 @@ export function openUsage(m: Model, ctx: Ctx) {
   refreshUsage(m, ctx);
 }
 export function refreshUsage(m: Model, ctx: Ctx) {
-  run(ctx, ctx.api.usage(30), (m, d) => { const o = usageOverlay(m); if (o) { o.data = d; o.error = undefined; } }, (m, e) => { const o = usageOverlay(m); if (o) o.error = errText(e); });
+  run(ctx, ctx.api.usage(usageOverlay(m)?.days ?? 30), (m, d) => { const o = usageOverlay(m); if (o) { o.data = d; o.error = undefined; } }, (m, e) => { const o = usageOverlay(m); if (o) o.error = errText(e); });
 }
 
 /** Per-bot rows, whatever shape the server uses (object keyed by id, or a list). */
@@ -89,4 +90,59 @@ export function usageKey(m: Model, o: UsageOverlay, k: Key, ctx: Ctx, close: () 
   if (k.id === 'b' && rows[o.idx]) return editCaps(m, ctx, rows[o.idx].id);
   if (k.id === 'p' && rows[o.idx]) return togglePauseBot(m, ctx, rows[o.idx].id);
   if (k.id === 'P') return togglePauseAll(m, ctx);
+  if (k.id === 'm') { o.metric = o.metric === 'tokens' ? 'usd' : 'tokens'; return; }
+  if (k.id === 'd') { o.days = o.days === 7 ? 30 : o.days === 30 || !o.days ? 90 : 7; return refreshUsage(m, ctx); }
+  if (k.id === 'e') return openPrices(m, ctx);
+}
+
+const BLOCKS = ' ▁▂▃▄▅▆▇█';
+/** A bar chart of per-day usage: `height` rows of bars (one column per day, newest right), an axis line and a date line. */
+export function chartLines(byDay: { date: string; tokens: number; usd: number }[] | undefined, metric: 'usd' | 'tokens', width: number, height: number, ascii = false): string[] {
+  const days = (byDay ?? []).slice(-Math.max(1, width - 8));
+  if (!days.length) return ['No usage in this period.'];
+  const val = (d: { tokens: number; usd: number }) => (metric === 'usd' ? d.usd : d.tokens);
+  const max = Math.max(...days.map(val), 0);
+  const label = metric === 'usd' ? fmtUsd(max) : fmtTokens(max);
+  const rows: string[] = [];
+  const levels = height * 8;
+  for (let r = height - 1; r >= 0; r--) {
+    let line = '';
+    for (const d of days) {
+      const lv = max > 0 ? Math.round((val(d) / max) * levels) : 0; // 0..levels eighths
+      const cell = Math.max(0, Math.min(8, lv - r * 8));
+      line += ascii ? (cell >= 4 ? '#' : cell > 0 ? '.' : ' ') : BLOCKS[cell];
+    }
+    rows.push(`${(r === height - 1 ? label : r === 0 ? '0' : '').padStart(7)} ${line}`);
+  }
+  const first = days[0].date.slice(5); const last = days[days.length - 1].date.slice(5);
+  rows.push(`${' '.repeat(8)}${first}${' '.repeat(Math.max(1, days.length - first.length - last.length))}${last}`);
+  return rows;
+}
+export const sparkline = (byDay: { tokens: number; usd: number }[] | undefined, metric: 'usd' | 'tokens', width: number, ascii = false) => {
+  const days = (byDay ?? []).slice(-width); const val = (d: { tokens: number; usd: number }) => (metric === 'usd' ? d.usd : d.tokens); const max = Math.max(0, ...days.map(val));
+  return days.map((d) => { const c = max > 0 ? Math.round((val(d) / max) * 8) : 0; return ascii ? (c >= 4 ? '#' : c > 0 ? '.' : '_') : BLOCKS[c] || '▁'; }).join('');
+};
+
+// ---- price table (USD per million tokens, matched by model-name substring) ----
+export function openPrices(m: Model, ctx: Ctx) {
+  let table: Record<string, [number, number]> = {};
+  const save = (next: Record<string, [number, number]>, done: string) => run(ctx, ctx.api.setPrices(next), (m) => { toast(m, done, 'ok'); const a = adminOverlay(m, 'prices'); a?.reload?.(m, ctx, a); refreshUsage(m, ctx); }, (m, e) => toast(m, `Couldn't save: ${errText(e)}`, 'error'));
+  const edit = (name: string | null) => form(m, name ? `Price for "${name}"` : 'New price', [
+    ...(name ? [] : [field('name', 'Model contains', '', { hint: 'a part of the model name, e.g. sonnet', placeholder: 'sonnet' })]),
+    field('in', 'Input $ / 1M tokens', name ? String(table[name]?.[0] ?? '') : '', { placeholder: '3' }), field('out', 'Output $ / 1M tokens', name ? String(table[name]?.[1] ?? '') : '', { placeholder: '15' }),
+  ], (v) => {
+    const key = (name ?? v.name ?? '').trim(); const a = Number(v.in), b = Number(v.out); const top = m.overlays[m.overlays.length - 1];
+    const bad = !key ? 'A model name is needed.' : !(a >= 0) || !(b >= 0) || v.in.trim() === '' || v.out.trim() === '' ? 'Prices are numbers, 0 or more.' : '';
+    if (bad) { if (top?.kind === 'form') top.error = bad; return; }
+    m.overlays.pop(); save({ ...table, [key]: [a, b] }, 'Price saved.');
+  }, 'save');
+  openAdmin(m, ctx, {
+    screen: 'prices', title: 'Price table (US$ per 1M tokens: input / output)', empty: 'No prices. n adds one.',
+    keys: [
+      { keys: ['enter', 'e'], label: 'enter edit', needsRow: true, run: (_m, _c, row) => edit(row!.id) },
+      { keys: ['n'], label: 'n new', run: () => edit(null) },
+      { keys: ['d', 'delete'], label: 'd delete', needsRow: true, run: (m, _c, row) => confirm(m, `Delete the price for "${row!.id}"?`, 'Models matching it fall back to the default price.', () => { const { [row!.id]: _gone, ...rest } = table; save(rest, 'Price deleted.'); }, true) },
+    ],
+    reload: (m, ctx, a) => loadRows(m, ctx, a, ctx.api.usage(1), (d) => { table = { ...(d.prices ?? {}) }; return { rows: Object.entries(table).sort(([x], [y]) => x.localeCompare(y)).map(([k, [i, o]]) => ({ id: k, label: k, detail: `$${i} in · $${o} out` })) }; }),
+  });
 }

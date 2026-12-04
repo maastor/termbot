@@ -7,7 +7,7 @@ export type Action =
   | 'up' | 'down' | 'left' | 'right' | 'open' | 'filter' | 'top' | 'bottom' | 'new-agent' | 'rename-agent' | 'delete-agent' | 'pin' | 'primary' | 'section' | 'edit-agent'
   | 'page-up' | 'page-down' | 'half-up' | 'half-down' | 'prev-block' | 'next-block' | 'toggle-block' | 'copy-block' | 'copy-last' | 'run-code' | 'pager' | 'focus-input' | 'retry' | 'clear-chat'
   | 'send' | 'newline' | 'editor' | 'attach-file' | 'run-settings'
-  | 'approve' | 'deny' | 'later' | 'chains' | 'cancel-message' | 'answer-question' | 'secret-answer' | 'secret-decline' | 'secret-later' | 'answer-secret' | 'rooms' | 'usage' | 'pause-bot' | 'pause-all' | 'approve-bot' | 'approve-all-bots' | 'approve-like' | 'deny-like'
+  | 'approve' | 'deny' | 'later' | 'chains' | 'cancel-message' | 'answer-question' | 'secret-answer' | 'secret-decline' | 'secret-later' | 'answer-secret' | 'rooms' | 'usage' | 'policy' | 'policy-bot' | 'policy-chat' | 'stored-secrets' | 'mcp' | 'triggers' | 'export-bot' | 'import-bot' | 'prices' | 'panel-triggers' | 'pause-bot' | 'pause-all' | 'approve-bot' | 'approve-all-bots' | 'approve-like' | 'deny-like'
   | 'browser-view' | 'takeover-open' | 'takeover-headed' | 'takeover-view' | 'takeover-copy' | 'takeover-done' | 'takeover-cancel' | 'takeover-later'
   | 'panel-new' | 'panel-delete' | 'panel-edit' | 'panel-run' | 'panel-toggle' | 'panel-cancel' | 'panel-up-dir' | 'panel-refresh' | 'panel-key' | 'panel-model' | 'panel-provider'
   | 'memory-type' | 'memory-scope' | 'memory-set-type' | 'memory-move' | 'identity-workspace' | 'identity-prompt';
@@ -102,6 +102,7 @@ export const KEYMAP: Binding[] = [
   { ctx: 'panel', keys: ['e'], label: 'e', desc: 'Edit ($EDITOR for long text)', action: 'panel-edit', hint: 4, views: ['routines', 'memory', 'skills', 'identity'] },
   { ctx: 'panel', keys: ['x', 'delete'], label: 'x', desc: 'Delete', action: 'panel-delete', hint: 5, views: ['routines', 'memory', 'skills', 'files', 'identity'] },
   { ctx: 'panel', keys: ['r'], label: 'r', desc: 'Run now', action: 'panel-run', hint: 6, views: ['routines'] },
+  { ctx: 'panel', keys: ['T'], label: 'T', desc: 'Triggers (webhook, file, git) and event log', action: 'panel-triggers', hint: 8, views: ['routines'] },
   { ctx: 'panel', keys: ['space'], label: 'space', desc: 'Enable / disable', action: 'panel-toggle', hint: 7, views: ['routines', 'skills'] },
   { ctx: 'panel', keys: ['f'], label: 'f', desc: 'Filter by type (fact, preference, workstream, journal)', action: 'memory-type', hint: 6, views: ['memory'] },
   { ctx: 'panel', keys: ['v'], label: 'v', desc: 'Show this bot / shared / all', action: 'memory-scope', hint: 7, views: ['memory'] },
@@ -160,5 +161,5 @@ const SHORT: Partial<Record<Action, string>> = {
   escape: 'bots', 'attach-pane': 'attach pane', 'run-code': 'run code', pager: 'pager', editor: 'editor', palette: 'commands', help: 'help',
   open: 'open', filter: 'filter', 'new-agent': 'new', pin: 'pin', section: 'section', 'prev-block': 'select', 'toggle-block': 'expand', 'copy-block': 'copy',
   'attach-file': 'image', approve: 'approve', deny: 'deny', later: 'later', 'panel-new': 'new', 'panel-edit': 'edit', 'panel-delete': 'delete',
-  'panel-run': 'run now', 'panel-toggle': 'on/off', 'panel-cancel': 'cancel', 'panel-up-dir': 'up', 'panel-provider': 'provider', 'panel-model': 'model', 'panel-key': 'api key',
+  'panel-triggers': 'triggers', 'panel-run': 'run now', 'panel-toggle': 'on/off', 'panel-cancel': 'cancel', 'panel-up-dir': 'up', 'panel-provider': 'provider', 'panel-model': 'model', 'panel-key': 'api key',
 };

@@ -25,8 +25,8 @@ export function panelItems(m: Model): PanelItem[] {
     }));
     case 'routines': return (m.panels.routines ?? []).filter((x) => !m.openId || x.agentId === m.openId).map((x) => ({
       key: x.id,
-      cols: [{ text: x.enabled ? (a ? '[on]  ' : '● ') : (a ? '[off] ' : '○ '), style: { fg: C(x.enabled ? t.ok : t.faint) } }, { text: x.name, style: { fg: C(t.strong) } }, { text: `  ${x.cron}`, style: { fg: C(t.accent2) } }, { text: `  ${x.running ? 'running' : x.nextRunAt ? `next ${ago(x.nextRunAt, m.now)}` : 'paused'}${x.lastRunAt ? ` · last ${ago(x.lastRunAt, m.now)}` : ''}`, style: dim }],
-      detail: `**${x.name}** \`${x.cron}\` — ${x.enabled ? 'enabled' : 'disabled'}\n\n${x.prompt}`, markdown: true,
+      cols: [{ text: x.enabled ? (a ? '[on]  ' : '● ') : (a ? '[off] ' : '○ '), style: { fg: C(x.enabled ? t.ok : t.faint) } }, { text: x.name, style: { fg: C(t.strong) } }, { text: `  ${x.cron || 'no schedule'}`, style: { fg: C(t.accent2) } }, { text: `  ${x.running ? 'running' : x.nextRunAt ? `next ${ago(x.nextRunAt, m.now)}` : !x.cron ? 'on triggers' : 'paused'}${x.lastRunAt ? ` · last ${ago(x.lastRunAt, m.now)}` : ''}`, style: dim }],
+      detail: `**${x.name}** \`${x.cron || 'no schedule'}\` — ${x.enabled ? 'enabled' : 'disabled'}\n\n${x.prompt}`, markdown: true,
     }));
     case 'memory': return memoryShown(m).map((x) => ({
       key: x.id,

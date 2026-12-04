@@ -130,6 +130,7 @@ export async function runApp(o: AppOpts): Promise<number> {
     setTimeout(render, wait);
   };
 
+  const expandHome = (p: string) => (p === '~' || p.startsWith('~/') ? path.join(os.homedir(), p.slice(1)) : p);
   const quit = (code = 0) => { exitCode = code; finished(code); };
 
   const ctx: Ctx = {
@@ -168,6 +169,14 @@ export async function runApp(o: AppOpts): Promise<number> {
       else { if (healthTimer) clearTimeout(healthTimer); healthAttempt = 0; void checkHealth(); }
     },
     readImage,
+    readText: (p) => fs.promises.readFile(expandHome(p), 'utf8'),
+    readBytes: (p) => fs.promises.readFile(expandHome(p)),
+    async writeBytes(p, data) {
+      const full = path.resolve(expandHome(p));
+      await fs.promises.mkdir(path.dirname(full), { recursive: true });
+      await fs.promises.writeFile(full, data, { flag: 'wx', mode: 0o600 });
+      return full;
+    },
     log,
     openUrl,
     host: hostEnv(),
@@ -200,7 +209,7 @@ export async function runApp(o: AppOpts): Promise<number> {
     api = new Api({ baseUrl: url, userAgent: `termbot/${VERSION}` });
     m.local = store.forServer(url);
     m.conn = { state: 'connecting', attempt: 0, everOnline: false, url };
-    m.agents = []; m.threads = {}; m.openId = null; m.focus = 'bots'; m.previews = {}; m.unread = {}; m.approvals = [];
+    m.agents = []; m.threads = {}; m.openId = null; m.focus = 'bots'; m.previews = {}; m.unread = {}; m.roomUnread = {}; m.roomSeeded = new Set(); m.approvals = [];
     healthAttempt = 0;
     log.info('connect', { url });
     void checkHealth();

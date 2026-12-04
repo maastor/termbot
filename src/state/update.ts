@@ -17,8 +17,12 @@ import { chatGeom, keyCtx, pendingForOpen, transcriptOf } from '../ui/view.js';
 import { filteredCommands } from './commands.js';
 import { CARD_KEYS, detect, isOpen, onTakeoverEvent, openViewer, takeoverAction, takeoverForOpen, viewerKey, viewerMouse, viewerPaste, type TakeoverAction } from './takeover.js';
 import { detectMessaging, onBotMsgEvent, refreshPeer, openChains, cancelMessage, answerQuestion, chainsKey, isLive } from './botmsg.js';
+import { adminKey, onAdminEvent } from './admin.js';
+import { openPolicy, pickLevel, openSecretsList, openMcp } from './manage.js';
+import { openTriggers } from './triggers.js';
+import { exportBot, importBot } from './portable.js';
 import { loadRooms, onRoomEvent, openRooms, roomsKey } from './rooms.js';
-import { loadPause, onUsageEvent, openUsage, usageKey, togglePauseBot, togglePauseAll } from './usage.js';
+import { loadPause, onUsageEvent, openUsage, openPrices, usageKey, togglePauseBot, togglePauseAll } from './usage.js';
 import { checkOnboarding } from './onboarding.js';
 import { loadSecrets, onSecretEvent, pendingSecretForOpen, answerSecret, declineSecret, answerFirstSecret } from './secrets.js';
 import { detectApprovals, onApprovalEvent, decideApproval, decideLike, decideAll, loadPolicy } from './approvals.js';
@@ -28,6 +32,11 @@ import { DEFAULT_CHAT, thread, VIEWS, type ChatState, type FormField, type Model
 
 /** Side effects the update function may request. The runtime implements them; tests fake them. */
 export interface Ctx {
+  /** Read a text file (UTF-8). Tests fake it. */
+  readText(path: string): Promise<string>;
+  /** Binary file I/O for bot export/import (`~` is expanded; writes never overwrite). */
+  readBytes(path: string): Promise<Buffer>;
+  writeBytes(path: string, data: Uint8Array): Promise<string>;
   api: Api;
   /** Apply a change later (async results) and redraw. */
   dispatch(fn: (m: Model) => void): void;
@@ -65,7 +74,7 @@ export function createModel(o: InitOpts): Model {
     openId: null, view: 'chat', threads: {}, chat: {}, input: ed(), drafts: {}, histIdx: null, histDraft: '', attachments: [],
     panels: { idx: 0, loading: false, filesPath: '.', scroll: 0, memType: 'all', memScope: 'all' }, attachPane: false, overlays: [], toast: null, quitArmedAt: 0, termFocused: true,
     takeovers: [], dismissedTakeovers: new Set(), browserSessions: {}, browser: null, termInfo: { cell: null, pixelMouse: false, da1: null },
-    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false }, templates: [], runSettings: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
+    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false }, templates: [], runSettings: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], roomUnread: {}, roomSeeded: new Set(), pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
   } as Model;
 }
 
@@ -328,6 +337,7 @@ export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
   onBotMsgEvent(m, e, ctx);
   if (onSecretEvent(m, e, ctx)) return;
   onRoomEvent(m, e, ctx);
+  onAdminEvent(m, e, ctx);
   onUsageEvent(m, e, ctx);
   if (e.type === 'approval_policy_changed' && m.openId) loadPolicy(m, ctx, m.openId);
   if (onApprovalEvent(m, e, ctx)) return;
@@ -804,6 +814,15 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'approvals': m.overlays.push({ kind: 'approvals', idx: 0 }); return;
     case 'rooms': openRooms(m, ctx); return;
     case 'usage': openUsage(m, ctx); return;
+    case 'policy': openPolicy(m, ctx); return;
+    case 'policy-bot': pickLevel(m, ctx, 'agent'); return;
+    case 'policy-chat': pickLevel(m, ctx, 'chat'); return;
+    case 'stored-secrets': openSecretsList(m, ctx); return;
+    case 'mcp': openMcp(m, ctx); return;
+    case 'triggers': openTriggers(m, ctx); return;
+    case 'prices': openPrices(m, ctx); return;
+    case 'export-bot': exportBot(m, ctx); return;
+    case 'import-bot': importBot(m, ctx); return;
     case 'pause-bot': togglePauseBot(m, ctx); return;
     case 'pause-all': togglePauseAll(m, ctx); return;
     case 'answer-secret': answerFirstSecret(m, ctx); return;
@@ -935,7 +954,7 @@ function newTask(m: Model, ctx: Ctx) {
 }
 function newRoutine(m: Model, ctx: Ctx) {
   const id = m.openId!;
-  form(m, 'New routine', [field('name', 'Name'), field('cron', 'Schedule (cron)', '0 9 * * 1-5', { hint: 'min hour day month weekday' }), field('prompt', 'Prompt', '', { multiline: true })], (v) => {
+  form(m, 'New routine', [field('name', 'Name'), field('cron', 'Schedule (cron)', '0 9 * * 1-5', { hint: 'min hour day month weekday · empty = no schedule (triggers only: T in Routines)' }), field('prompt', 'Prompt', '', { multiline: true })], (v) => {
     if (!v.name.trim() || !v.prompt.trim() || !writable(m)) return;
     run(ctx, ctx.api.createRoutine({ agentId: id, name: v.name.trim(), cron: v.cron.trim(), prompt: v.prompt }), (m) => { m.overlays.pop(); toast(m, 'Routine saved.', 'ok'); m.view = 'routines'; loadPanel(m, ctx); }, (m, e) => { const o = m.overlays[m.overlays.length - 1]; if (o?.kind === 'form') o.error = errText(e); });
   }, 'save');
@@ -1275,9 +1294,10 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
       if (a === 'open') { m.overlays.push({ kind: 'detail', title: r.name, text: sel.detail, markdown: true, scroll: 0 }); return; }
       if (!writable(m)) return;
       if (a === 'panel-toggle') run(ctx, ctx.api.updateRoutine(r.id, { enabled: !r.enabled }), (m) => { toast(m, r.enabled ? 'Paused.' : 'Enabled.', 'ok'); loadPanel(m, ctx); });
+      if (a === 'panel-triggers') return openTriggers(m, ctx, r.id);
       if (a === 'panel-run') run(ctx, ctx.api.runRoutine(r.id), (m) => { toast(m, `Running ${r.name}…`, 'ok'); loadPanel(m, ctx); });
       if (a === 'panel-delete') confirm(m, `Delete routine ${r.name}?`, 'Its schedule and run history are removed.', () => run(ctx, ctx.api.deleteRoutine(r.id), (m) => { toast(m, 'Deleted.', 'ok'); loadPanel(m, ctx); }), true);
-      if (a === 'panel-edit') form(m, `Edit ${r.name}`, [field('name', 'Name', r.name), field('cron', 'Schedule (cron)', r.cron), field('prompt', 'Prompt', r.prompt, { multiline: true })], (vals) => {
+      if (a === 'panel-edit') form(m, `Edit ${r.name}`, [field('name', 'Name', r.name), field('cron', 'Schedule (cron)', r.cron, { hint: 'empty = no schedule (triggers only)' }), field('prompt', 'Prompt', r.prompt, { multiline: true })], (vals) => {
         run(ctx, ctx.api.updateRoutine(r.id, { name: vals.name.trim(), cron: vals.cron.trim(), prompt: vals.prompt }), (m) => { m.overlays.pop(); toast(m, 'Saved.', 'ok'); loadPanel(m, ctx); }, (m, e) => { const o = m.overlays[m.overlays.length - 1]; if (o?.kind === 'form') o.error = errText(e); });
       });
       return;
@@ -1407,6 +1427,7 @@ function overlayKey(m: Model, k: Key, ctx: Ctx) {
   switch (o.kind) {
     case 'chains': chainsKey(m, o, k, ctx, close); return;
     case 'rooms': roomsKey(m, o, k, ctx, close); return;
+    case 'admin': adminKey(m, o.a, k, ctx, close); return;
     case 'usage': usageKey(m, o, k, ctx, close); return;
     case 'qr': if (k.id === 'q' || k.id === 'enter') close(); else if (k.id === 'y') { ctx.copy(o.url); toast(m, 'Copied the link.', 'ok'); } return;
     case 'help': case 'detail': {

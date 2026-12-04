@@ -1,3 +1,4 @@
+import { viaLabel, isOutsideEvent } from './badges.js';
 import type { Agent, Approval } from '../api/types.js';
 import { Frame, type Rect } from '../term/frame.js';
 import type { Line, Style } from '../term/style.js';
@@ -438,8 +439,9 @@ function drawInput(f: Frame, m: Model, g: ChatGeom, agent: Agent) {
     f.box(g.input, st, { ascii: ascii(m), title: [{ text: `${ascii(m) ? '!' : '⚠'} Approval needed`, style: { fg: C(t.warn), bold: true } }], ...(lvl ? { titleRight: [{ text: truncate(lvl, Math.max(10, g.input.w - 30)), style: { fg: C(t.dim) } }] } : {}), footerRight: [{ text: keys, style: { fg: C(t.dim) } }] });
     const summary = `${pending.tool}: ${summaryOf(pending)}`;
     f.text(g.input.x + 2, g.input.y + 1, truncate(summary, g.input.w - 4), { fg: C(t.strong), bold: true });
-    const why = pending.kinds?.length ? `always asks: ${kindsText(pending)}${pending.reason ? ` · ${pending.reason}` : ''}` : pending.reason || 'The bot wants to run a tool that needs your OK.';
-    f.text(g.input.x + 2, g.input.y + 2, truncate(why, g.input.w - 4), { fg: pending.kinds?.length ? C(t.warn) : C(t.dim) });
+    const viaTxt = pending.via ? `via ${viaLabel(pending)} · ` : '';
+    const why = viaTxt + (pending.kinds?.length ? `always asks: ${kindsText(pending)}${pending.reason ? ` · ${pending.reason}` : ''}` : pending.reason || 'The bot wants to run a tool that needs your OK.');
+    f.text(g.input.x + 2, g.input.y + 2, truncate(why, g.input.w - 4), { fg: pending.kinds?.length || isOutsideEvent(pending) ? C(t.warn) : C(t.dim) });
     return;
   }
   const sec = pendingSecretForOpen(m);

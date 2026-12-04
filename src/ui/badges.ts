@@ -15,3 +15,13 @@ export const peerLabel = (p: { status: string; queued: number } | undefined): st
   const t: Record<string, string> = { working: 'working', busy: 'busy with you', paused: 'paused', over_cap: 'over its usage cap' };
   return `${t[p.status] ?? p.status}${p.queued ? ` · ${p.queued} queued` : ''}`;
 };
+
+/** Where an approval request came from, when not the bot acting on its own: another bot, or an outside event (webhook, file, git). */
+export function viaLabel(a: { via?: { kind: string; fromAgentName?: string } | null }): string {
+  const v = a.via; if (!v) return '';
+  if (v.kind === 'external_event') return v.fromAgentName || 'an outside event (routine trigger)';
+  if (v.kind === 'agent_reply') return `a reply from ${v.fromAgentName || 'another bot'}`;
+  if (v.kind === 'agent_message') return `a message from ${v.fromAgentName || 'another bot'}`;
+  return v.fromAgentName || v.kind.replace(/_/g, ' ');
+}
+export const isOutsideEvent = (a: { via?: { kind: string } | null }) => a.via?.kind === 'external_event';

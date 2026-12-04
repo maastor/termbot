@@ -36,7 +36,7 @@ export interface Template { id: string; name: string; title: string; description
 export interface Approval {
   id: string; agentId: string; threadId: string; taskId?: string | null; routineRunId?: string | null;
   tool: string; args: Record<string, unknown>; reason: string; createdAt: number; expiresAt: number;
-  via?: { kind: 'agent_message' | 'agent_reply'; fromAgentId: string; fromAgentName: string; agentMessageId: string };
+  via?: { kind: 'agent_message' | 'agent_reply' | 'external_event' | (string & {}); fromAgentId?: string; fromAgentName?: string; agentMessageId?: string };
   /** From the policy engine (newer servers): risk class, always-ask kinds, what "Always allow" would match. */
   risk?: string; kinds?: string[]; target?: string; rememberTool?: string;
 }
@@ -155,7 +155,7 @@ export interface RoomView { room: Room; messages: RoomMessage[]; running?: boole
 /** Usage, caps and pause (docs/USAGE.md). */
 export interface UsageTotals { tokens: number; usd: number; calls: number }
 export interface CapSet { dailyTokens?: number | null; monthlyTokens?: number | null; dailyUsd?: number | null; monthlyUsd?: number | null }
-export interface Usage { today: UsageTotals; month: UsageTotals; byBot: Record<string, UsageTotals & { name?: string }> | { agentId: string; name?: string; tokens: number; usd: number; calls: number }[]; byDay?: unknown[]; caps: { global?: CapSet | null; bots?: Record<string, CapSet | null> }; prices?: unknown; pause?: { all: boolean; bots: string[] }; timezone?: string }
+export interface Usage { today: UsageTotals; month: UsageTotals; byBot: Record<string, UsageTotals & { name?: string }> | { agentId: string; name?: string; tokens: number; usd: number; calls: number }[]; byDay?: { date: string; tokens: number; usd: number; calls?: number }[]; caps: { global?: CapSet | null; bots?: Record<string, CapSet | null> }; prices?: Record<string, [number, number]>; pause?: { all: boolean; bots: string[] }; timezone?: string }
 export interface Pause { all: boolean; bots: string[] }
 
 /** First-run setup (docs/ONBOARDING.md). */

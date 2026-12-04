@@ -9,10 +9,12 @@ import { ago, SPINNER, SPINNER_ASCII } from './format.js';
 import { renderMarkdown } from './markdown.js';
 import { ascii, spriteMode, summaryOf } from './view.js';
 import { kindsText, policyLine, digestOf } from '../state/approvals.js';
-import { botRows, capsLine, fmtTokens, fmtUsd } from '../state/usage.js';
+import { adminFooter } from '../state/admin.js';
+import type { AdminState } from '../state/model.js';
+import { botRows, capsLine, chartLines, sparkline, fmtTokens, fmtUsd } from '../state/usage.js';
 import { creatureFor } from './avatar.js';
 import { buildTree } from '../state/botmsg.js';
-import { statusGlyph, badges } from './badges.js';
+import { statusGlyph, badges, viaLabel } from './badges.js';
 import { qrLines } from './browser.js';
 import { security } from '../browser/protocol.js';
 import { clipLine, lineWidth, wrap } from './wrap.js';
@@ -41,6 +43,7 @@ export function drawOverlay(f: Frame, m: Model, o: Overlay, top: boolean) {
     case 'approvals': return approvals(f, m, o.idx);
     case 'chains': return chains(f, m, o);
     case 'rooms': return rooms(f, m, o);
+    case 'admin': return adminView(f, m, o.a);
     case 'usage': return usageView(f, m, o);
     case 'qr': {
       const lines = qrLines(o.url, ascii(m));
@@ -176,7 +179,7 @@ function approvals(f: Frame, m: Model, idx: number) {
     if (agent) { const sp = avatarLines(agent, (sel ? t.selBg : t.raised) || '#000000', spriteMode(m)).small; f.line(r.x + 2, y, sp[0], 6); f.line(r.x + 2, y + 1, sp[1], 6); }
     if (it.kind === 'approval') {
       const a = it.a;
-      const where = a.taskId ? ' · background task' : a.routineRunId ? ' · routine' : '';
+      const where = `${a.taskId ? ' · background task' : a.routineRunId ? ' · routine' : ''}${a.via ? ` · via ${viaLabel(a)}` : ''}`;
       const exp = `expires ${ago(a.expiresAt, m.now)}`;
       f.line(r.x + 10, y, clipLine([{ text: agent?.name ?? 'Unknown bot', style: { ...st, bold: true } }, { text: `  wants to use ${a.tool}${where}`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }], Math.max(10, r.w - 10 - width(exp) - 6)), r.w);
       f.text(r.x + r.w - width(exp) - 3, y, exp, { ...st, fg: sel ? st.fg : C(t.faint) });
@@ -293,7 +296,7 @@ function rooms(f: Frame, m: Model, o: Extract<Overlay, { kind: 'rooms' }>) {
   const t = m.theme; const A = ascii(m);
   const r = overlayRect(m, 100, Math.min(m.rows - 2, 30));
   const inRoom = !!o.room;
-  const bg = panel(f, m, r, inRoom ? o.room!.view.room.name : 'Group chats', inRoom ? 'enter send · tab @complete · ^x stop · ^d clear · esc back' : 'enter open · n new · e edit · d delete · esc close', t.accent2);
+  const bg = panel(f, m, r, inRoom ? o.room!.view.room.name : 'Group chats', inRoom ? 'enter send · tab @ · ^e members · ^x stop · ^d clear · esc' : 'enter open · n new · e edit · m members · d delete · esc', t.accent2);
   const inner = r.w - 6;
   if (o.error) { f.text(r.x + 3, r.y + 1, truncate(o.error, inner), { fg: C(t.err), bg }); }
   if (!inRoom) {
@@ -307,7 +310,8 @@ function rooms(f: Frame, m: Model, o: Extract<Overlay, { kind: 'rooms' }>) {
       const names = rm.memberIds.map((id) => m.agents.find((a) => a.id === id)?.name ?? '?').join(', ');
       const right = ago(rm.updatedAt, m.now);
       f.text(r.x + r.w - width(right) - 3, y, right, { ...st, fg: sel ? st.fg : C(t.faint) });
-      f.line(r.x + 3, y, clipLine([{ text: rm.name, style: { ...st, bold: true } }, { text: `  ${names}`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }], inner - width(right) - 2));
+      const un = m.roomUnread[rm.id] ?? 0;
+      f.line(r.x + 3, y, clipLine([...(un ? [{ text: `(${un}) `, style: { ...st, bold: true, fg: sel ? st.fg : C(t.accent) } }] : []), { text: rm.name, style: { ...st, bold: true } }, { text: `  ${names}`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }], inner - width(right) - 2));
     }
     return;
   }
@@ -328,7 +332,7 @@ function rooms(f: Frame, m: Model, o: Extract<Overlay, { kind: 'rooms' }>) {
 function usageView(f: Frame, m: Model, o: Extract<Overlay, { kind: 'usage' }>) {
   const t = m.theme;
   const r = overlayRect(m, 92, Math.min(m.rows - 2, 26));
-  const bg = panel(f, m, r, `Usage${m.pause.all ? ' · ALL BOTS PAUSED' : ''}`, 'c global caps · b bot caps · p pause bot · P pause all · r refresh · esc', t.accent2);
+  const bg = panel(f, m, r, `Usage${m.pause.all ? ' · ALL BOTS PAUSED' : ''}`, 'c caps · b bot caps · e prices · m tokens/$ · d range · p pause · P all · r refresh', t.accent2);
   const inner = r.w - 6;
   if (o.error) { f.text(r.x + 3, r.y + 2, truncate(o.error, inner), { fg: C(t.err), bg }); return; }
   const d = o.data;
@@ -338,15 +342,47 @@ function usageView(f: Frame, m: Model, o: Extract<Overlay, { kind: 'usage' }>) {
   f.text(r.x + 3, r.y + 2, truncate(tot('Month', d.month), inner), { fg: C(t.strong), bg });
   f.text(r.x + 3, r.y + 3, truncate(`Cap for all bots: ${capsLine(d.caps?.global)}`, inner), { fg: C(t.dim), bg });
   const rows = botRows(m, d);
-  const visible = r.h - 7;
+  const metric = o.metric ?? 'usd';
+  const chartH = r.h >= 22 && (d.byDay?.length ?? 0) > 0 ? 5 : 0;
+  let top = 5;
+  if (chartH) {
+    const lines = chartLines(d.byDay, metric, inner, chartH, ascii(m));
+    f.text(r.x + 3, r.y + top, truncate(`Last ${o.days ?? 30} days by ${metric === 'usd' ? 'cost' : 'tokens'}`, inner), { fg: C(t.dim), bg });
+    lines.forEach((l, i) => f.text(r.x + 3, r.y + top + 1 + i, truncate(l, inner), { fg: C(t.accent), bg }));
+    top += lines.length + 2;
+  } else if (d.byDay?.length) { f.text(r.x + 3, r.y + top - 1, truncate(`${o.days ?? 30}d ${sparkline(d.byDay, metric, Math.max(10, inner - 6), ascii(m))}`, inner), { fg: C(t.accent), bg }); }
+  const visible = r.h - top - 2;
   const start = Math.max(0, Math.min(o.idx - visible + 1, rows.length - visible));
-  if (!rows.length) f.text(r.x + 3, r.y + 5, 'No usage yet this month.', { fg: C(t.dim), bg });
+  if (!rows.length) f.text(r.x + 3, r.y + top, 'No usage yet this month.', { fg: C(t.dim), bg });
   for (let i = 0; i < visible && start + i < rows.length; i++) {
-    const x = rows[start + i]; const y = r.y + 5 + i; const sel = start + i === o.idx;
+    const x = rows[start + i]; const y = r.y + top + i; const sel = start + i === o.idx;
     const st: Style = sel ? { bg: C(t.selBg) ?? bg, fg: C(t.selFg), inverse: t.name === 'mono' ? true : undefined } : { bg, fg: C(t.fg) };
     f.fill({ x: r.x + 1, y, w: r.w - 2, h: 1 }, st);
     const paused = m.pause.all || m.pause.bots.includes(x.id);
     const cap = capsLine(d.caps?.bots?.[x.id]);
     f.line(r.x + 3, y, clipLine([{ text: `${paused ? (ascii(m) ? '|| ' : '⏸ ') : ''}${x.name}`, style: { ...st, bold: true } }, { text: `  ${fmtTokens(x.t.tokens)} · ${fmtUsd(x.t.usd)} · ${x.t.calls} calls`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }, { text: cap === 'no caps' ? '' : `  cap ${cap}`, style: { ...st, fg: sel ? st.fg : C(t.warn) } }], inner));
+  }
+}
+
+function adminView(f: Frame, m: Model, a: AdminState) {
+  const t = m.theme; const A = ascii(m);
+  const head = a.head ?? [];
+  const r = overlayRect(m, 100, Math.min(m.rows - 2, Math.max(10, head.length + a.rows.length + 5)));
+  const bg = panel(f, m, r, a.title, adminFooter(a), t.accent2);
+  const inner = r.w - 6;
+  head.forEach((h, i) => { if (i < r.h - 4) f.text(r.x + 3, r.y + 1 + i, truncate(h, inner), { fg: C(t.strong), bg }); });
+  let top = r.y + 1 + head.length + (head.length ? 1 : 0);
+  if (a.error) { f.text(r.x + 3, top, truncate(a.error, inner), { fg: C(t.err), bg }); if (!a.rows.length) return; top += 2; }
+  if (a.loading && !a.rows.length) { f.text(r.x + 3, top, 'Loading…', { fg: C(t.dim), bg }); return; }
+  if (!a.rows.length) { f.text(r.x + 3, top, truncate(a.empty ?? 'Nothing here yet.', inner), { fg: C(t.dim), bg }); return; }
+  const visible = Math.max(1, r.y + r.h - 2 - top);
+  const start = Math.max(0, Math.min(a.idx - visible + 1, a.rows.length - visible));
+  const tone = (x: string | undefined) => (x === 'ok' ? t.ok : x === 'warn' ? t.warn : x === 'err' ? t.err : x === 'dim' ? t.dim : undefined);
+  for (let i = 0; i < visible && start + i < a.rows.length; i++) {
+    const row = a.rows[start + i]; const y = top + i; const sel = start + i === a.idx;
+    const st: Style = sel ? { bg: C(t.selBg) ?? bg, fg: C(t.selFg), inverse: t.name === 'mono' ? true : undefined } : { bg, fg: C(t.fg) };
+    f.fill({ x: r.x + 1, y, w: r.w - 2, h: 1 }, st);
+    const box = row.checked === undefined ? '' : row.checked ? (A ? '[x] ' : '☑ ') : (A ? '[ ] ' : '☐ ');
+    f.line(r.x + 3, y, clipLine([{ text: `${box}${row.label}`, style: { ...st, bold: true, fg: sel ? st.fg : C(tone(row.tone) ?? t.fg) } }, ...(row.detail ? [{ text: `  ${row.detail}`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }] : [])], inner));
   }
 }

@@ -46,6 +46,9 @@ export function fakeCtx(m: () => Model, responses: Record<string, unknown> = {})
     browser: { open: (o) => { ctx.browserLog.opened.push(o); }, send: (msg) => { ctx.browserLog.sent.push(msg); }, close: () => { ctx.browserLog.closed++; } },
     opened: [], notified: [], host: { display: true, ssh: false }, openUrl: async (u) => { if (ctx.openFails) throw new Error(ctx.openFails); ctx.opened.push(u); },
     quit: (c = 0) => { ctx.quitCode = c; }, connect: () => {}, reconnectNow: () => {},
+    readText: async () => { throw new Error('ENOENT'); },
+    readBytes: async () => { throw new Error('ENOENT'); },
+    writeBytes: async (p) => p,
     readImage: async (p) => ({ name: p, dataUrl: 'data:image/png;base64,AA==', size: 1 }),
     log: { info() {}, warn() {}, error() {} },
   };

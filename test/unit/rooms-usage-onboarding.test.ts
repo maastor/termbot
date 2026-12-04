@@ -67,12 +67,12 @@ describe('group chats', () => {
     expect((s.m.overlays.at(-1) as any).error).toMatch(/Zed/);
     for (let i = 0; i < 3; i++) s.press('ctrl+a', 'ctrl+k'); // clear if supported; otherwise rebuild below
     const form = s.m.overlays.at(-1) as any;
-    form.fields[1].value = { text: 'Ana, Bo', cursor: 7 }; form.fields[2].value = { text: 'Cy', cursor: 2 };
+    form.fields[1].value = { text: 'Ana, Bo', cursor: 7 }; form.fields[3].value = { text: 'Cy', cursor: 2 };
     s.press('enter');
     expect(form.error).toMatch(/lead must be one of the members/);
-    form.fields[2].value = { text: 'Bo', cursor: 2 };
+    form.fields[3].value = { text: 'Bo', cursor: 2 };
     s.press('enter'); await settle(s.ctx);
-    expect(s.ctx.calls.find((c) => c.name === 'createRoom')?.args[0]).toEqual({ name: 'Dinner', memberIds: [A.id, B.id], leadAgentId: B.id });
+    expect(s.ctx.calls.find((c) => c.name === 'createRoom')?.args[0]).toEqual({ name: 'Dinner', maxHops: 3, memberIds: [A.id, B.id], leadAgentId: B.id });
   });
   it('delete asks first; hidden and a friendly toast on an older server', async () => {
     const s = setup(); s.press('M'); await settle(s.ctx); s.press('d');

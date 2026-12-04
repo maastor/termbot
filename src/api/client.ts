@@ -183,6 +183,64 @@ export class Api {
   onboarding = () => this.get<OnboardingState>('/api/onboarding');
   completeOnboarding = (b: OnboardingBody) => this.post<unknown>('/api/onboarding/complete', b);
   skipOnboarding = () => this.post<unknown>('/api/onboarding/skip', {});
+
+  // ---- binary bodies (bot export/import). Owner header, no JSON. ----
+  async bin(method: string, path: string, body?: Uint8Array): Promise<{ status: number; buf: Buffer; json: any }> {
+    const headers: Record<string, string> = { ...OWNER_HEADERS };
+    if (this.o.userAgent) headers['user-agent'] = this.o.userAgent;
+    if (body) headers['content-type'] = 'application/octet-stream';
+    let res: Response;
+    try { res = await this.f(this.base + path, { method, headers, body: body as any, signal: AbortSignal.timeout(60_000) }); }
+    catch (e: any) { throw new ApiError(0, 'offline', `Can't reach ${this.base} (${e?.cause?.code ?? e?.message ?? 'network error'})`); }
+    const buf = Buffer.from(await res.arrayBuffer());
+    let json: any; try { json = JSON.parse(buf.toString('utf8')); } catch { /* binary */ }
+    if (!res.ok) throw new ApiError(res.status, json?.code ?? `http_${res.status}`, String(json?.error ?? json?.message ?? res.statusText), json);
+    return { status: res.status, buf, json };
+  }
+  exportAgent = async (id: string, o: { memory?: boolean; history?: boolean; workspace?: boolean } = {}) => (await this.bin('GET', `/api/agents/${enc(id)}/export?memory=${o.memory === false ? 0 : 1}&history=${o.history ? 1 : 0}&workspace=${o.workspace ? 1 : 0}`)).buf;
+  importAgent = async (zip: Uint8Array, o: { dryRun?: boolean; name?: string; history?: boolean; memory?: boolean; workspace?: boolean } = {}) => {
+    const q = new URLSearchParams({ ...(o.dryRun ? { dryRun: '1' } : {}), ...(o.name ? { name: o.name } : {}), ...(o.history !== undefined ? { history: o.history ? '1' : '0' } : {}), ...(o.memory !== undefined ? { memory: o.memory ? '1' : '0' } : {}), ...(o.workspace !== undefined ? { workspace: o.workspace ? '1' : '0' } : {}) });
+    return (await this.bin('POST', `/api/agents/import${q.size ? `?${q}` : ''}`, zip)).json as { ok: boolean; agent?: Agent; plan: any };
+  };
+
+  // ---- approval policy editor (docs/APPROVALS.md) ----
+  approvalOptions = () => this.get<any>('/api/approvals/policy');
+  putApprovalPolicy = (b: Record<string, unknown>) => this.put<any>('/api/approvals/policy', b);
+  approvalRules = (agentId?: string) => this.get<any[]>(`/api/approvals/rules${agentId ? `?agentId=${enc(agentId)}` : ''}`);
+  addApprovalRule = (b: { effect: 'allow' | 'deny'; tool: string; target?: string; text?: string; agentId?: string | null }) => this.post<any>('/api/approvals/rules', b);
+  deleteApprovalRule = (id: string) => this.del<unknown>(`/api/approvals/rules/${enc(id)}`);
+
+  // ---- stored secrets (docs/SECRETS.md): names and origins only ----
+  botSecrets = () => this.get<{ agentId: string; agentName?: string; name: string; label?: string; origin?: string; savedAt?: number }[]>('/api/bot-secrets');
+  deleteBotSecret = (agentId: string, name: string) => this.del<unknown>(`/api/bot-secrets/${enc(agentId)}/${enc(name)}`);
+
+  // ---- usage price table ----
+  setPrices = (prices: Record<string, [number, number]>) => this.put<unknown>('/api/usage/prices', { prices });
+
+  // ---- MCP servers (docs/MCP.md) ----
+  mcpServers = async () => { const r = await this.get<{ servers: any[] } | any[]>('/api/mcp/servers'); return Array.isArray(r) ? r : r.servers ?? []; };
+  createMcp = (b: Record<string, unknown>) => this.post<any>('/api/mcp/servers', b);
+  patchMcp = (id: string, b: Record<string, unknown>) => this.patch<any>(`/api/mcp/servers/${enc(id)}`, b);
+  deleteMcp = (id: string) => this.del<unknown>(`/api/mcp/servers/${enc(id)}`);
+  restartMcp = (id: string) => this.post<any>(`/api/mcp/servers/${enc(id)}/restart`, {});
+  mcpLogs = (id: string) => this.get<{ log: string }>(`/api/mcp/servers/${enc(id)}/logs`);
+  patchMcpTools = (id: string, tools: { name: string; enabled?: boolean; policy?: string }[]) => this.patch<any>(`/api/mcp/servers/${enc(id)}/tools`, { tools });
+  importMcp = (json: string | object, o: { agentId?: string; dryRun?: boolean } = {}) => this.post<{ created: any[]; skipped: { name: string; reason: string }[]; preview: any[] }>('/api/mcp/import', { json, ...o });
+  mcpOauthStart = (id: string) => this.post<{ authorizeUrl: string; redirectUri?: string }>(`/api/mcp/servers/${enc(id)}/oauth/start`, {});
+  mcpOauthDisconnect = (id: string) => this.post<any>(`/api/mcp/servers/${enc(id)}/oauth/disconnect`, {});
+
+  // ---- routine triggers (docs/ROUTINES.md) ----
+  triggers = async (routineId: string) => { const r = await this.get<{ triggers: any[] } | any[]>(`/api/routines/${enc(routineId)}/triggers`); return Array.isArray(r) ? r : r.triggers ?? []; };
+  createTrigger = (routineId: string, b: Record<string, unknown>) => this.post<{ trigger: any; secret?: string }>(`/api/routines/${enc(routineId)}/triggers`, b);
+  patchTrigger = (id: string, b: Record<string, unknown>) => this.patch<any>(`/api/routine-triggers/${enc(id)}`, b);
+  deleteTrigger = (id: string) => this.del<unknown>(`/api/routine-triggers/${enc(id)}`);
+  triggerSecret = (id: string) => this.get<{ secret: string }>(`/api/routine-triggers/${enc(id)}/secret`);
+  rotateTrigger = (id: string) => this.post<{ secret: string }>(`/api/routine-triggers/${enc(id)}/secret/rotate`, {});
+  testTrigger = (id: string, payload?: unknown) => this.post<{ ok: boolean; event?: any }>(`/api/routine-triggers/${enc(id)}/test`, payload === undefined ? {} : { payload });
+  pollTrigger = (id: string) => this.post<any>(`/api/routine-triggers/${enc(id)}/poll`, {});
+  routineEvents = async (routineId: string, limit = 100) => { const r = await this.get<{ events: any[] } | any[]>(`/api/routines/${enc(routineId)}/events?limit=${limit}`); return Array.isArray(r) ? r : r.events ?? []; };
+  triggerSettings = () => this.get<{ watchRoots: string[] }>('/api/routine-triggers/settings');
+  putTriggerSettings = (watchRoots: string[]) => this.put<{ watchRoots: string[] }>('/api/routine-triggers/settings', { watchRoots });
 }
 
 const enc = encodeURIComponent;
