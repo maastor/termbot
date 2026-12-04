@@ -22,10 +22,9 @@ run('e2e: bot-to-bot', () => {
       expect(s).toContain('find the cheapest kettle');
       expect(s).not.toContain('[Reply from agent');
       // ping: the Shopping row shows an unread dot
-      const lines = s.split('\n');
-      const at = lines.findIndex((l) => /^│ {2}\S.{5} Shopping\s/.test(l));
-      const next = lines[at + 1];
-      expect(next.slice(0, 46)).toContain('●');
+      const pinged = () => { const lines = p.screen().split('\n'); const at = lines.findIndex((l) => /^│ {2}\S.{5} Shopping\s/.test(l)); return at >= 0 && lines[at + 1].slice(0, 46).includes('●'); };
+      for (let i = 0; i < 50 && !pinged(); i++) await sleep(100);
+      expect(pinged(), p.screen()).toBe(true);
       // collapsible reply on the outgoing card
       await p.keys(KEYS.tab, KEYS.tab);
       for (let i = 0; i < 6 && !p.screen().includes('▾ reply from'); i++) { await p.keys('['); await p.keys(KEYS.enter); await sleep(150); if (!p.screen().includes('▾ reply from')) await p.keys(KEYS.enter); }
