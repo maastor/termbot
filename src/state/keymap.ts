@@ -109,6 +109,9 @@ export function lookup(ctx: KeyCtx, id: string, view?: View): Action | null {
   for (const b of KEYMAP) if (b.ctx === ctx && b.keys.includes(id) && (!b.views || (view && b.views.includes(view)))) return b.action;
   return null;
 }
+/** True if any context binds this key id. */
+export function isBound(id: string): boolean { return [...KEYMAP, ...NOT_TYPING].some((b) => b.keys.includes(id)); }
+
 export function lookupNotTyping(id: string): Action | null {
   for (const b of NOT_TYPING) if (b.keys.includes(id)) return b.action;
   return null;

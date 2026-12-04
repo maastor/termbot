@@ -45,7 +45,7 @@ function ctrlChar(c: number): Key | null {
   return null;
 }
 
-function printable(ch: string, alt = false): Key {
+export function printable(ch: string, alt = false): Key {
   if (ch === ' ') return key('space', { alt }, alt ? undefined : ' ');
   const upper = ch.length === 1 && ch >= 'A' && ch <= 'Z';
   return { ...key(ch, { alt }), shift: upper, ...(alt ? {} : { text: ch }) };

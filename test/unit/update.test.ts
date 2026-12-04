@@ -244,3 +244,22 @@ describe('focus after overlays (regression: `/` ignored after denying from ^p wh
   });
 });
 
+
+describe('ESC glued to the next key (regression: "\\x1b/" in one read became alt+/ and the typed name ran list keys)', () => {
+  it('an unbound alt+char acts as escape then that char', () => {
+    const t = setup({ open: A.id, messages: { [A.id]: [msg(A, 'user', 'hi')] } });
+    t.m.focus = 'chat';
+    t.press('alt+/');
+    expect(t.m.focus).toBe('bots');
+    expect(t.m.filter.active).toBe(true);
+    t.type('Research');
+    expect(t.m.filter.text.text).toBe('Research');
+    expect(t.m.overlays).toEqual([]);
+  });
+  it('bound alt keys keep their meaning', () => {
+    const t = setup({ open: A.id });
+    t.m.focus = 'chat';
+    t.press('alt+m', 'alt+enter');
+    expect(t.m.focus).not.toBe('bots');
+  });
+});

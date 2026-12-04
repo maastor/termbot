@@ -5,7 +5,7 @@ import type { StreamStatus } from '../api/events.js';
 import type { Agent, AppEvent, Hello, Message } from '../api/types.js';
 import type { Config, ThemeName } from '../config.js';
 import { DEFAULT_SECTION, HISTORY_MAX, type ServerLocal } from '../localstate.js';
-import type { InputEvent, Key } from '../term/input.js';
+import { key as mkKey, printable, type InputEvent, type Key } from '../term/input.js';
 import type { Caps } from '../term/caps.js';
 import { isGrokbotHealth } from '../discover.js';
 import { botsLayout, layout, pinnedAgents, sectionNames, TILE_H } from '../ui/layout.js';
@@ -16,7 +16,7 @@ import { visible } from '../ui/transcript.js';
 import { chatGeom, keyCtx, pendingForOpen, transcriptOf } from '../ui/view.js';
 import { filteredCommands } from './commands.js';
 import { ed, editKey, insert, vertical, type Editor } from './editor.js';
-import { lookup, lookupNotTyping, type Action } from './keymap.js';
+import { isBound, lookup, lookupNotTyping, type Action } from './keymap.js';
 import { DEFAULT_CHAT, thread, VIEWS, type ChatState, type FormField, type Model, type Overlay, type View } from './model.js';
 
 /** Side effects the update function may request. The runtime implements them; tests fake them. */
@@ -895,6 +895,10 @@ function key(m: Model, k: Key, ctx: Ctx) {
     return;
   }
   if (k.id === 'ctrl+c') return ctrlC(m, ctx);
+  // ESC and the next key can arrive in one read when we were busy (a big render, a slow terminal link):
+  // the terminal can't tell that apart from alt+key. An unbound alt+char is ESC followed by that char.
+  const alt = /^alt\+(.)$/u.exec(k.id);
+  if (alt && !isBound(k.id)) { key(m, mkKey('escape'), ctx); key(m, printable(alt[1]), ctx); return; }
   m.quitArmedAt = 0;
   if (m.overlays.length) return overlayKey(m, k, ctx);
   if (m.filter.active) return filterKey(m, k, ctx);
