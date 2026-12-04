@@ -13,7 +13,13 @@ import { SERVER_DIR, freePort, serverAvailable } from '../harness/server.js';
 const posix = process.platform !== 'win32';
 const hasBun = spawnSync('bun', ['--version']).status === 0;
 const tmps: string[] = [];
-afterAll(() => { for (const d of tmps) fs.rmSync(d, { recursive: true, force: true }); });
+afterAll(() => {
+  // a failed test must not leave the bundled server running
+  for (const d of tmps) {
+    try { const pid = JSON.parse(fs.readFileSync(path.join(d, '.termbot', 'run', 'server.json'), 'utf8')).pid; process.kill(pid, 'SIGKILL'); } catch { /* not started or already gone */ }
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});
 
 function cleanEnv(home: string, extra: Record<string, string> = {}) {
   const env: Record<string, string> = { HOME: home, PATH: `${path.dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`, LANG: 'en_US.UTF-8', TERMBOT_NO_UPDATE_CHECK: '1', ...extra };
