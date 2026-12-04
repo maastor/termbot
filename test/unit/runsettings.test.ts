@@ -132,7 +132,8 @@ describe('layered run settings (chat → agent → global, CLI providers)', () =
     const o = t.m().overlays.at(-1) as { items: { label: string; disabled?: string }[] };
     const labels = o.items.map((i) => i.label);
     expect(labels.indexOf('xAI (Grok) · grok-4.7')).toBeLessThan(labels.indexOf('CLI · Codex CLI · its default model'));
-    expect(o.items.find((i) => i.label === 'CLI · Gemini CLI · gemini-3-pro')?.disabled).toMatch(/not installed: npm i -g/);
+    expect(o.items.find((i) => i.label === 'CLI · Gemini CLI · gemini-3-pro')?.disabled).toBe('not installed');
+    expect((t.m().overlays.at(-1) as { note?: string }).note).toContain('npm i -g @google/gemini-cli');
   });
   it('effort writes to the agent layer by default and to the chat layer after switching scope', async () => {
     const t = setup({ override: {}, agentOverride: { provider: 'codex' }, effective: eff() });

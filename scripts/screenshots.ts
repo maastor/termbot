@@ -10,11 +10,13 @@ import path from 'node:path';
 import { KEYS, Pty, ROOT, sleep } from '../test/harness/pty.ts';
 import { TestServer, freePort } from '../test/harness/server.ts';
 import { seed } from './demo-seed.ts';
+import { buildDist } from '../test/harness/build.ts';
 import { closeBrowser, shoot } from './lib/term-png.ts';
 
 const arg = (name: string, dflt?: string) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : dflt; };
 const out = path.resolve(ROOT, arg('--out', 'docs/screenshots')!);
 const copy = arg('--copy');
+buildDist(); // never capture a stale dist/
 fs.mkdirSync(out, { recursive: true });
 const made: string[] = [];
 
@@ -57,7 +59,10 @@ try {
     await p.keys(KEYS.alt('m'));
     await p.waitFor('model settings');
     await snap(p, 'model-settings');
-    await p.keys(KEYS.esc, KEYS.esc);
+    await p.keys(KEYS.enter);
+    await p.waitFor(/Model for Shopping/);
+    await snap(p, 'model-picker');
+    await p.keys(KEYS.esc, KEYS.esc, KEYS.esc);
     await p.keys(KEYS.ctrl('k')); await p.type('the');
     await snap(p, 'palette');
     await p.keys(KEYS.esc, KEYS.esc, '?');

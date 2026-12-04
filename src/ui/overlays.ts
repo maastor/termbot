@@ -40,10 +40,12 @@ export function drawOverlay(f: Frame, m: Model, o: Overlay, top: boolean) {
       return;
     }
     case 'picker': {
-      const extra = o.note ? 2 : 0;
+      const w = Math.min(64, m.cols - 4);
+      const noteLines = o.note ? wrap([{ text: o.note, style: { fg: C(m.theme.dim) } }], w - 6).slice(0, 3) : [];
+      const extra = noteLines.length ? noteLines.length + 1 : 0;
       const r = overlayRect(m, 64, Math.min(o.items.length + 4 + extra, 22));
       const bg = panel(f, m, r, truncate(o.title, 56), 'enter pick · esc cancel');
-      if (o.note) f.text(r.x + 2, r.y + 2, truncate(o.note, r.w - 4), { fg: C(m.theme.dim), bg });
+      noteLines.forEach((l, i) => f.line(r.x + 2, r.y + 2 + i, l.map((s) => ({ ...s, style: { ...s.style, bg } })), r.w - 4));
       listInto(f, m, { x: r.x + 1, y: r.y + 2 + extra, w: r.w - 2, h: r.h - 3 - extra }, o.items.map((it) => ({ label: it.label, hint: it.disabled ?? it.hint, disabled: !!it.disabled })), o.idx, bg);
       return;
     }
@@ -68,7 +70,8 @@ function listInto(f: Frame, m: Model, r: Rect, items: { label: string; hint?: st
     const sel = start + i === idx;
     const st: Style = sel ? (t.name === 'mono' ? { inverse: true } : { bg: C(t.selBg), fg: C(t.selFg) }) : { bg, fg: C(t.fg) };
     f.fill({ x: r.x, y: r.y + i, w: r.w, h: 1 }, st);
-    const hint = it.hint ?? '';
+    // Hints never take more than half the row and never draw outside it.
+    const hint = it.hint ? truncate(it.hint, Math.max(0, Math.floor((r.w - 6) * 0.5))) : '';
     f.text(r.x + 2, r.y + i, truncate(it.label, r.w - width(hint) - 6), it.disabled ? { ...st, fg: C(t.faint), bold: false } : { ...st, bold: sel });
     if (hint) f.text(r.x + r.w - width(hint) - 2, r.y + i, hint, { ...st, fg: sel ? st.fg : C(t.dim) });
   }

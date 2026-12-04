@@ -616,12 +616,12 @@ function runMenu(m: Model, a: Agent, ctx: Ctx) {
   if (!r?.loaded) { loadRun(m, a.id, ctx); toast(m, 'Loading model settings…', 'info'); return; }
   const src = (k: string) => (r.layered && r.sources[k] ? `  (${r.sources[k]})` : '');
   const items = [
-    { label: `Model      ${r.provider && r.layered ? `${r.provider} · ` : ''}${r.model || '—'}${r.layered ? src('model') : r.overrideModel ? '' : '  (default)'}`, value: 'model', disabled: r.modelSupported ? undefined : unsupported },
+    { label: `Model      ${r.provider && r.layered && r.provider !== r.model ? `${r.provider} · ` : ''}${r.model || '—'}${r.layered ? src('model') : r.overrideModel ? '' : '  (default)'}`, value: 'model', disabled: r.modelSupported ? undefined : unsupported },
     { label: `Context    ${r.window ? tokens(r.window) : '—'}${r.windowSource ? `  (${r.windowSource})` : ''}`, value: 'context', disabled: r.contextSupported || r.contextPerBot ? undefined : unsupported },
     { label: `Effort     ${r.effortSupported ? (r.effort ?? 'default') + src('effort') : '—'}`, value: 'effort', disabled: r.effortSupported ? undefined : r.layered ? r.effortNote ?? 'not supported by this model' : unsupported },
   ];
   if (r.layered) items.push({ label: `Applies to ${r.scope === 'chat' ? 'this chat only' : `${a.name} (all its chats)`}`, value: 'scope', disabled: undefined });
-  const note = r.layered ? `Chat settings sit on top of the bot's, which sit on top of the server's.${r.effortNote && r.effortSupported ? ` ${r.effortNote}.` : ''}` : 'Applies to this bot\'s chat.';
+  const note = r.layered ? `Chat › bot › server: the nearest setting wins.${r.effortNote && r.effortSupported ? ` ${r.effortNote}.` : ''}` : 'Applies to this bot\'s chat.';
   m.overlays.push({ kind: 'picker', title: `${a.name}: model settings`, idx: 0, note, items, pick: (v) => {
     if (v === 'scope') { r.scope = r.scope === 'chat' ? 'agent' : 'chat'; m.overlays.pop(); return runMenu(m, a, ctx); }
     return v === 'model' ? pickModel(m, a, ctx) : v === 'context' ? pickContext(m, a, ctx) : pickEffort(m, a, ctx);
@@ -664,14 +664,16 @@ function pickModel(m: Model, a: Agent, ctx: Ctx) {
       const isCli = p.kind === 'cli';
       const st = cliById.get(p.id);
       const usable = isCli ? st?.installed !== false : !p.needsKey || p.keySet;
-      const why = isCli ? `not installed${st?.install ? `: ${st.install}` : ''}` : 'no API key (set it in 7 Settings)';
+      const why = isCli ? 'not installed' : 'no API key';
       const name = isCli ? `CLI · ${p.label ?? p.id}` : String(p.label ?? p.id);
       const models = ((p.models ?? (p as { staticModels?: string[] }).staticModels ?? []) as string[]).slice(0, 40);
       if (isCli && !models.length) items.push({ label: `${name} · its default model`, value: `${p.id}\u0001`, hint: p.id === r.provider ? 'current' : '', disabled: usable ? undefined : why });
       for (const mod of models) items.push({ label: `${name} · ${mod}`, value: `${p.id}\u0001${mod}`, hint: mod === r.model && p.id === r.provider ? 'current' : '', disabled: usable ? undefined : why });
     }
     items.push({ label: 'Type a model name…', value: '\u0000custom' });
-    m.overlays.push({ kind: 'picker', title: `Model for ${a.name}`, idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (v) => {
+    const missing = ordered.filter((p) => p.kind === 'cli' && cliById.get(p.id)?.installed === false).map((p) => cliById.get(p.id)?.install).filter(Boolean);
+    const note = r.layered ? `API keys and CLI sign-in live in 7 Settings.${missing.length ? ` Install a CLI with e.g. ${missing[0]}` : ''}` : undefined;
+    m.overlays.push({ kind: 'picker', title: `Model for ${a.name}`, note, idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (v) => {
       if (v === '\u0000default') return putLlm(m, a, { provider: undefined, model: undefined }, ctx, `${a.name} uses the server default model`);
       if (v === '\u0000custom') return form(m, `Model for ${a.name}`, [field('model', 'Model id', r.model, { placeholder: 'e.g. grok-4' })], (res) => { m.overlays.pop(); putLlm(m, a, { provider: r.provider || undefined, model: res.model.trim() || undefined }, ctx, `${a.name} → ${res.model.trim()}`); });
       const [provider, model] = v.split('\u0001');
