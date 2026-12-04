@@ -9,11 +9,33 @@ export type Grid = Role[][];
 export const BODY_TYPES = ['blob', 'mushroom', 'ghost', 'cat', 'robot', 'slime'] as const;
 export type BodyType = (typeof BODY_TYPES)[number];
 
-export interface Creature { body: BodyType; hue: number; palette: Record<Role, string | null>; seed: number }
+/**
+ * Robot variation axes (see docs/AVATARS.md). Every bot without an explicit creature emoji is a robot; the
+ * variation comes from FNV-1a of its id, so the same bot looks the same everywhere.
+ */
+export const ROBOT_AXES = { antenna: ['single', 'double', 'none', 'bent'], head: ['square', 'dome', 'wide'], eyes: ['visor', 'round', 'square', 'cyclops'], mouth: ['grille', 'smile', 'flat', 'teeth'], ears: ['bolts', 'none', 'discs'] } as const;
+export type RobotVariant = { [K in keyof typeof ROBOT_AXES]: (typeof ROBOT_AXES)[K][number] };
+
+export interface Creature { body: BodyType; hue: number; palette: Record<Role, string | null>; seed: number; robot?: RobotVariant }
+
+/** Hues spread over a pleasant set rather than uniform random (avoids muddy olive/brown). Shared with the web app. */
+export const HUES = [4, 22, 38, 95, 150, 172, 192, 210, 232, 262, 286, 318, 340] as const;
+
+/** Axis k of a robot: 4 bits starting at bit 8 + 4k of the id hash, modulo the axis size. */
+const field = (seed: number, k: number, n: number) => ((seed >>> (8 + 4 * k)) & 15) % n;
+export function robotVariant(seed: number): RobotVariant {
+  const A = ROBOT_AXES;
+  return { antenna: A.antenna[field(seed, 0, 4)], head: A.head[field(seed, 1, 3)], eyes: A.eyes[field(seed, 2, 4)], mouth: A.mouth[field(seed, 3, 4)], ears: A.ears[field(seed, 4, 3)] };
+}
 
 export function hash(s: string): number {
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return h >>> 0;
+}
+/** murmur3 fmix32: spreads FNV-1a's weak high bits so ids like bot-1, bot-2 still vary on every axis. */
+export function mix(h: number): number {
+  h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
   return h >>> 0;
 }
 function rng(seed: number) {
@@ -21,6 +43,7 @@ function rng(seed: number) {
   return () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
 
+/** Explicit emoji → creature. Unset, 🤖 and other robot-ish emoji are robots; any other emoji picks a non-robot creature. */
 const EMOJI_BODY: [RegExp, BodyType][] = [
   [/🍄/u, 'mushroom'], [/👻/u, 'ghost'], [/[🐱😺😸🐈🦁🐯🦊]/u, 'cat'], [/[🤖⚙🛠💻🧑‍💻👾]/u, 'robot'], [/[🫧💧🧪🐸]/u, 'slime'],
 ];
@@ -31,17 +54,20 @@ export const SERVER_DEFAULT_COLOR = '#6366f1';
 export interface AvatarSource { id: string; avatar?: string; color?: string }
 
 export function creatureFor(a: AvatarSource): Creature {
-  // The server fills in 🤖 and #6366f1 when none were chosen: treat those as "not set".
+  // The server fills in 🤖 and #6366f1 when none were chosen: treat those as "not set" (= the default robot).
   const emoji = a.avatar && !a.avatar.startsWith('data:') && a.avatar !== SERVER_DEFAULT_AVATAR ? a.avatar : '';
-  const seed = hash(`${a.id}|${emoji}`);
-  const r = rng(seed);
   const forced = EMOJI_BODY.find(([re]) => re.test(emoji))?.[1];
-  const body = forced ?? BODY_TYPES[Math.floor(r() * BODY_TYPES.length)];
+  const isRobot = !emoji || forced === 'robot';
+  // Robots hash the id alone, so unset and 🤖 look the same; other creatures also hash the emoji.
+  const seed = isRobot ? mix(hash(a.id)) : hash(`${a.id}|${emoji}`);
+  const r = rng(seed);
+  const CREATURES = BODY_TYPES.filter((b) => b !== 'robot');
+  const body: BodyType = isRobot ? 'robot' : forced ?? CREATURES[Math.floor(r() * CREATURES.length)];
   const custom = a.color && /^#[0-9a-f]{6}$/i.test(a.color) && a.color.toLowerCase() !== SERVER_DEFAULT_COLOR ? hexToHsl(a.color) : null;
-  // Spread hues over a pleasant set rather than uniform random (avoids muddy olive/brown).
-  const HUES = [4, 22, 38, 95, 150, 172, 192, 210, 232, 262, 286, 318, 340];
-  const hue = custom && custom[1] > 15 ? custom[0] : HUES[Math.floor(r() * HUES.length)];
-  const sat = custom && custom[1] > 15 ? Math.max(45, Math.min(85, custom[1])) : 62 + r() * 18;
+  const own = custom && custom[1] > 15;
+  // Robot hue and saturation come straight from the hash bits (easy to port); creatures keep the seeded rng.
+  const hue = own ? custom[0] : isRobot ? HUES[(seed & 0xff) % HUES.length] : HUES[Math.floor(r() * HUES.length)];
+  const sat = own ? Math.max(45, Math.min(85, custom[1])) : isRobot ? 62 + field(seed, 5, 16) * 1.2 : 62 + r() * 18;
   const palette: Record<Role, string | null> = {
     '.': null,
     o: hsl(hue, sat * 0.6, 27),
@@ -54,7 +80,7 @@ export function creatureFor(a: AvatarSource): Creature {
     d: body === 'mushroom' ? '#f4ead7' : hsl(hue + 180, 55, 70),
     a: body === 'robot' ? hsl(hue + 160, 90, 62) : hsl(48, 95, 62),
   };
-  return { body, hue, palette, seed };
+  return { body, hue, palette, seed, ...(isRobot ? { robot: robotVariant(seed) } : {}) };
 }
 
 // ---- 12×12 sprites -------------------------------------------------------------------------------
@@ -136,16 +162,7 @@ export function bigSprite(c: Creature): Grid {
       break;
     }
     case 'robot': {
-      const head = (x: number, y: number) => x >= 1 && x <= 11 && y >= 3 && y <= 11 && !((x < 2 || x > 10) && (y < 4 || y > 10));
-      const ant = (x: number, y: number) => x >= 5.5 && x <= 6.5 && y >= 1 && y < 3;
-      g = shade(or(head, ant));
-      put(g, 5, 0, 'a'); put(g, 6, 0, 'a'); put(g, 5, 1, 'o'); put(g, 6, 1, 'o'); put(g, 5, 2, 'o'); put(g, 6, 2, 'o');
-      // visor
-      for (let x = 2; x <= 9; x++) for (let y = 5; y <= 7; y++) put(g, x, y, 'o');
-      put(g, 3, 6, 'a'); put(g, 4, 6, 'a'); put(g, 7, 6, 'a'); put(g, 8, 6, 'a');
-      if (look) { put(g, 4, 5, 'a'); put(g, 8, 5, 'a'); }
-      for (let x = 4; x <= 7; x++) put(g, x, 9, x % 2 ? 'l' : 's');
-      put(g, 0, 7, 's'); put(g, 11, 7, 's');
+      g = robotSprite(c.robot ?? robotVariant(c.seed), look);
       break;
     }
     case 'slime':
@@ -162,6 +179,53 @@ export function bigSprite(c: Creature): Grid {
   return g;
 }
 
+/** 12×12 robot: head shape, then antenna, eyes, mouth and ear axes drawn on top. */
+function robotSprite(v: RobotVariant, look: number): Grid {
+  const top = v.head === 'wide' ? 4 : 3;
+  const head: Mask = v.head === 'dome'
+    ? (x, y) => (y < 6.5 ? ell(6, 6.5, 5.2, 3.6)(x, y) : x >= 1 && x <= 11 && y <= 11 && !((x < 2 || x > 10) && y > 10))
+    : v.head === 'wide'
+      ? (x, y) => x >= 0.4 && x <= 11.6 && y >= 4 && y <= 11 && !((x < 1.4 || x > 10.6) && (y < 5 || y > 10))
+      : (x, y) => x >= 1 && x <= 11 && y >= 3 && y <= 11 && !((x < 2 || x > 10) && (y < 4 || y > 10));
+  const g = shade(head);
+  const stalk = (x: number) => { for (let y = 1; y < top; y++) put(g, x, y, 'o'); };
+  switch (v.antenna) {
+    case 'single': stalk(5); stalk(6); put(g, 5, 0, 'a'); put(g, 6, 0, 'a'); break;
+    case 'double': stalk(3); stalk(8); put(g, 3, 0, 'a'); put(g, 8, 0, 'a'); break;
+    case 'bent': stalk(6); put(g, 7, 1, 'o'); put(g, 8, 0, 'a'); put(g, 9, 0, 'a'); break;
+    case 'none': put(g, 5, top + 1, 'a'); put(g, 6, top + 1, 'a'); break;
+  }
+  const ey = 6;
+  switch (v.eyes) {
+    case 'visor':
+      for (let x = 2; x <= 9; x++) for (let y = ey - 1; y <= ey + 1; y++) put(g, x, y, 'o');
+      put(g, 3 + look, ey, 'a'); put(g, 4 + look, ey, 'a'); put(g, 6 + look, ey, 'a'); put(g, 7 + look, ey, 'a');
+      break;
+    case 'round':
+      for (const x of [3, 7]) { put(g, x, ey - 1, 'w'); put(g, x + 1, ey - 1, 'w'); put(g, x, ey, 'w'); put(g, x + 1, ey, 'w'); put(g, x + look, ey, 'p'); }
+      break;
+    case 'square':
+      for (const x of [2, 7]) for (let dx = 0; dx < 3; dx++) for (let dy = -1; dy <= 0; dy++) put(g, x + dx, ey + dy, dx === 1 && dy === 0 ? 'p' : 'a');
+      break;
+    case 'cyclops':
+      for (let x = 4; x <= 7; x++) for (let y = ey - 1; y <= ey + 1; y++) put(g, x, y, 'o');
+      put(g, 5, ey, 'a'); put(g, 6, ey, 'a'); put(g, 5 + look, ey - 1, 'w');
+      break;
+  }
+  const my = 9;
+  switch (v.mouth) {
+    case 'grille': for (let x = 4; x <= 7; x++) put(g, x, my, x % 2 ? 'l' : 's'); break;
+    case 'smile': put(g, 3, my - 1, 'p'); put(g, 8, my - 1, 'p'); for (let x = 4; x <= 7; x++) put(g, x, my, 'p'); break;
+    case 'flat': for (let x = 4; x <= 7; x++) put(g, x, my, 'o'); break;
+    case 'teeth': for (let x = 3; x <= 8; x++) put(g, x, my, x % 2 ? 'o' : 'w'); break;
+  }
+  if (v.head !== 'wide') {
+    if (v.ears === 'bolts') { put(g, 0, 7, 's'); put(g, 11, 7, 's'); }
+    if (v.ears === 'discs') for (let y = 6; y <= 8; y++) { put(g, 0, y, y === 7 ? 'a' : 's'); put(g, 11, y, y === 7 ? 'a' : 's'); }
+  } else if (v.ears !== 'none') { put(g, 0, 7, 'a'); put(g, 11, 7, 'a'); }
+  return g;
+}
+
 // ---- 6×4 icons (2 text rows) ---------------------------------------------------------------------
 const SMALL: Record<BodyType, string[]> = {
   blob: ['.bbbb.', 'bpbbpb', 'cbbbbc', '.s..s.'],
@@ -171,7 +235,17 @@ const SMALL: Record<BodyType, string[]> = {
   robot: ['..aa..', 'ssssss', 'sabbas', 'ssssss'],
   slime: ['..ll..', '.blbb.', 'bpbbpb', 'bbbbbb'],
 };
+const SMALL_ROBOT = {
+  antenna: { single: '..aa..', double: '.a..a.', bent: '...a.a', none: '......' },
+  head: { square: 'ssssss', dome: '.ssss.', wide: 'ssssss' },
+  eyes: { visor: 'saoaos', round: 'swbbws', square: 'sabbas', cyclops: 'sbaabs' },
+  mouth: { grille: 'slslss', smile: 'sbppbs', flat: 'ssooss', teeth: 'swowos' },
+} as const;
 export function smallSprite(c: Creature): Grid {
+  if (c.body === 'robot' && c.robot) {
+    const v = c.robot;
+    return [SMALL_ROBOT.antenna[v.antenna], SMALL_ROBOT.head[v.head], SMALL_ROBOT.eyes[v.eyes], SMALL_ROBOT.mouth[v.mouth]].map((row) => row.split('') as Role[]);
+  }
   return SMALL[c.body].map((row) => row.split('') as Role[]);
 }
 

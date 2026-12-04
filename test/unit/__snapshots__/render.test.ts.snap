@@ -5,17 +5,17 @@ exports[`render snapshots > approval overlay and inline approval bar 1`] = `
 │                                        │    ▄▄▄▀▀▄▄▄                                                                 │
 │  termBot                     2 unread  │   ██▀▀▀██▀▀█                                                   ● connected  │
 │                                        │  █▀▀██▀▀█▀▀▀█  Shopping ★                                                   │
-│      ▄▄▄▀▀▄▄▄           ▄▄▄▄▄▄         │     █▀▀▀▀█     Finds the best price  ⚠ 1 pending approval                   │
-│     ██▀▀▀██▀▀█        ▄▀█▀▀▀▀▀▀▄       │     █▀▀█▀▀     mock                                                         │
-│    █▀▀██▀▀█▀▀▀█       █▀▀███▀███       │     ▀▀▀▀▀▀                                                                  │
-│       █▀▀▀▀█          █▀██▀███▀█       │                                                                             │
-│       █▀▀█▀▀          ███▀▀▀▀███       │── 1 Chat ─ 2 Task ─ 3 Rout ─ 4 Memo ─ 5 Skil ─ 6 File ─ 7 Sett ─────────────│
-│       ▀▀▀▀▀▀          ▀▀▀▀▀▀▀▀▀▀       │                                                                             │
+│      ▄▄▄▀▀▄▄▄          ▄▄▄▀▀▄▄▄        │     █▀▀▀▀█     Finds the best price  ⚠ 1 pending approval                   │
+│     ██▀▀▀██▀▀█        ██▀▀▀██▀▀█       │     █▀▀█▀▀     mock                                                         │
+│    █▀▀██▀▀█▀▀▀█      █▀▀██▀▀█▀▀▀█      │     ▀▀▀▀▀▀                                                                  │
+│       █▀▀▀▀█            █▀▀▀▀█         │                                                                             │
+│       █▀▀█▀▀            █▀▀█▀▀         │── 1 Chat ─ 2 Task ─ 3 Rout ─ 4 Memo ─ 5 Skil ─ 6 File ─ 7 Sett ─────────────│
+│       ▀▀▀▀▀▀            ▀▀▀▀▀▀         │                                                                             │
 │    ⚠1 Shopping ★       Research        │  ───────────────────────────────── Today ─────────────────────────────────  │
 │                                        │                                                                             │
 │  PERSONAL ORGANIZATION                 │                                                              12:50 PM  You  │
-│  ▄▄▀▀▄▄ Calendar             12:00 PM  │                                    Find me an espresso machine under £400   │
-│  █▀▀▀▀█ Dentist ╭─ Pending approvals (1) ──────────────────────────────────────────────────────────╮                 │
+│  █▄▄▄▄█ Calendar             12:00 PM  │                                    Find me an espresso machine under £400   │
+│  ▀▀▀▀▀▀ Dentist ╭─ Pending approvals (1) ──────────────────────────────────────────────────────────╮                 │
 │                 │                                                                                  │ ✓ done · 1.2s   │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
@@ -44,17 +44,17 @@ exports[`render snapshots > ascii + no colour keeps the layout and uses no box o
 |                                        |    ########                                                                 |
 |  termBot                     2 unread  |   #+oo+%%oo#                                                   * connected  |
 |                                        |  ###%%oo%%###  Shopping *                                                   |
-|      ########           ######         |     #====#     Finds the best price                                         |
-|     #+oo+%%oo#        ##++++++##       |     #@o=@o     mock                                                         |
-|    ###%%oo%%###       #+@o%%@o%#       |     ######                                                                  |
-|       #====#          #*%%%%%%*#       |                                                                             |
-|       #@o=@o          #%%%@@%%%#       |-- 1 Chat - 2 Task - 3 Rout - 4 Memo - 5 Skil - 6 File - 7 Sett -------------|
-|       ######          ##########       |                                                                             |
+|      ########          ########        |     #====#     Finds the best price                                         |
+|     #+oo+%%oo#        #+oo+%%oo#       |     #@o=@o     mock                                                         |
+|    ###%%oo%%###      ###%%oo%%###      |     ######                                                                  |
+|       #====#            #====#         |                                                                             |
+|       #@o=@o            #@o=@o         |-- 1 Chat - 2 Task - 3 Rout - 4 Memo - 5 Skil - 6 File - 7 Sett -------------|
+|       ######            ######         |                                                                             |
 |     Shopping *         Research        |  --------------------------------- Today ---------------------------------  |
 |                                        |                                                                             |
 |  PERSONAL ORGANIZATION                 |                                                              12:50 PM  You  |
-|    ^^   Calendar             12:00 PM  |                                    Find me an espresso machine under £400   |
-|  %^%%^% Dentist moved to 14:30      ●  |                                                                             |
+|  %    % Calendar             12:00 PM  |                                    Find me an espresso machine under £400   |
+|   @**@  Dentist moved to 14:30      ●  |                                                                             |
 |                                        |   > > web_search  espresso under 400                        v done · 1.2s   |
 |                                        |                                                                             |
 |                                        |  Shopping  12:50 PM · grok-4                                                |
@@ -83,17 +83,17 @@ exports[`render snapshots > bot list only (nothing open) 1`] = `
 │                                        │                                                                             │
 │  termBot                     2 unread  │                                                                             │
 │                                        │                                                                             │
-│      ▄▄▄▀▀▄▄▄           ▄▄▄▄▄▄         │                                                                             │
-│     ██▀▀▀██▀▀█        ▄▀█▀▀▀▀▀▀▄       │                                                                             │
-│    █▀▀██▀▀█▀▀▀█       █▀▀███▀███       │                                                                             │
-│       █▀▀▀▀█          █▀██▀███▀█       │                                                                             │
-│       █▀▀█▀▀          ███▀▀▀▀███       │                                                                             │
-│       ▀▀▀▀▀▀          ▀▀▀▀▀▀▀▀▀▀       │                                                                             │
+│      ▄▄▄▀▀▄▄▄          ▄▄▄▀▀▄▄▄        │                                                                             │
+│     ██▀▀▀██▀▀█        ██▀▀▀██▀▀█       │                                                                             │
+│    █▀▀██▀▀█▀▀▀█      █▀▀██▀▀█▀▀▀█      │                                                                             │
+│       █▀▀▀▀█            █▀▀▀▀█         │                                                                             │
+│       █▀▀█▀▀            █▀▀█▀▀         │                                                                             │
+│       ▀▀▀▀▀▀            ▀▀▀▀▀▀         │                                                                             │
 │     Shopping  ★        Research        │                                                                             │
 │                                        │                                   ▄▄▄▄▄▄                                    │
 │  PERSONAL ORGANIZATION                 │                                 ▄▀█▀▀▀▀▀▀▄                                  │
-│  ▄▄▀▀▄▄ Calendar             12:00 PM  │                                 █▀█▀███▀██                                  │
-│  █▀▀▀▀█ Dentist moved to 14:30      ●  │                                 █▀██▀███▀█                                  │
+│  █▄▄▄▄█ Calendar             12:00 PM  │                                 █▀█▀███▀██                                  │
+│  ▀▀▀▀▀▀ Dentist moved to 14:30      ●  │                                 █▀██▀███▀█                                  │
 │                                        │                                 ███▀▀▀▀███                                  │
 │                                        │                                 ▀▀▀▀▀▀▀▀▀▀                                  │
 │                                        │                                                                             │
@@ -119,22 +119,22 @@ exports[`render snapshots > bot list only (nothing open) 1`] = `
 
 exports[`render snapshots > bot-to-bot cards: outgoing, incoming and reply 1`] = `
 "╭────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────╮
-│                                        │     ▄▄▄▄▄▄                                                                  │
-│  termBot                     2 unread  │   ▄▀█▀▀▀▀▀▀▄                                                   ● connected  │
-│                                        │   █▀▀███▀███   Research                                                     │
-│      ▄▄▄▀▀▄▄▄           ▄▄▄▄▄▄         │   █▀██▀███▀█   Research bot                                                 │
-│     ██▀▀▀██▀▀█        ▄▀█▀▀▀▀▀▀▄       │   ███▀▀▀▀███   mock                                                         │
-│    █▀▀██▀▀█▀▀▀█       █▀▀███▀███       │   ▀▀▀▀▀▀▀▀▀▀                                                                │
-│       █▀▀▀▀█          █▀██▀███▀█       │                                                                             │
-│       █▀▀█▀▀          ███▀▀▀▀███       │── 1 Chat ─ 2 Task ─ 3 Rout ─ 4 Memo ─ 5 Skil ─ 6 File ─ 7 Sett ─────────────│
-│       ▀▀▀▀▀▀          ▀▀▀▀▀▀▀▀▀▀       │                                                                             │
+│                                        │    ▄▄▄▀▀▄▄▄                                                                 │
+│  termBot                     2 unread  │   ██▀▀▀██▀▀█                                                   ● connected  │
+│                                        │  █▀▀██▀▀█▀▀▀█  Research                                                     │
+│      ▄▄▄▀▀▄▄▄          ▄▄▄▀▀▄▄▄        │     █▀▀▀▀█     Research bot                                                 │
+│     ██▀▀▀██▀▀█        ██▀▀▀██▀▀█       │     █▀▀█▀▀     mock                                                         │
+│    █▀▀██▀▀█▀▀▀█      █▀▀██▀▀█▀▀▀█      │     ▀▀▀▀▀▀                                                                  │
+│       █▀▀▀▀█            █▀▀▀▀█         │                                                                             │
+│       █▀▀█▀▀            █▀▀█▀▀         │── 1 Chat ─ 2 Task ─ 3 Rout ─ 4 Memo ─ 5 Skil ─ 6 File ─ 7 Sett ─────────────│
+│       ▀▀▀▀▀▀            ▀▀▀▀▀▀         │                                                                             │
 │     Shopping ★         Research        │  ───────────────────────────────── Today ─────────────────────────────────  │
 │                                        │                                                                             │
 │  PERSONAL ORGANIZATION                 │                                                              11:43 AM  You  │
-│  ▄▄▀▀▄▄ Calendar             12:00 PM  │                                           ask Shopping: cheapest Bambino?   │
-│  █▀▀▀▀█ Dentist moved to 14:30      ●  │                                                                             │
+│  █▄▄▄▄█ Calendar             12:00 PM  │                                           ask Shopping: cheapest Bambino?   │
+│  ▀▀▀▀▀▀ Dentist moved to 14:30      ●  │                                                                             │
 │                                        │  ▎ ▄▀██▀▄ Research → Shopping                         ✓ replied  12:59 PM   │
-│                                        │  ▎ █▀██▀█ cheapest Bambino?                                                 │
+│                                        │  ▎  █▀▀█  cheapest Bambino?                                                 │
 │                                        │  ▎        ▸ reply from Shopping  £279 at Currys                             │
 │                                        │  ▎                                                                          │
 │                                        │                                                                             │
@@ -202,15 +202,15 @@ exports[`render snapshots > command palette 1`] = `
 │                                        │                                                                             │
 │      ▄▄▄▀▀▄▄▄         ╭─ Commands ───────────────────────────────────────────────────────────╮                       │
 │     ██▀▀▀██▀▀█        │ ❯ res                                                                │                       │
-│    █▀▀██▀▀█▀▀▀█       │──────────────────────────────────────────────────────────────────────│                       │
+│    █▀▀██▀▀█▀▀▀█      █│──────────────────────────────────────────────────────────────────────│                       │
 │       █▀▀▀▀█          │                                                                      │                       │
 │       █▀▀█▀▀          │                                                                      │                       │
 │       ▀▀▀▀▀▀          │                                                                      │                       │
 │     Shopping  ★       │                                                                      │                       │
 │                       ╰───────────────────────────────────────── ↑↓ · enter run · esc close ─╯                       │
 │  PERSONAL ORGANIZATION                 │                                 ▄▀█▀▀▀▀▀▀▄                                  │
-│  ▄▄▀▀▄▄ Calendar             12:00 PM  │                                 █▀█▀███▀██                                  │
-│  █▀▀▀▀█ Dentist moved to 14:30      ●  │                                 █▀██▀███▀█                                  │
+│  █▄▄▄▄█ Calendar             12:00 PM  │                                 █▀█▀███▀██                                  │
+│  ▀▀▀▀▀▀ Dentist moved to 14:30      ●  │                                 █▀██▀███▀█                                  │
 │                                        │                                 ███▀▀▀▀███                                  │
 │                                        │                                 ▀▀▀▀▀▀▀▀▀▀                                  │
 │                                        │                                                                             │
@@ -248,8 +248,8 @@ exports[`render snapshots > help overlay 1`] = `
 │     Shopping │   tab         Next pane                                                                │────────────  │
 │              │   S-tab       Previous pane                                                            │              │
 │  PERSONAL ORG│   :           Command palette                                                          │2:50 PM  You  │
-│  ▄▄▀▀▄▄ Calen│   ?           This help                                                                │ under £400   │
-│  █▀▀▀▀█ Denti│   1–8         Chat, Tasks, Routines, Memory, Skills, Files, Settings, Identity         │              │
+│  █▄▄▄▄█ Calen│   ?           This help                                                                │ under £400   │
+│  ▀▀▀▀▀▀ Denti│   1–8         Chat, Tasks, Routines, Memory, Skills, Files, Settings, Identity         │              │
 │              │                                                                                        │done · 1.2s   │
 │              │ Bots list                                                                              │              │
 │              │   ↑↓ jk       Move                                                                     │              │
@@ -278,17 +278,17 @@ exports[`render snapshots > main view with grid, sections, unread and an open ch
 │                                        │    ▄▄▄▀▀▄▄▄                                                                 │
 │  termBot                     2 unread  │   ██▀▀▀██▀▀█                                                   ● connected  │
 │                                        │  █▀▀██▀▀█▀▀▀█  Shopping ★                                                   │
-│      ▄▄▄▀▀▄▄▄           ▄▄▄▄▄▄         │     █▀▀▀▀█     Finds the best price                                         │
-│     ██▀▀▀██▀▀█        ▄▀█▀▀▀▀▀▀▄       │     █▀▀█▀▀     mock                                                         │
-│    █▀▀██▀▀█▀▀▀█       █▀▀███▀███       │     ▀▀▀▀▀▀                                                                  │
-│       █▀▀▀▀█          █▀██▀███▀█       │                                                                             │
-│       █▀▀█▀▀          ███▀▀▀▀███       │── 1 Chat ─ 2 Task ─ 3 Rout ─ 4 Memo ─ 5 Skil ─ 6 File ─ 7 Sett ─────────────│
-│       ▀▀▀▀▀▀          ▀▀▀▀▀▀▀▀▀▀       │                                                                             │
+│      ▄▄▄▀▀▄▄▄          ▄▄▄▀▀▄▄▄        │     █▀▀▀▀█     Finds the best price                                         │
+│     ██▀▀▀██▀▀█        ██▀▀▀██▀▀█       │     █▀▀█▀▀     mock                                                         │
+│    █▀▀██▀▀█▀▀▀█      █▀▀██▀▀█▀▀▀█      │     ▀▀▀▀▀▀                                                                  │
+│       █▀▀▀▀█            █▀▀▀▀█         │                                                                             │
+│       █▀▀█▀▀            █▀▀█▀▀         │── 1 Chat ─ 2 Task ─ 3 Rout ─ 4 Memo ─ 5 Skil ─ 6 File ─ 7 Sett ─────────────│
+│       ▀▀▀▀▀▀            ▀▀▀▀▀▀         │                                                                             │
 │     Shopping ★         Research        │  ───────────────────────────────── Today ─────────────────────────────────  │
 │                                        │                                                                             │
 │  PERSONAL ORGANIZATION                 │                                                              12:50 PM  You  │
-│  ▄▄▀▀▄▄ Calendar             12:00 PM  │                                    Find me an espresso machine under £400   │
-│  █▀▀▀▀█ Dentist moved to 14:30      ●  │                                                                             │
+│  █▄▄▄▄█ Calendar             12:00 PM  │                                    Find me an espresso machine under £400   │
+│  ▀▀▀▀▀▀ Dentist moved to 14:30      ●  │                                                                             │
 │                                        │   ▸ ⌕ web_search  espresso under 400                        ✓ done · 1.2s   │
 │                                        │                                                                             │
 │                                        │  Shopping  12:50 PM · grok-4                                                │

@@ -4,7 +4,14 @@ import { wrap, lineWidth, clipLine } from '../../src/ui/wrap.js';
 import { THEMES } from '../../src/ui/theme.js';
 import { highlight } from '../../src/ui/highlight.js';
 import { shortWhen, toolSummary, previewOf, dur, bytes } from '../../src/ui/format.js';
-import { BODY_TYPES, bigSprite, creatureFor, renderSprite, smallSprite } from '../../src/ui/avatar.js';
+import { BODY_TYPES, bigSprite, creatureFor, hash, HUES, mix, renderSprite, ROBOT_AXES, robotVariant, smallSprite } from '../../src/ui/avatar.js';
+
+/** Independent FNV-1a (32-bit) over UTF-16 code units, as documented for the web app. */
+// Golden values for id 'abc' (FNV-1a 0x1a47e90b → fmix32 0x1cc93dbc): change only together with the web app.
+const GOLD = 0x1cc93dbc, GOLD_HUE = 192;
+const GOLD_ROBOT = { antenna: 'double', head: 'square', eyes: 'round', mouth: 'grille', ears: 'bolts' };
+const fmix = (h: number) => { h = (h ^ (h >>> 16)) >>> 0; h = Math.imul(h, 0x85ebca6b) >>> 0; h = (h ^ (h >>> 13)) >>> 0; h = Math.imul(h, 0xc2b2ae35) >>> 0; return (h ^ (h >>> 16)) >>> 0; };
+const fnv = (s: string) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h; };
 import type { Line } from '../../src/term/style.js';
 
 const text = (ls: Line[]) => ls.map((l) => l.map((s) => s.text).join('')).join('\n');
@@ -96,22 +103,53 @@ describe('avatars', () => {
     expect(a).toEqual(b);
     expect(JSON.stringify(bigSprite(a)) === JSON.stringify(bigSprite(c)) && a.hue === c.hue).toBe(false);
   });
-  it('ignore the server defaults (🤖, #6366f1) so unconfigured bots still look different', () => {
-    const ids = Array.from({ length: 30 }, (_, i) => `bot-${i}`);
-    const bodies = new Set(ids.map((id) => creatureFor({ id, avatar: '🤖', color: '#6366f1' }).body));
-    const hues = new Set(ids.map((id) => Math.round(creatureFor({ id, avatar: '🤖', color: '#6366f1' }).hue / 30)));
-    expect(bodies.size).toBeGreaterThan(2);
-    expect(hues.size).toBeGreaterThan(3);
+  it('every bot is a robot by default (unset, the server default 🤖, or 🤖), varied by its id', () => {
+    const ids = Array.from({ length: 60 }, (_, i) => `bot-${i}`);
+    const cs = ids.map((id) => creatureFor({ id, avatar: '🤖', color: '#6366f1' }));
+    expect(new Set(cs.map((c) => c.body))).toEqual(new Set(['robot']));
+    // unset and 🤖 are the same robot for the same id
+    for (const id of ids.slice(0, 10)) expect(creatureFor({ id })).toEqual(creatureFor({ id, avatar: '🤖', color: '#6366f1' }));
+    expect(new Set(cs.map((c) => c.hue)).size).toBeGreaterThan(6);
+    for (const axis of Object.keys(ROBOT_AXES) as (keyof typeof ROBOT_AXES)[]) {
+      expect(new Set(cs.map((c) => c.robot![axis])), axis).toEqual(new Set(ROBOT_AXES[axis]));
+    }
+    expect(new Set(cs.map((c) => JSON.stringify(bigSprite(c)))).size).toBeGreaterThan(40);
   });
-  it('map emoji to body types and honour custom colours', () => {
+  it('robot variation is a documented function of FNV-1a(id), so the web app can match it (docs/AVATARS.md)', () => {
+    const id = 'Wm3x9QpL2a';
+    expect(hash(id)).toBe(fnv(id));
+    const h = fmix(fnv(id));
+    expect(mix(hash(id))).toBe(h);
+    const c = creatureFor({ id });
+    expect(c.hue).toBe(HUES[(h & 0xff) % HUES.length]);
+    const f = (k: number, n: number) => ((h >>> (8 + 4 * k)) & 15) % n;
+    expect(c.robot).toEqual({ antenna: ROBOT_AXES.antenna[f(0, 4)], head: ROBOT_AXES.head[f(1, 3)], eyes: ROBOT_AXES.eyes[f(2, 4)], mouth: ROBOT_AXES.mouth[f(3, 4)], ears: ROBOT_AXES.ears[f(4, 3)] });
+    expect(HUES).toEqual([4, 22, 38, 95, 150, 172, 192, 210, 232, 262, 286, 318, 340]);
+    expect(hash('abc')).toBe(0x1a47e90b);
+    expect(mix(0x1a47e90b)).toBe(GOLD);
+    expect(creatureFor({ id: 'abc' }).robot).toEqual(GOLD_ROBOT);
+    expect(creatureFor({ id: 'abc' }).hue).toBe(GOLD_HUE);
+  });
+  it('only an explicit non-robot emoji picks another creature; robot-ish emoji stay robots', () => {
     expect(creatureFor({ id: 'q', avatar: '🍄' }).body).toBe('mushroom');
     expect(creatureFor({ id: 'q', avatar: '👻' }).body).toBe('ghost');
+    expect(creatureFor({ id: 'q', avatar: '🐱' }).body).toBe('cat');
+    expect(creatureFor({ id: 'q', avatar: '🫧' }).body).toBe('slime');
+    for (const e of ['💻', '👾', '⚙️']) expect(creatureFor({ id: 'q', avatar: e }).body).toBe('robot');
+    const others = new Set(Array.from({ length: 40 }, (_, i) => creatureFor({ id: `o${i}`, avatar: '🛍️' }).body));
+    expect(others.has('robot')).toBe(false);
+    expect(others.size).toBeGreaterThan(2);
+    expect(creatureFor({ id: 'q', avatar: '🛍️' }).robot).toBeUndefined();
+  });
+  it('honour custom colours', () => {
     const red = creatureFor({ id: 'q', color: '#ff0000' }).hue;
     expect(Math.min(red, 360 - red)).toBeLessThan(15);
+    expect(creatureFor({ id: 'q', color: '#ff0000' }).body).toBe('robot');
   });
   it('render every body type at both sizes in colour and ascii', () => {
-    for (let i = 0; i < 200; i++) {
-      const c = creatureFor({ id: `s${i}` });
+    const emoji = ['', '🍄', '👻', '🐱', '🫧', '🛍️'];
+    for (let i = 0; i < 300; i++) {
+      const c = creatureFor({ id: `s${i}`, avatar: emoji[i % emoji.length] });
       expect(BODY_TYPES).toContain(c.body);
       const big = renderSprite(bigSprite(c), c, { mode: 'color', bg: '#000000' });
       expect(big).toHaveLength(6);

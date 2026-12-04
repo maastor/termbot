@@ -9,7 +9,8 @@ settings stay on the server, so termBot and the web UI can be used side by side.
 
 ## Features
 
-- **Two panes like the mockup.** Pinned bots as big pixel avatars, sections with small sprites, previews,
+- **Two panes like the mockup.** Pinned bots as big pixel avatars (a robot by default, each one different;
+  🍄 👻 🐱 🫧 pick a creature), sections with small sprites, previews,
   times and unread dots on the left; the open chat on the right with a big header and a tab strip.
 - **Streaming chat.** Markdown (headings, lists, tables, quotes, links as OSC 8 hyperlinks), syntax-highlighted
   code, collapsible tool cards with status and timing, "↓ N more lines · end to jump down".

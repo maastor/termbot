@@ -130,9 +130,11 @@ Mouse (SGR 1006): wheel scrolls the pane under the pointer; click selects a bot 
 - Colour depth: `NO_COLOR`/`--no-color` → none; `COLORTERM=truecolor|24bit` → 24-bit; `*256color` → 256; else 16.
   All colours are hex in the theme and downgraded once in the output layer.
 - Themes: `navy` (default, mockup), `light`, `high-contrast`. `NO_COLOR` uses bold/inverse/underline only.
-- Pixel avatars: deterministic from `agent.id` (+ emoji, + `agent.color` as hue when set). 6 body types
-  (blob, mushroom, ghost, cat, robot, slime), palettes with highlight/shadow/outline, eyes, cheeks, spots,
-  antenna. 12×12 sprite → 12×6 cells with `▀▄`; small 4×4 → 4×2 cells. 16-colour: nearest ANSI. No colour
+- Pixel avatars: every bot is a 🤖 robot by default (unset avatar, the server's default 🤖, or 🤖 itself),
+  varied by `fmix32(FNV-1a(agent.id))`: hue from a fixed list plus antenna, head, eyes, mouth and ear axes
+  (algorithm in [docs/AVATARS.md](docs/AVATARS.md)). Only an explicit non-robot emoji picks another body
+  (🍄 mushroom, 👻 ghost, 🐱 cat, 🫧 slime, any other emoji a seeded blob/mushroom/ghost/cat/slime).
+  `agent.color` overrides the hue when set. 12×12 sprite → 12×6 cells with `▀▄`; small 4×4 → 4×2 cells. 16-colour: nearest ANSI. No colour
   or `--ascii`: shaded ASCII (`@%#*+=-`).
 - Markdown: `marked` lexer → styled spans → wrapping. Headings, bold/italic/strike, lists (nested, ordered,
   tasks), quotes, tables, hr, inline code, fenced code with highlight.js colours and a language label,

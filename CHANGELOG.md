@@ -5,6 +5,12 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- Avatars: 🤖 robot is the default for every bot (unset or 🤖), with hue, antenna, head, eyes, mouth and ear
+  bolts derived from the id hash, so no two bots look alike and the same id looks the same in the web app
+  (see `docs/AVATARS.md`). Only an explicit non-robot emoji (🍄 👻 🐱 🫧 or any other) picks another
+  creature. The edit dialog's hint now reads "🤖 default robot; 🍄 👻 🐱 🫧 pick a creature".
+
 ### Added
 - Bot identity, feature-detected (local-grokbot with `/api/templates`): the `8 Identity` view (files, sizes,
   exact system prompt, own/shared workspace), `$EDITOR` editing with the server's conflict check (merge in

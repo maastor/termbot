@@ -609,7 +609,7 @@ function agentForm(m: Model, ctx: Ctx, a?: Agent) {
   const fields = [
     field('name', 'Name', a?.name ?? '', { placeholder: 'e.g. Shopping' }),
     field('title', 'Title', a?.title ?? '', { placeholder: 'One line under the name', hint: 'optional' }),
-    field('avatar', 'Emoji', a?.avatar && !a.avatar.startsWith('data:') ? a.avatar : '', { hint: 'picks the creature: 🍄 👻 🐱 🤖 🫧, any other emoji = random', placeholder: '🤖' }),
+    field('avatar', 'Emoji', a?.avatar && !a.avatar.startsWith('data:') ? a.avatar : '', { hint: '🤖 default robot; 🍄 👻 🐱 🫧 pick a creature', placeholder: '🤖' }),
     field('section', 'Section', a ? m.local.sections[a.id] ?? '' : '', { hint: `local to this terminal · default ${DEFAULT_SECTION}`, placeholder: DEFAULT_SECTION }),
     field('systemPrompt', 'Instructions', a?.systemPrompt ?? '', { multiline: true, hint: '^j new line · ^o $EDITOR' }),
   ];
