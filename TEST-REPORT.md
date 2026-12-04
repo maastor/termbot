@@ -1,6 +1,6 @@
 # termBot test report
 
-Run on 2026-12-04 (Europe/London) on the Linux box, Node 24, against local-grokbot **main d2cfd8e** (mock provider, temporary `DATA_DIR`, random port), plus the layered-settings branch `feat/cli-providers` (35c2098) for the model/context/effort layers. Regenerate with `npm test` and `npm run test:integration` (add `TERMBOT_SERVER_DIR=<server checkout>`).
+Run on 2026-12-04 (Europe/London) on the Linux box (Node 24, Bun 1.4.4) against local-grokbot **main d2cfd8e** (mock provider, temporary `DATA_DIR`, random port). The model/context/effort layers were also run against the `feat/cli-providers` branch (35c2098). Regenerate: `npx vitest run --reporter=json --outputFile=.tmp/unit.json`, `TERMBOT_SERVER_DIR=<server> npx vitest run -c vitest.integration.config.ts --reporter=json --outputFile=.tmp/int-main.json`, then `python3 scripts/test-report.py`.
 
 ## Summary
 
@@ -11,27 +11,30 @@ Run on 2026-12-04 (Europe/London) on the Linux box, Node 24, against local-grokb
 | unit + snapshot | `test/unit/state.test.ts` | 20 | 0 | 0 |
 | unit + snapshot | `test/unit/term.test.ts` | 19 | 0 | 0 |
 | unit + snapshot | `test/unit/text.test.ts` | 16 | 0 | 0 |
-| unit + snapshot | `test/unit/update.test.ts` | 28 | 0 | 0 |
-| integration + e2e (main) | `test/e2e/b2b.test.ts` | 2 | 0 | 0 |
-| integration + e2e (main) | `test/e2e/install.test.ts` | 4 | 0 | 0 |
-| integration + e2e (main) | `test/e2e/keys.test.ts` | 19 | 0 | 0 |
-| integration + e2e (main) | `test/e2e/robust.test.ts` | 12 | 0 | 0 |
-| integration + e2e (main) | `test/e2e/scale.test.ts` | 2 | 0 | 0 |
-| integration + e2e (main) | `test/integration/server.test.ts` | 11 | 0 | 1 |
-| **total** | | **155** | **0** | **1** |
+| unit + snapshot | `test/unit/update.test.ts` | 30 | 0 | 0 |
+| integration + e2e | `test/e2e/b2b.test.ts` | 2 | 0 | 0 |
+| integration + e2e | `test/e2e/install.test.ts` | 4 | 0 | 0 |
+| integration + e2e | `test/e2e/installer.test.ts` | 2 | 0 | 0 |
+| integration + e2e | `test/e2e/keys.test.ts` | 19 | 0 | 0 |
+| integration + e2e | `test/e2e/robust.test.ts` | 12 | 0 | 0 |
+| integration + e2e | `test/e2e/scale.test.ts` | 2 | 0 | 0 |
+| integration + e2e | `test/integration/server.test.ts` | 11 | 0 | 1 |
+| **total** | | **159** | **0** | **1** |
 
-The one skip on main is the layered-settings integration test, which skips itself when the server has no `/api/llm/capabilities`. Against `feat/cli-providers` the integration suite, the key e2e suite and the bot-to-bot e2e suite pass in full (12 + 19 + 2) after two test fixes noted below.
+The one skip is the layered-settings integration test, which skips itself on servers without `/api/llm/capabilities` (main). Against `feat/cli-providers` the integration (12), key e2e (19) and bot-to-bot e2e (2) suites pass in full.
+
+The installer suite (`test/e2e/installer.test.ts`) builds the linux-x64 release archive with Bun, runs `install.sh` in a clean temporary HOME from it and from an `npm pack` tarball plus the server source, launches the installed `termbot` in a pty, checks that it starts the bundled server and connects, that `termbot server status` and `doctor` see it, that the server keeps running after termBot quits, that re-running upgrades in place (one PATH line, old server stopped, data kept) and that `--uninstall` removes `~/.termbot`, the PATH line and the server process. The real one-line command (`curl … install.sh | sh` from GitHub with a token) was also run by hand in a clean HOME: it took the source path (no release yet) and installed in ~9 s.
 
 ## Performance
 
-Measured by `test/e2e/scale.test.ts` with `--perf` (frame = model → frame → diff → write, in the real binary inside a pty, 140×40):
+Measured by `test/e2e/scale.test.ts` with `--perf` (model → frame → diff → write, real binary in a pty, 140×40):
 
 | Scenario | Frames | Avg | p50 | p95 | Slowest | Load |
 |---|---|---|---|---|---|---|
-| 120 bots (pins, sections, scrolling) | 16 | 7.26 ms | 7.11 ms | 13.84 ms | 13.84 ms | first paint 795 ms |
-| 10,000 messages, all loaded, scrolled | 168 | 11.3 ms | 7.07 ms | 26.33 ms | 38.92 ms | open 204 ms |
+| 120 bots | 17 | 7.14 ms | 6.93 ms | 10.73 ms | 10.73 ms | first paint 734 ms |
+| 10,000 messages, all loaded | 169 | 11.55 ms | 7.01 ms | 26.82 ms | 50.36 ms | open 253 ms |
 
-In-process: the first build of a 10k transcript is ~370 ms (once per width/theme), then ~3–5 ms a frame; streaming into a 10k chat is 15–45 ms a frame. Before the transcript memo a 10k chat cost ~550 ms per frame. The suite asserts p95 < 50 ms and open < 5 s.
+In-process: building a 10k transcript once is ~370 ms, then ~3–5 ms a frame; streaming into a 10k chat is 15–45 ms a frame (before the memo: ~550 ms a frame). The suite asserts p95 < 50 ms and open < 5 s.
 
 ## Every scenario
 
@@ -159,6 +162,8 @@ In-process: the first build of a 10k transcript is ~370 ms (once per width/theme
 - ✅ pass: closing memory view and going back to the list leaves `/` working
 - ✅ pass: an unbound alt+char acts as escape then that char
 - ✅ pass: bound alt keys keep their meaning
+- ✅ pass: offers installed CLIs first, disables missing ones, and sets the provider
+- ✅ pass: is skipped on servers without /api/cli, when a provider is ready, and when not a first run
 
 ### Integration and e2e (main d2cfd8e)
 
@@ -173,6 +178,11 @@ In-process: the first build of a 10k transcript is ~370 ms (once per width/theme
 - ✅ pass: --help and --version
 - ✅ pass: non-interactive start explains itself and exits 2; bad flags exit 2
 - ✅ pass: doctor fails without a server and passes with one
+
+**`test/e2e/installer.test.ts`**
+
+- ✅ pass: prebuilt binary archive: install, auto-start, connect, re-run, uninstall
+- ✅ pass: npm tarball + server source: install with Node, auto-start, connect, uninstall
 
 **`test/e2e/keys.test.ts`**
 
@@ -275,4 +285,4 @@ In-process: the first build of a 10k transcript is ~370 ms (once per width/theme
 - ✅ pass: reconnect: server restart gives a new boot, the client gets hello again and refetches
 - ✅ pass: headless app: the reducer loads everything, opens a chat and renders a streamed reply
 
-The two failures were test expectations, fixed in b07a334 and re-run green on the branch (keys 19/19, b2b 2/2): the model-settings test expected the old-server reason for disabled effort (the branch says "mock has no effort setting"), and the bot-to-bot test read the unread dot before the ping event arrived (it now waits up to 5 s).
+Those two failures were test expectations, fixed in b07a334 and re-run green on the branch (keys 19/19, b2b 2/2): the model-settings test expected the old-server reason for disabled effort, and the bot-to-bot test read the unread dot before the ping arrived.
