@@ -113,7 +113,7 @@ describe('log', () => {
     expect(line).not.toContain('Bearer z');
     expect(line).toContain('[redacted]');
     expect(JSON.parse(line).note.length).toBeLessThan(260);
-    expect(fs.statSync(f).mode & 0o077).toBe(0);
+    if (process.platform !== 'win32') expect(fs.statSync(f).mode & 0o077).toBe(0); // no POSIX modes on Windows
   });
 });
 
@@ -138,14 +138,17 @@ describe('cli parse', () => {
     expect(() => parse(['--bogus'], env())).toThrow();
   });
   it('puts files under XDG dirs or TERMBOT_HOME (old GROKBOT_TUI_HOME still read)', () => {
-    expect(paths({ TERMBOT_HOME: '/x' }).log).toBe('/x/termbot.log');
-    expect(paths({ GROKBOT_TUI_HOME: '/y' }).config).toBe('/y/config.json');
-    expect(paths({ TERMBOT_HOME: '/x', GROKBOT_TUI_HOME: '/y' }).config).toBe('/x/config.json');
-    expect(paths({ XDG_CONFIG_HOME: '/c', XDG_STATE_HOME: '/s', HOME: '/h' }).config).toBe('/c/termbot/config.json');
+    const at = (...p: string[]) => path.resolve(...p);
+    expect(paths({ TERMBOT_HOME: '/x' }).log).toBe(at('/x', 'termbot.log'));
+    expect(paths({ GROKBOT_TUI_HOME: '/y' }).config).toBe(at('/y', 'config.json'));
+    expect(paths({ TERMBOT_HOME: '/x', GROKBOT_TUI_HOME: '/y' }).config).toBe(at('/x', 'config.json'));
+    if (process.platform === 'win32') expect(paths({ APPDATA: at('/c'), LOCALAPPDATA: at('/s'), USERPROFILE: at('/h') }).config).toBe(at('/c', 'termbot', 'config.json'));
+    else expect(paths({ XDG_CONFIG_HOME: '/c', XDG_STATE_HOME: '/s', HOME: '/h' }).config).toBe('/c/termbot/config.json');
   });
   it('copies config and state from the old grokbot-tui folders once', () => {
     const h = tmp();
-    const env = { HOME: h, XDG_CONFIG_HOME: path.join(h, 'c'), XDG_STATE_HOME: path.join(h, 's') };
+    // XDG on Linux/macOS, APPDATA/LOCALAPPDATA on Windows
+    const env = { HOME: h, USERPROFILE: h, XDG_CONFIG_HOME: path.join(h, 'c'), XDG_STATE_HOME: path.join(h, 's'), APPDATA: path.join(h, 'c'), LOCALAPPDATA: path.join(h, 's') };
     fs.mkdirSync(path.join(h, 'c', 'grokbot-tui'), { recursive: true });
     fs.writeFileSync(path.join(h, 'c', 'grokbot-tui', 'config.json'), JSON.stringify({ version: 1, server: 'http://old:1' }));
     const r = parse([], { ...env, TERM: 'xterm', LANG: 'en_US.UTF-8' });
