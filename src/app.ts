@@ -32,6 +32,8 @@ export interface AppOpts {
   stdout?: NodeJS.WriteStream;
   /** Start the bundled server when discovery finds nothing; resolves to its URL. */
   autostart?: () => Promise<string>;
+  /** URL of the bundled server if it is already running and healthy (checked before discovery, so its port needn't be 7777–7787). */
+  bundled?: () => Promise<string | null>;
   /** Render statistics to the log every N frames (perf tests). */
   perf?: boolean;
 }
@@ -166,6 +168,8 @@ export async function runApp(o: AppOpts): Promise<number> {
     if (!url) {
       m.conn = { ...m.conn, state: 'discovering' };
       requestRender();
+      const running = await o.bundled?.().catch(() => null);
+      if (running) { log.info('bundled server running', { url: running }); connectTo(running); return; }
       const found = await discover();
       if (found) { log.info('discovered', { url: found }); connectTo(found); return; }
       if (o.autostart && !autostartTried) {

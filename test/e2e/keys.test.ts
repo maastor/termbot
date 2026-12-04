@@ -229,6 +229,8 @@ run('e2e: keymap and screens', () => {
     await p.type('Writing'); await p.keys(KEYS.enter);
     await p.waitFor('WRITING');
     await p.keys('n'); await p.waitFor('New bot');
+    // servers with bot identity offer templates first: Blank bot is the first row
+    if (p.screen().includes('start from a template')) { await p.keys(KEYS.enter); await p.waitGone('start from a template'); await p.waitFor('New bot'); }
     await p.type('Temp Bot'); await p.keys(KEYS.enter);
     await p.waitFor('Temp Bot');
     await p.keys(KEYS.esc, '/'); await p.type('Temp Bot'); await p.keys(KEYS.enter, KEYS.esc);

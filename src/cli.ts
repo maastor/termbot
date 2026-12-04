@@ -242,7 +242,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   process.on('uncaughtException', crash);
   process.on('unhandledRejection', crash);
   if (envVar(process.env, 'CRASH_TEST') === '1') setTimeout(() => { throw new Error('crash test (TERMBOT_CRASH_TEST=1)'); }, 800);
-  const code = await runApp({ cfg: p.cfg, configFile: p.configFile, stateFile: pp.state, caps: p.caps, log, url: p.url, firstRun: p.firstRun, perf: argv.includes('--perf'), autostart: p.autostart && bundledInstalled() ? () => startServer() : undefined });
+  const code = await runApp({ cfg: p.cfg, configFile: p.configFile, stateFile: pp.state, caps: p.caps, log, url: p.url, firstRun: p.firstRun, perf: argv.includes('--perf'), autostart: p.autostart && bundledInstalled() ? () => startServer() : undefined, bundled: async () => { const st = await serverStatus(); return st.running && st.healthy ? st.url ?? null : null; } });
   log.close();
   return code;
 }
