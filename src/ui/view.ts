@@ -290,7 +290,7 @@ function connLabel(m: Model): { text: string; color: string } {
   const a = ascii(m);
   switch (m.conn.state) {
     case 'online': return { text: `${a ? '*' : '●'} connected`, color: t.ok };
-    case 'retrying': case 'connecting': case 'discovering': {
+    case 'retrying': case 'connecting': case 'discovering': case 'starting': {
       const secs = m.conn.nextRetryAt ? Math.max(0, Math.ceil((m.conn.nextRetryAt - m.now) / 1000)) : 0;
       return { text: `${a ? 'o' : '◌'} reconnecting${secs ? ` in ${secs}s` : '…'}`, color: t.warn };
     }
@@ -496,7 +496,7 @@ function drawFooter(f: Frame, m: Model, L: Layout) {
 function connectionScreen(f: Frame, m: Model) {
   const t = m.theme;
   f.box({ x: 0, y: 0, w: m.cols, h: m.rows }, { fg: C(t.frame) }, { ascii: ascii(m) });
-  const ghost: Agent = { id: m.conn.state === 'incompatible' ? 'oops' : 'grok-bot-offline', name: '', title: '', description: '', systemPrompt: '', avatar: m.conn.state === 'connecting' || m.conn.state === 'discovering' ? '🤖' : '👻', color: '#86a8ff', createdAt: 0 };
+  const ghost: Agent = { id: m.conn.state === 'incompatible' ? 'oops' : 'grok-bot-offline', name: '', title: '', description: '', systemPrompt: '', avatar: m.conn.state === 'connecting' || m.conn.state === 'discovering' || m.conn.state === 'starting' ? '🤖' : '👻', color: '#86a8ff', createdAt: 0 };
   const sp = avatarLines(ghost, t.bg || '#000000', spriteMode(m)).big;
   const w = Math.min(76, m.cols - 6);
   const x = Math.floor((m.cols - w) / 2);
@@ -504,9 +504,10 @@ function connectionScreen(f: Frame, m: Model) {
   sp.forEach((l, i) => f.line(Math.floor(m.cols / 2) - 6, y + i, l, 12));
   y += 8;
   const say = (s: string, st: Style, center = true) => { for (const l of wrap([{ text: s, style: st }], w)) { f.line(center ? Math.floor((m.cols - lineWidth(l)) / 2) : x, y++, l, w); } };
-  const busy = m.conn.state === 'connecting' || m.conn.state === 'discovering';
+  const busy = m.conn.state === 'connecting' || m.conn.state === 'discovering' || m.conn.state === 'starting';
   if (busy) {
-    say(m.conn.state === 'discovering' ? 'Looking for local-grokbot on this computer…' : `Connecting to ${m.conn.url}…`, { fg: C(t.strong), bold: true });
+    say(m.conn.state === 'discovering' ? 'Looking for local-grokbot on this computer…' : m.conn.state === 'starting' ? 'Starting local-grokbot…' : `Connecting to ${m.conn.url}…`, { fg: C(t.strong), bold: true });
+    if (m.conn.state === 'starting') { y++; say('It keeps running in the background for the web UI. termbot server stop stops it.', { fg: C(t.dim) }); }
     return;
   }
   if (m.conn.state === 'incompatible') {

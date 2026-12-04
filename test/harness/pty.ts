@@ -1,3 +1,4 @@
+import os from 'node:os';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
@@ -35,7 +36,7 @@ export class Pty {
     this.term.loadAddon(new Unicode11Addon());
     this.term.unicode.activeVersion = '11';
     const cmd = o.cmd ?? ['node', path.join(ROOT, 'bin/termbot.js'), ...(o.args ?? [])];
-    const env: Record<string, string> = { ...process.env as Record<string, string>, TERM: 'xterm-256color', COLORTERM: 'truecolor', LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', TERMBOT_NO_UPDATE_CHECK: '1' };
+    const env: Record<string, string> = { ...process.env as Record<string, string>, TERM: 'xterm-256color', COLORTERM: 'truecolor', LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', TERMBOT_NO_UPDATE_CHECK: '1', TERMBOT_ROOT: path.join(os.tmpdir(), 'termbot-no-install') };
     delete env.NO_COLOR; delete env.FORCE_COLOR;
     for (const [k, v] of Object.entries(o.env ?? {})) { if (v === undefined) delete env[k]; else env[k] = v; }
     this.proc = spawn('python3', [path.join(HERE, 'ptyhost.py'), String(this.cols), String(this.rows), ...cmd], { env, stdio: ['pipe', 'pipe', 'inherit'] });

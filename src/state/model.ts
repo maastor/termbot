@@ -31,7 +31,7 @@ export type Overlay =
   | { kind: 'picker'; title: string; items: { label: string; hint?: string; value: string; disabled?: string }[]; idx: number; pick: (v: string) => void; note?: string }
   | { kind: 'detail'; title: string; text: string; markdown?: boolean; scroll: number };
 
-export type ConnState = 'discovering' | 'connecting' | 'online' | 'retrying' | 'offline' | 'incompatible';
+export type ConnState = 'discovering' | 'starting' | 'connecting' | 'online' | 'retrying' | 'offline' | 'incompatible';
 export interface Conn { state: ConnState; attempt: number; error?: string; health?: Health; everOnline: boolean; nextRetryAt?: number; url: string }
 
 export interface Panels {

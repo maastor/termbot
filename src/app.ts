@@ -30,6 +30,8 @@ export interface AppOpts {
   firstRun: boolean;
   stdin?: NodeJS.ReadStream;
   stdout?: NodeJS.WriteStream;
+  /** Start the bundled server when discovery finds nothing; resolves to its URL. */
+  autostart?: () => Promise<string>;
   /** Render statistics to the log every N frames (perf tests). */
   perf?: boolean;
 }
@@ -62,6 +64,7 @@ export async function runApp(o: AppOpts): Promise<number> {
   let stream: EventStream | null = null;
   let healthTimer: NodeJS.Timeout | null = null;
   let healthAttempt = 0;
+  let autostartTried = false;
   let exitCode = 0;
   let finished: (code: number) => void = () => {};
   const done = new Promise<number>((r) => { finished = r; });
@@ -165,6 +168,21 @@ export async function runApp(o: AppOpts): Promise<number> {
       requestRender();
       const found = await discover();
       if (found) { log.info('discovered', { url: found }); connectTo(found); return; }
+      if (o.autostart && !autostartTried) {
+        autostartTried = true;
+        m.conn = { ...m.conn, state: 'starting' };
+        requestRender();
+        try {
+          const started = await o.autostart();
+          log.info('autostarted server', { url: started });
+          connectTo(started);
+          return;
+        } catch (e) {
+          log.error('autostart failed', { err: e as Error });
+          m.conn = { ...m.conn, url: DEFAULT_URL };
+          return scheduleHealth(new ApiError(0, 'offline', `Couldn't start the bundled server: ${(e as Error).message}`));
+        }
+      }
       m.conn = { ...m.conn, url: DEFAULT_URL };
       return scheduleHealth(new ApiError(0, 'offline', `No server found on 127.0.0.1:7777–7787.`));
     }
