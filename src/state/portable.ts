@@ -27,7 +27,7 @@ export function planLines(plan: Record<string, any> | undefined): string[] {
   if (!plan || typeof plan !== 'object') return [];
   const out: string[] = [];
   for (const [k, v] of Object.entries(plan)) {
-    if (v === null || v === undefined || v === '' || v === false) continue;
+    if (v === null || v === undefined || v === '' || v === false || v === 0 || (Array.isArray(v) && !v.length)) continue;
     const label = k.replace(/([A-Z])/g, ' $1').toLowerCase();
     if (Array.isArray(v)) out.push(`${label}: ${v.length}${v.length && v.length <= 6 ? ` (${v.map((x) => (typeof x === 'string' ? x : x?.name ?? '?')).join(', ')})` : ''}`);
     else if (typeof v === 'object') out.push(`${label}: ${Object.entries(v).map(([a, b]) => `${a} ${b}`).join(', ')}`);
