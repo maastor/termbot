@@ -249,7 +249,9 @@ export function onHello(m: Model, h: Hello, reconnect: boolean, ctx: Ctx) {
   ctx.log.info('hello', { replay: h.replay, reconnect });
 }
 
-type CliInfo = { id: string; label?: string; installed?: boolean; auth?: { signedIn?: boolean; loggedIn?: boolean; method?: string } };
+/** One entry of GET /api/cli. auth.state: subscription | api_key | token | login | logged_out | unknown. */
+type CliInfo = { id: string; label?: string; installed?: boolean; install?: string; login?: string; auth?: { state?: string; detail?: string } };
+const signedOut = (c: CliInfo) => c.auth?.state === 'logged_out';
 
 /**
  * First run: if the server has no working provider yet, offer the coding-agent CLIs it detected
@@ -266,10 +268,11 @@ export function onboard(m: Model, ctx: Ctx) {
     const done = () => { m.local.onboarded = true; ctx.persist(); };
     if (ready) return done();
     const items: { label: string; value: string; hint?: string; disabled?: string }[] = [];
-    const sorted = [...cl.clis].sort((a, b) => Number(!!b.installed) - Number(!!a.installed));
+    // installed and signed in first, then installed but signed out, then the missing ones (disabled)
+    const rank = (c: CliInfo) => (c.installed ? (signedOut(c) ? 1 : 0) : 2);
+    const sorted = [...cl.clis].sort((a, b) => rank(a) - rank(b));
     for (const c of sorted) {
-      const signed = c.auth?.signedIn ?? c.auth?.loggedIn;
-      items.push({ label: c.label ?? c.id, value: c.id, hint: c.installed ? (signed === false ? 'installed · sign in first' : 'installed') : undefined, disabled: c.installed ? undefined : 'not installed' });
+      items.push({ label: c.label ?? c.id, value: c.id, hint: c.installed ? (signedOut(c) ? 'installed · sign in first' : c.auth?.state === 'api_key' ? 'installed · API key' : 'installed') : undefined, disabled: c.installed ? undefined : 'not installed' });
     }
     items.push({ label: 'Mock (offline demo, no AI)', value: 'mock', hint: def === 'mock' ? 'current' : '' });
     items.push({ label: 'Decide later', value: '' });
@@ -280,7 +283,8 @@ export function onboard(m: Model, ctx: Ctx) {
         done();
         if (!v) return;
         const model = (pv.providers.find((p) => p.id === v) as { staticModels?: string[] } | undefined)?.staticModels?.[0] ?? '';
-        run(ctx, ctx.api.putSettings({ provider: v, model }), (m) => { toast(m, v === 'mock' ? 'Using the mock provider.' : `Your bots now use ${items.find((i) => i.value === v)?.label}.`, 'ok'); for (const id of Object.keys(m.runSettings)) loadRun(m, id, ctx); });
+        const cli = (cl.clis ?? []).find((c) => c.id === v);
+        run(ctx, ctx.api.putSettings({ provider: v, model }), (m) => { toast(m, v === 'mock' ? 'Using the mock provider.' : cli && signedOut(cli) ? `Your bots now use ${cli.label ?? v}. Sign in first: ${cli.login ?? 'see 7 Settings'}` : `Your bots now use ${items.find((i) => i.value === v)?.label}.`, 'ok'); for (const id of Object.keys(m.runSettings)) loadRun(m, id, ctx); });
       } });
   }, () => {});
 }
@@ -692,7 +696,7 @@ function putLlm(m: Model, a: Agent, body: Record<string, unknown>, ctx: Ctx, msg
 function pickModel(m: Model, a: Agent, ctx: Ctx) {
   const r = needRun(m, a, ctx, (r) => r.modelSupported, 'The model');
   if (!r) return;
-  const clis = r.layered ? ctx.api.get<{ clis?: { id: string; installed?: boolean; install?: string; auth?: { signedIn?: boolean; loggedIn?: boolean } }[] }>('/api/cli').catch(() => ({ clis: [] })) : Promise.resolve({ clis: [] });
+  const clis = r.layered ? ctx.api.get<{ clis?: { id: string; installed?: boolean; install?: string; auth?: { state?: string } }[] }>('/api/cli').catch(() => ({ clis: [] })) : Promise.resolve({ clis: [] });
   run(ctx, Promise.all([ctx.api.providers(), clis]), (m, [pv, cl]) => {
     const provs = pv.providers ?? [];
     const cliById = new Map((cl.clis ?? []).map((c) => [c.id, c]));

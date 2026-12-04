@@ -265,8 +265,30 @@ describe('ESC glued to the next key (regression: "\\x1b/" in one read became alt
 });
 
 describe('first-run onboarding (pick a CLI provider)', () => {
+  it('moves with the arrow keys, tells a signed-out CLI how to sign in, and mock/decide-later work', async () => {
+    const clis2 = { clis: [{ id: 'claude-code', label: 'Claude Code', installed: true, auth: { state: 'logged_out' }, login: 'claude  (then type /login)' }] };
+    const prov = { providers: [{ id: 'mock', kind: 'mock', staticModels: ['mock'] }, { id: 'claude-code', label: 'Claude Code', kind: 'cli', staticModels: ['sonnet'] }], default: { provider: 'mock', model: 'mock' } };
+    const open = async (keys: string[]) => {
+      let m!: Model;
+      m = onlineModel([A], {}); m.firstRun = true; m.conn.everOnline = false;
+      const ctx = fakeCtx(() => m, { providers: prov, get: () => clis2, putSettings: {} });
+      onHello(m, { bootId: 'b', running: [], approvals: [], replay: 'exact' } as never, false, ctx);
+      await settle(ctx);
+      for (const k of keys) update(m, { type: 'key', key: K(k) }, ctx);
+      await settle(ctx);
+      return { m, ctx };
+    };
+    let r = await open(['down', 'enter']); // → Mock
+    expect(r.ctx.calls.find((c) => c.name === 'putSettings')?.args[0]).toEqual({ provider: 'mock', model: 'mock' });
+    r = await open(['down', 'down', 'enter']); // → Decide later: nothing is changed, but it isn't asked again
+    expect(r.ctx.calls.some((c) => c.name === 'putSettings')).toBe(false);
+    expect(r.m.local.onboarded).toBe(true);
+    r = await open(['down', 'up', 'enter']); // down then up lands on Claude Code again
+    expect(r.ctx.calls.find((c) => c.name === 'putSettings')?.args[0]).toEqual({ provider: 'claude-code', model: 'sonnet' });
+    expect(r.m.toast?.text).toMatch(/Sign in first: claude {2}\(then type \/login\)/);
+  });
   const providers = { providers: [{ id: 'mock', label: 'Mock', kind: 'mock', staticModels: ['mock'] }, { id: 'claude-code', label: 'Claude Code', kind: 'cli', staticModels: ['sonnet'] }, { id: 'codex', label: 'Codex CLI', kind: 'cli', staticModels: [] }], default: { provider: 'mock', model: 'mock' } };
-  const clis = { clis: [{ id: 'codex', label: 'Codex CLI', installed: false }, { id: 'claude-code', label: 'Claude Code', installed: true, auth: { signedIn: true } }] };
+  const clis = { clis: [{ id: 'codex', label: 'Codex CLI', installed: false }, { id: 'claude-code', label: 'Claude Code', installed: true, auth: { state: 'subscription', detail: 'Claude Max' } }, { id: 'cursor', label: 'Cursor CLI', installed: true, login: 'cursor-agent login', auth: { state: 'logged_out', detail: 'Not logged in' } }] };
   const hello = { bootId: 'b', running: [], approvals: [], replay: 'exact' };
   it('offers installed CLIs first, disables missing ones, and sets the provider', async () => {
     let m!: Model;
@@ -277,9 +299,11 @@ describe('first-run onboarding (pick a CLI provider)', () => {
     await settle(ctx);
     const o = m.overlays.at(-1) as { kind: string; items: { label: string; value: string; disabled?: string }[]; note?: string };
     expect(o.kind).toBe('picker');
-    expect(o.items.map((i) => i.value)).toEqual(['claude-code', 'codex', 'mock', '']);
-    expect(o.items[1].disabled).toBe('not installed');
-    expect(o.note).toMatch(/Found 1 coding-agent CLI/);
+    // installed + signed in, installed but signed out, then the missing one (disabled), mock, decide later
+    expect(o.items.map((i) => i.value)).toEqual(['claude-code', 'cursor', 'codex', 'mock', '']);
+    expect(o.items.map((i) => i.hint)).toEqual(['installed', 'installed · sign in first', undefined, 'current', undefined]);
+    expect(o.items[2].disabled).toBe('not installed');
+    expect(o.note).toMatch(/Found 2 coding-agent CLIs/);
     update(m, { type: 'key', key: K('enter') }, ctx);
     await settle(ctx);
     expect(ctx.calls.find((c) => c.name === 'putSettings')?.args[0]).toEqual({ provider: 'claude-code', model: 'sonnet' });
