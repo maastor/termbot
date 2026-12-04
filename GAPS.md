@@ -58,8 +58,12 @@ What termBot doesn't do yet, or does differently from the mockup and the web UI.
   connection requests list; per-bot messaging settings. Use the web app for those.
 - **Answering a bot's question** is a normal message in the asked bot's chat (`Q` prefills it); termBot doesn't
   call `answer_agent` itself.
-- **Unverified against a real server** until `feat/messaging` and `feat/approvals` land on Maestro main: the
-  tests use a fake (`test/harness/fake-maestro.ts`) built from the specs.
+- **Verified against Maestro `fde81e9`** (`test/e2e/maestro-real.test.ts`: a real bot-to-bot chain, work thread,
+  cancel, level line, allow once, always allow, answered-approval 404). The fake (`test/harness/fake-maestro.ts`)
+  still covers what the mock provider can't produce (bursts, always-ask kinds, digests).
+- **The target's own chat no longer shows who asked.** On servers with bot messaging v2 the incoming card lives in
+  the work thread, so termBot shows it in the chains view (`C`, then `t`); the target's bot row still gets the
+  unread dot.
 
 ## Not planned
 

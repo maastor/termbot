@@ -109,7 +109,10 @@ run('integration: real server', () => {
     expect(list?.messages.some((x) => x.id === rec.id)).toBe(true);
     const fromMsgs = (await api.page(from.id, { limit: 50 })).messages;
     expect(fromMsgs.find((m) => m.id === rec.senderMessageId)?.name).toBe('send_to_agent');
-    const toMsgs = (await api.page(to.id, { limit: 50 })).messages;
+    // bot messaging v2: the incoming card lives in the work thread (agentmsg:<chain>:<target>), not the target's main chat
+    const v2 = ((await api.health()) as { features?: string[] }).features?.includes('bot-messaging-v2');
+    const wt = v2 ? await api.threadMessages(rec.workThreadId) : null;
+    const toMsgs = v2 ? (Array.isArray(wt) ? wt : wt!.messages) : (await api.page(to.id, { limit: 50 })).messages;
     expect(toMsgs.some((m) => m.meta?.kind === 'agent_message' && m.meta.fromAgentId === from.id)).toBe(true);
     const unread = await api.agentUnread();
     expect(unread[to.id]).toBeGreaterThan(0);

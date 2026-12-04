@@ -118,10 +118,14 @@ export class FakeMaestro {
       const id = decodeURIComponent(old[1]); this.oldRoute.push({ id, approved: !!input().approved }); this.approvals = this.approvals.filter((a) => a.id !== id);
       return this.json(res, 200, { ok: true });
     }
+    // A disabled feature must look like an older server: no flag, and 404 on its endpoints (so probes fail too)
+    if (!msg && (/^\/api\/agent-messages\/(chains|[^/]+\/cancel)/.test(p) || /^\/api\/agents\/[^/]+\/mailbox$/.test(p))) return this.json(res, 404, { error: 'Not found' });
+    if (!apr && (p === '/api/approvals/policy' || p === '/api/approvals/bulk' || /^\/api\/approvals\/[^/]+\/decide$/.test(p))) return this.json(res, 404, { error: 'Not found' });
+    if (p === '/api/capabilities') return this.json(res, 404, { error: 'Not found' });
     // proxy the rest
     const up = await fetch(this.upstream + req.url, { method: req.method, headers: Object.fromEntries(Object.entries(req.headers).filter(([k]) => !['host', 'connection', 'content-length'].includes(k)) as [string, string][]), body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body }).catch(() => null);
     if (!up) { res.writeHead(502); res.end(); return; }
-    if (p === '/api/health' && up.ok) { const j: any = await up.json(); return this.json(res, 200, { ...j, features: [...(j.features ?? []), ...this.features] }); }
+    if (p === '/api/health' && up.ok) { const j: any = await up.json(); return this.json(res, 200, { ...j, features: [...(j.features ?? []).filter((x: string) => x !== 'bot-messaging-v2' && x !== 'approval-policy'), ...this.features] }); }
     const headers: Record<string, string> = {};
     up.headers.forEach((v, k) => { if (!['content-encoding', 'content-length', 'transfer-encoding', 'connection'].includes(k)) headers[k] = v; });
     res.writeHead(up.status, headers);

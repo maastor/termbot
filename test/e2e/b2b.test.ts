@@ -31,8 +31,19 @@ run('e2e: bot-to-bot', () => {
       expect(p.screen()).toContain('▾ reply from Shopping');
       await p.keys(KEYS.esc, '/'); await p.type('Shopping'); await p.keys(KEYS.enter);
       await p.waitFor('Message Shopping');
-      await p.waitFor('Research → Shopping');
-      await p.waitFor('find the cheapest kettle');
+      // bot messaging v2 servers keep the incoming card in the work thread (read it with C → t); older ones show it here
+      const v2 = ((await L.api('GET', '/api/health')) as { features?: string[] }).features?.includes('bot-messaging-v2');
+      if (v2) {
+        await p.keys(KEYS.esc); await p.type('C');
+        await p.waitFor('Bot chains');
+        await p.keys(KEYS.enter); await p.waitFor('Bot chain');
+        await p.waitFor('Research → Shopping');
+        await p.type('t');
+        await p.waitFor('find the cheapest kettle');
+      } else {
+        await p.waitFor('Research → Shopping');
+        await p.waitFor('find the cheapest kettle');
+      }
     } finally { await L.done(); }
   });
 

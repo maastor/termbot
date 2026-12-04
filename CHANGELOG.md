@@ -15,6 +15,11 @@ project uses [Semantic Versioning](https://semver.org/).
   (see `docs/AVATARS.md`). Only an explicit non-robot emoji (🍄 👻 🐱 🫧 or any other) picks another
   creature. The edit dialog's hint now reads "🤖 default robot; 🍄 👻 🐱 🫧 pick a creature".
 
+### Changed (verified against Maestro `fde81e9`)
+- `server.pin` is Maestro `fde81e9` (browser takeover, bot messaging v2 and approval levels on main).
+- On bot messaging v2 servers the incoming bot-to-bot card is in the work thread, not the target's chat: read it
+  with `C` then `t`. Tests that expected it in the target's chat now check the work thread on such servers.
+
 ### Added
 - Bot messaging v2, feature-detected (`bot-messaging-v2` in `/api/health` features; falls back to
   `/api/capabilities`, then a probe of `/api/agent-messages/chains`; `TERMBOT_MESSAGING=1|0` overrides): `C`
