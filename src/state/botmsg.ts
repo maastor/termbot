@@ -10,7 +10,7 @@ import type { Model } from './model.js';
 import type { Key } from '../term/input.js';
 import { agentById, errText, openAgent, run, toast, type Ctx } from './update.js';
 
-export const MESSAGING_FLAGS = ['bot-messaging-v2', 'agent-messaging-v2', 'bot-messaging'];
+export const MESSAGING_FLAGS = ['bot-messaging-v2'];
 
 export function advertisesMessaging(x: unknown): boolean {
   if (!x || typeof x !== 'object') return false;

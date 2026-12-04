@@ -178,6 +178,19 @@ Compose in $VISUAL / $EDITOR.
 .TP
 .B ^x
 Attach an image (PNG, JPEG, GIF, WebP, up to 8 MB).
+.SS Bot chains and approval levels (servers that advertise them)
+.TP
+.B C
+Bot chains: who asked whom, as a tree. In the view: \fBx\fR cancels (with everything it caused), \fBt\fR reads the work thread, \fBa\fR answers a clarifying question, \fBg\fR goes to the bot, \fBr\fR refreshes.
+.TP
+.BR x ", " Q
+In a chat: cancel the selected bot message; answer a bot that is waiting on a question.
+.TP
+.BR A ", " g
+On an approval card: always allow for this bot, or for every bot. Always\-ask kinds are only allowed once.
+.TP
+.BR Y ", " N
+Allow or deny every pending approval of the same bot and tool. In the approvals list, \fBB\fR and \fBD\fR decide everything.
 .SS Browser takeover (servers that advertise it)
 .TP
 .BR o ", " h ", " v ", " c
@@ -217,6 +230,12 @@ Force OSC 8 links on inside tmux.
 .TP
 .B TERMBOT_GRAPHICS
 Live browser view renderer: kitty, iterm, sixel, halfblock or ascii (default: detected).
+.TP
+.B TERMBOT_MESSAGING
+1 or 0 forces bot chains on or off (default: \fBbot\-messaging\-v2\fR in /api/health, else a probe).
+.TP
+.B TERMBOT_APPROVALS
+1 or 0 forces approval levels on or off (default: \fBapproval\-policy\fR in /api/health, else a probe).
 .TP
 .B TERMBOT_TAKEOVER
 1 or 0 forces browser takeover on or off (default: what the server advertises).

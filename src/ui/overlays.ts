@@ -155,7 +155,7 @@ function approvals(f: Frame, m: Model, idx: number) {
     const ag = sel0?.kind === 'approval' ? sel0.a.agentId : null;
     const lvl = ag ? policyLine(m, ag) : null;
     const dg = m.approvals.length > 1 ? `${m.approvals.length} waiting · ${digestOf(m)}` : '';
-    const line = [dg, lvl ? `${ascii(m) ? '' : '🛡 '}${lvl}` : ''].filter(Boolean).join('   ·   ');
+    const line = [dg, lvl ? lvl : ''].filter(Boolean).join('   ·   ');
     if (line) f.text(r.x + 3, r.y + 1, truncate(line, r.w - 6), { fg: C(t.dim), bg });
   }
   const per = 4;
@@ -173,8 +173,8 @@ function approvals(f: Frame, m: Model, idx: number) {
     if (it.kind === 'approval') {
       const a = it.a;
       const where = a.taskId ? ' · background task' : a.routineRunId ? ' · routine' : '';
-      f.line(r.x + 10, y, [{ text: agent?.name ?? 'Unknown bot', style: { ...st, bold: true } }, { text: `  wants to use ${a.tool}${where}`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }], r.w - 22);
       const exp = `expires ${ago(a.expiresAt, m.now)}`;
+      f.line(r.x + 10, y, clipLine([{ text: agent?.name ?? 'Unknown bot', style: { ...st, bold: true } }, { text: `  wants to use ${a.tool}${where}`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }], Math.max(10, r.w - 10 - width(exp) - 6)), r.w);
       f.text(r.x + r.w - width(exp) - 3, y, exp, { ...st, fg: sel ? st.fg : C(t.faint) });
       f.text(r.x + 10, y + 1, truncate(summaryOf(a), r.w - 13), { ...st, fg: sel ? st.fg : C(t.warn) });
       f.text(r.x + 10, y + 2, truncate(a.kinds?.length ? `always asks: ${kindsText(a)}${a.reason ? ` · ${a.reason}` : ''}` : a.reason || '', r.w - 13), { ...st, fg: sel ? st.fg : C(a.kinds?.length ? t.warn : t.dim) });
@@ -228,7 +228,7 @@ function chains(f: Frame, m: Model, o: Extract<Overlay, { kind: 'chains' }>) {
   const name = (id: string) => m.agents.find((a) => a.id === id)?.name ?? 'a bot';
   const r = overlayRect(m, 100, Math.min(m.rows - 2, 26));
   const detail = !!o.chain;
-  const bg = panel(f, m, r, detail ? 'Bot chain' : 'Bot chains', detail ? 'x cancel · t work thread · a answer · g go to bot · r refresh · esc back' : 'enter open · r refresh · esc close', t.accent2);
+  const bg = panel(f, m, r, detail ? 'Bot chain' : 'Bot chains', detail ? 'x cancel · t thread · a answer · g bot · esc back' : 'enter open · r refresh · esc close', t.accent2);
   const inner = r.w - 6;
   if (o.error) { f.text(r.x + 3, r.y + 2, truncate(o.error, inner), { fg: C(t.err), bg }); return; }
   const rows = detail ? o.chain!.messages : o.chains;

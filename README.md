@@ -27,6 +27,11 @@ settings stay on the server, so termBot and the web UI can be used side by side.
   type badges (fact, preference, workstream, journal) with `f` / `v` filters, `t` to retype and `s` to move it
   between the bot and shared. Skills show the bot's own beside shared ones (`space` switches a shared one off
   for this bot). `n` starts a new bot from a template.
+- **Bot chains and approval levels** (servers that have them): `C` shows who asked whom as a tree, with
+  priority and question badges, cancel (`x`), the work thread (`t`) and answering clarifying questions
+  (`Q` in the chat). Approval cards show the level in effect and offer *always allow* for this bot (`A`) or
+  every bot (`g`), plus bulk allow/deny for a digest. Both switch on by themselves and stay hidden on older
+  servers; `TERMBOT_MESSAGING` and `TERMBOT_APPROVALS` (1/0) override.
 - **Browser takeover** (servers that have it): when a bot's browser needs you (a login, a 2FA code, a captcha)
   a card appears in the chat with a bell: `o` opens the page in your browser, `h` a window on the server's
   machine, `c` a link and QR code, `d` done, `x` cancel. `v` shows the **live page in the terminal** (kitty,
@@ -177,6 +182,12 @@ Files: `~/.config/termbot/config.json` (settings, mode 0600, migrated from older
 | | `↑ ↓` | History |
 | | `^o`, `^x` | `$EDITOR`, attach an image |
 | Approval bar | `y n esc` | Approve, deny, later |
+| | `A g` | Always allow for this bot / every bot (servers with approval levels) |
+| | `Y N` | Allow / deny all pending of the same bot and tool |
+| Approvals list `^p` | `B D` | Allow / deny everything pending (always-ask ones are skipped) |
+| Bots, chat | `C` | Bot chains (servers with bot messaging v2) |
+| Chat | `x`, `Q` | Cancel the selected bot message, answer a bot's question |
+| Chains view | `↑ ↓ enter`, `x t a g r esc` | Open, cancel, work thread, answer, go to bot, refresh, back |
 | Takeover card | `o h v c` | Open in your browser, headed window, live view, link + QR |
 | | `d x esc` | Done, cancel, later |
 | Bots | `b` | Watch the bot's browser (when it has one) |

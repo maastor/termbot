@@ -34,7 +34,7 @@ describe('approvals feature detection', () => {
     loadAll(on.m, on.ctx); await settle(on.ctx);
     expect(on.m.features.approvalPolicy).toBe(true);
     expect(on.m.policy[A.id]).toBe('Balanced (set for this bot)');
-    expect(on.screen()).toContain('approvals: Balanced (set for this bot)');
+    expect(on.screen()).toContain('approvals: Balanced');
     const off = setup({ feature: false, responses: { agents: [A, B], capabilities: new ApiError(404, 'x', 'x'), approvalPolicy: new ApiError(404, 'x', 'x') } });
     loadAll(off.m, off.ctx); await settle(off.ctx);
     expect(off.m.features.approvalPolicy).toBe(false);

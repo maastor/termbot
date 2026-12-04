@@ -16,6 +16,21 @@ project uses [Semantic Versioning](https://semver.org/).
   creature. The edit dialog's hint now reads "🤖 default robot; 🍄 👻 🐱 🫧 pick a creature".
 
 ### Added
+- Bot messaging v2, feature-detected (`bot-messaging-v2` in `/api/health` features; falls back to
+  `/api/capabilities`, then a probe of `/api/agent-messages/chains`; `TERMBOT_MESSAGING=1|0` overrides): `C`
+  opens the **chains** view (who asked whom, as a tree by `parentId`), with status glyphs for all seven
+  statuses and intent / priority badges. `x` cancels a message and everything it caused, `t` reads the work
+  thread, `a` answers a clarifying question, `g` goes to the bot. `x` on a bot-message card in the chat cancels
+  it, and `Q` answers a bot that is waiting on a question (it opens that bot's chat with "Answer for <bot>: "
+  in the composer). The header shows peer status (working, busy with you, paused, over its cap, queued count).
+  Older servers look exactly as before. Built against Maestro `docs/BOT-MESSAGING.md`.
+- Approval levels, feature-detected (`approval-policy`; probe `GET /api/approvals/policy`;
+  `TERMBOT_APPROVALS=1|0`): the header and the approval card show the level in effect ("Balanced (set for this
+  bot)"). On the card `y`/`a` allows once, `A` always for this bot, `g` always for every bot, `n`/`d` denies,
+  `Y`/`N` allow or deny every pending approval of the same bot and tool; in `^p` `B`/`D` decide everything at
+  once. Always-ask kinds (payments, pushes, …) are never remembered or bulk-allowed. Decisions use
+  `POST /api/approvals/:id/decide` and `/bulk`; older servers keep `POST /api/approvals/:id`. An
+  `approval_digest` event rings one notification for a burst of cards.
 - Browser takeover, feature-detected (`browser-takeover` in `/api/health` or `/api/capabilities`): a card in
   the chat and in `^p` with a bell, reason, URL and lock marker; `o` system browser, `h` headed window (local
   server with a display), `c` link + QR code, `d` done, `x` cancel; "waiting for you in the browser" in the

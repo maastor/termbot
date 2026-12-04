@@ -345,7 +345,7 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
   {
     const h = m.conn.health;
     const level = policyLine(m, agent.id);
-    const label = [runLabel(m.runSettings[agent.id], h ? { provider: h.provider, model: h.model } : undefined), level ? `${ascii(m) ? '' : '🛡 '}approvals: ${level}` : ''].filter(Boolean).join('  ·  ');
+    const label = [runLabel(m.runSettings[agent.id], h ? { provider: h.provider, model: h.model } : undefined), level ? `approvals: ${level.replace(/\s*\(.*\)$/, '')}` : ''].filter(Boolean).join('  ·  ');
     if (label) {
       const hint = '  m change';
       const w = r.w - (tx - r.x) - 2;

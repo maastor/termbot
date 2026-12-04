@@ -10,7 +10,7 @@ import type { Model } from './model.js';
 import { thread } from './model.js';
 import { agentById, errText, run, toast, type Ctx } from './update.js';
 
-export const APPROVAL_FLAGS = ['approval-policy', 'approvals-v2', 'approval-levels'];
+export const APPROVAL_FLAGS = ['approval-policy'];
 
 export function advertisesApprovals(x: unknown): boolean {
   if (!x || typeof x !== 'object') return false;

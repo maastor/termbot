@@ -52,6 +52,15 @@ What termBot doesn't do yet, or does differently from the mockup and the web UI.
 - **Update check** asks GitHub's releases API once a day; the repo is private, so it is silent until there is a
   public release.
 
+## Bot messaging and approvals (client side)
+
+- **Not in termBot yet:** editing approval policy, rules and groups; peer groups (`@all`, `@idle`) and the
+  connection requests list; per-bot messaging settings. Use the web app for those.
+- **Answering a bot's question** is a normal message in the asked bot's chat (`Q` prefills it); termBot doesn't
+  call `answer_agent` itself.
+- **Unverified against a real server** until `feat/messaging` and `feat/approvals` land on Maestro main: the
+  tests use a fake (`test/harness/fake-maestro.ts`) built from the specs.
+
 ## Not planned
 
 - Running without a server (termBot is a pure client by design).
