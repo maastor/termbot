@@ -2,7 +2,7 @@
   "name": "termbot",
   "version": "0.1.0",
   "private": true,
-  "description": "Terminal client for local-grokbot: pixel-art bots, streaming chat, approvals, tasks, routines, memory, skills and files.",
+  "description": "termBot: a terminal client for local-grokbot — pixel-avatar bots, streaming chat, approvals and bot-to-bot messages",
   "type": "module",
   "license": "MIT",
   "bin": {
@@ -13,7 +13,11 @@
   },
   "files": [
     "bin",
-    "dist"
+    "dist",
+    "docs/termbot.1",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -23,7 +27,10 @@
     "test": "vitest run",
     "test:integration": "vitest run -c vitest.integration.config.ts",
     "demo:seed": "tsx scripts/demo-seed.ts",
-    "screenshots": "tsx scripts/screenshots.ts"
+    "screenshots": "tsx scripts/screenshots.ts",
+    "test:e2e": "vitest run -c vitest.integration.config.ts test/e2e",
+    "test:all": "npm run typecheck && npm test && npm run test:integration",
+    "prepare": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "highlight.js": "^11.12.0",
@@ -41,5 +48,21 @@
   },
   "allowScripts": {
     "esbuild@0.28.2": true
-  }
+  },
+  "man": [
+    "docs/termbot.1"
+  ],
+  "author": "Max",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/maastor/termbot.git"
+  },
+  "keywords": [
+    "tui",
+    "terminal",
+    "grok",
+    "agents",
+    "chat",
+    "cli"
+  ]
 }

@@ -1,0 +1,213 @@
+.TH TERMBOT 1 "December 2026" "termbot 0.1.0" "User Commands"
+.SH NAME
+termbot \- terminal client for local\-grokbot
+.SH SYNOPSIS
+.B termbot
+[\fIoptions\fR]
+.br
+.B termbot doctor
+[\fIoptions\fR]
+.br
+.B termbot
+\fB\-\-help\fR | \fB\-\-version\fR
+.SH DESCRIPTION
+.B termbot
+is a full\-screen terminal client for a local\-grokbot server. It shows your bots in a
+pinned grid and in sections, streams replies with Markdown, runs tool approvals inline,
+renders bot\-to\-bot messages as cards, and lets you change each bot's model, context
+window and reasoning effort. It is a pure client: chats, tools, memory and settings live
+on the server.
+.PP
+With no server configured,
+.B termbot
+looks for one on 127.0.0.1 ports 7777\(en7787. The server URL you pick is saved to the config file.
+.SH OPTIONS
+.TP
+.BR \-s ", " \-\-server " " \fIURL\fR
+Server URL, e.g. http://127.0.0.1:7777. Overrides the config file.
+.TP
+.BR \-t ", " \-\-theme " " \fInavy\fR|\fIlight\fR|\fIcontrast\fR
+Colour theme. \fB^t\fR cycles themes while running.
+.TP
+.B \-\-no\-color
+No colour at all (same as NO_COLOR=1).
+.TP
+.BR \-\-color " " \fI16\fR|\fI256\fR|\fItruecolor\fR
+Force a colour depth instead of detecting it.
+.TP
+.B \-\-ascii
+ASCII only: no box drawing, no block\-pixel avatars.
+.TP
+.B \-\-no\-mouse
+Leave the mouse to the terminal (selection works as usual).
+.TP
+.BR \-\-notify [=\fIbell\fR|\fIosc\fR|\fIall\fR|\fIoff\fR]
+Notify when a reply finishes or an approval is needed while the terminal is unfocused.
+.TP
+.B \-\-no\-links
+Do not emit OSC 8 hyperlinks.
+.TP
+.B \-\-no\-update\-check
+Skip the once\-a\-day release check.
+.TP
+.BR \-\-config " " \fIFILE\fR
+Use another config file.
+.TP
+.BR \-\-log\-level " " \fIerror\fR|\fIwarn\fR|\fIinfo\fR|\fIdebug\fR
+Log verbosity (the log never contains API keys or tokens).
+.TP
+.B \-\-perf
+Log render timings (frames, average, p50, p95, slowest) to the log file.
+.SH COMMANDS
+.TP
+.B doctor
+Checks Node, the terminal (colour, Unicode, tmux), the config and state files, finds the
+server, checks its version, provider and data, the bot\-messaging feature and the live event
+stream. Prints a fix for every problem. Exits 1 if anything failed.
+.SH KEYS
+.SS Everywhere
+.TP
+.B ^c
+Close an overlay; else stop the running reply; else clear the input or filter; else press twice to quit.
+.TP
+.BR ^k ", " :
+Command palette (fuzzy). \fB:\fR works when not typing.
+.TP
+.B ^p
+Pending approvals for all bots.
+.TP
+.BR M\-m " (and " m " in the chat)"
+Model, context window and reasoning effort for the open bot.
+.TP
+.B ^g
+Attach pane: tool output and tasks for the open bot.
+.TP
+.B ^t
+Cycle themes.
+.TP
+.BR tab ", " S\-tab
+Next / previous pane.
+.TP
+.B ?
+Keyboard help.
+.TP
+.B 1\(en7
+Chat, Tasks, Routines, Memory, Skills, Files, Settings.
+.SS Bots list
+.TP
+.BR "\(ua\(da j k" ", " "\(<-\(-> h l"
+Move (\(<-\(-> in the pinned grid).
+.TP
+.B enter
+Open the chat.
+.TP
+.B /
+Filter.
+.TP
+.B g G
+First / last.
+.TP
+.B n e r x
+New, edit, rename, delete.
+.TP
+.B p * s
+Pin, make primary (\(**), move to a section. Pins and sections are stored locally per server.
+.SS Chat
+.TP
+.B esc
+Back to the bots list.
+.TP
+.B "\(ua\(da j k, pgup pgdn space, ^u ^d"
+Scroll.
+.TP
+.B g G end
+Top (loads older messages) / bottom. \fBend\fR also works from the composer.
+.TP
+.B [ ]
+Select the previous / next block (message, tool card, code block, bot\-to\-bot card).
+.TP
+.BR enter ", " o
+Expand / collapse the selected tool card or bot\-to\-bot reply.
+.TP
+.B y Y
+Copy the selected block / the last reply (OSC 52).
+.TP
+.B ^r
+Put the selected code block in the composer as a \fBrun:\fR command (you review, the bot's shell tool asks for approval).
+.TP
+.B ^o
+Open the selected block in $PAGER.
+.TP
+.B R
+Retry the last message.
+.TP
+.B i a
+Type a message.
+.SS Composer
+.TP
+.B enter
+Send.
+.TP
+.BR ^j ", " M\-enter ", " S\-enter
+New line.
+.TP
+.B \(ua \(da
+History (at the first / last line).
+.TP
+.B ^o
+Compose in $VISUAL / $EDITOR.
+.TP
+.B ^x
+Attach an image (PNG, JPEG, GIF, WebP, up to 8 MB).
+.SS Approval bar
+.TP
+.B y n esc
+Approve, deny, decide later.
+.SH ENVIRONMENT
+.TP
+.B TERMBOT_URL
+Server URL (same as \-\-server). GROKBOT_URL is also read.
+.TP
+.B TERMBOT_HOME
+Keep config, state and log in this one folder.
+.TP
+.B TERMBOT_NO_UPDATE_CHECK, CI
+Disable the update check.
+.TP
+.B TERMBOT_LINKS
+Force OSC 8 links on inside tmux.
+.TP
+.B NO_COLOR, FORCE_COLOR, COLORTERM, TERM
+Colour detection.
+.TP
+.B VISUAL, EDITOR, PAGER
+External editor and pager.
+.PP
+The pre\-release names GROKBOT_TUI_* are still read.
+.SH FILES
+.TP
+.I ~/.config/termbot/config.json
+Settings (server, theme, notify, avatars, mouse, links, updateCheck, logLevel). Written atomically with mode 0600; older versions are migrated (a .bak is kept).
+.TP
+.I ~/.local/state/termbot/state.json
+Per\-server pins, sections, primary bot, read marks and input history. A corrupt file is moved to state.json.bad.
+.TP
+.I ~/.local/state/termbot/termbot.log
+JSON\-lines log, rotated at 1 MB, secrets redacted.
+.PP
+On Windows these live under %APPDATA%\\termbot and %LOCALAPPDATA%\\termbot.
+.SH EXIT STATUS
+.TP
+.B 0
+Quit normally.
+.TP
+.B 1
+Quit before ever connecting, or \fBdoctor\fR found a problem.
+.TP
+.B 2
+Usage error, no interactive terminal, or an incompatible server.
+.TP
+.B 70
+Crashed (the terminal is restored and the log has the details).
+.SH SEE ALSO
+The README in the termbot repository; local\-grokbot's docs/API.md.
