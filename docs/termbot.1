@@ -178,6 +178,19 @@ Compose in $VISUAL / $EDITOR.
 .TP
 .B ^x
 Attach an image (PNG, JPEG, GIF, WebP, up to 8 MB).
+.SS Browser takeover (servers that advertise it)
+.TP
+.BR o ", " h ", " v ", " c
+On the takeover card: open the page in your browser, a headed window on the server's machine, the live view in termBot, the link and a QR code.
+.TP
+.BR d ", " x ", " esc
+Done, cancel, later.
+.TP
+.B b
+On a bot with a live browser: watch it (read\-only until \fBi\fR).
+.TP
+.B ^]
+In the live view: give termBot the keys back (everything else goes to the page). Then \fBd\fR done, \fBx\fR cancel, \fB^l\fR URL bar, \fB[\fR \fB]\fR \fBr\fR back, forward, reload, \fBw\fR give control back to the bot, \fBi\fR take the page, \fBq\fR close.
 .SS Approval bar
 .TP
 .B y n esc
@@ -201,6 +214,12 @@ Disable the update check.
 .TP
 .B TERMBOT_LINKS
 Force OSC 8 links on inside tmux.
+.TP
+.B TERMBOT_GRAPHICS
+Live browser view renderer: kitty, iterm, sixel, halfblock or ascii (default: detected).
+.TP
+.B TERMBOT_TAKEOVER
+1 or 0 forces browser takeover on or off (default: what the server advertises).
 .TP
 .B NO_COLOR, FORCE_COLOR, COLORTERM, TERM
 Colour detection.

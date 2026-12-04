@@ -27,6 +27,11 @@ settings stay on the server, so termBot and the web UI can be used side by side.
   type badges (fact, preference, workstream, journal) with `f` / `v` filters, `t` to retype and `s` to move it
   between the bot and shared. Skills show the bot's own beside shared ones (`space` switches a shared one off
   for this bot). `n` starts a new bot from a template.
+- **Browser takeover** (servers that have it): when a bot's browser needs you (a login, a 2FA code, a captcha)
+  a card appears in the chat with a bell: `o` opens the page in your browser, `h` a window on the server's
+  machine, `c` a link and QR code, `d` done, `x` cancel. `v` shows the **live page in the terminal** (kitty,
+  iTerm2 or sixel graphics, else coloured half blocks) with your keys, mouse and paste going to it; `^]` gives
+  termBot the keys back. `b` watches a bot's browser. See [docs/BROWSER-CLIENT.md](docs/BROWSER-CLIENT.md).
 - **Everything else from the web UI:** tasks, routines, memory, skills, files and settings views (`1`–`7`),
   new / edit / rename / delete bots, pins, a primary bot and sections, a fuzzy command palette (`^k`),
   image attachments (`^x`), `$EDITOR` / `$PAGER` (`^o`), copy via OSC 52 (`y`).
@@ -48,6 +53,8 @@ settings stay on the server, so termBot and the web UI can be used side by side.
 | ![Skills](docs/screenshots/skills-scoped.png) | ![Template picker](docs/screenshots/templates.png) |
 | **First run: pick a brain** | **Edit a bot: 🤖 robot by default** |
 | ![Onboarding](docs/screenshots/onboarding.png) | ![Edit bot with the avatar hint](docs/screenshots/edit-bot.png) |
+| **A bot needs you in the browser** | **Live view, half-block fallback (`v`)** |
+| ![Takeover card](docs/screenshots/takeover-card.png) | ![Live browser view in half blocks](docs/screenshots/browser-halfblock.png) |
 
 ## Quick start
 
@@ -170,6 +177,11 @@ Files: `~/.config/termbot/config.json` (settings, mode 0600, migrated from older
 | | `↑ ↓` | History |
 | | `^o`, `^x` | `$EDITOR`, attach an image |
 | Approval bar | `y n esc` | Approve, deny, later |
+| Takeover card | `o h v c` | Open in your browser, headed window, live view, link + QR |
+| | `d x esc` | Done, cancel, later |
+| Bots | `b` | Watch the bot's browser (when it has one) |
+| Live view | `^]` | termBot keys (everything else goes to the page) |
+| | then `d x`, `^l`, `[ ] r`, `w`, `i`, `q` | Done, cancel, URL bar, back/forward/reload, give back, take the page, close |
 | Panels | `n e x`, `enter` | New, edit, delete; open |
 | Memory | `f`, `v` | Filter by type; show this bot / shared / all |
 | | `t`, `s` | Change the type; move between this bot and shared |

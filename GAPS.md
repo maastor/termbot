@@ -4,6 +4,13 @@ What termBot doesn't do yet, or does differently from the mockup and the web UI.
 
 ## Not verified
 
+- **Browser takeover against a real server.** local-grokbot's takeover API and screencast socket haven't merged;
+  termBot follows the proposed contract in `docs/BROWSER-CLIENT.md` and is tested against a fake server. The
+  feature stays hidden until a server advertises it.
+- **Graphics in real terminals.** kitty, iTerm2 and sixel output is checked byte for byte in unit tests and the
+  half-block view end to end in a pty, but not by eye in kitty, Ghostty, WezTerm, iTerm2 or a sixel terminal.
+  SGR-pixel mouse (1016) is used only when the terminal reports it.
+
 - **macOS and Windows terminals by hand.** CI runs the unit tests there (the pty e2e suites need Python's `pty`
   and run on Linux and macOS only). Windows Terminal, conhost and iTerm2 behaviour (key encodings, emoji
   widths, OSC 52/8) is from docs, not from a human session.

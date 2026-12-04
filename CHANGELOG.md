@@ -12,6 +12,14 @@ project uses [Semantic Versioning](https://semver.org/).
   creature. The edit dialog's hint now reads "🤖 default robot; 🍄 👻 🐱 🫧 pick a creature".
 
 ### Added
+- Browser takeover, feature-detected (`browser-takeover` in `/api/health` or `/api/capabilities`): a card in
+  the chat and in `^p` with a bell, reason, URL and lock marker; `o` system browser, `h` headed window (local
+  server with a display), `c` link + QR code, `d` done, `x` cancel; "waiting for you in the browser" in the
+  bot header. Built against the proposed contract in `docs/BROWSER-CLIENT.md`.
+- Live browser view (`v` on the card, `b` to watch a bot's browser): the server's screencast drawn with kitty
+  graphics, iTerm2 images, sixel, truecolor half blocks or ASCII; ~10 fps with stale frames dropped; keys,
+  SGR / SGR-pixel mouse and bracketed paste forwarded; `^]` returns to termBot keys (`^l` URL bar, back,
+  forward, reload, done, cancel). Frames and keystrokes are never logged.
 - Bot identity, feature-detected (local-grokbot with `/api/templates`): the `8 Identity` view (files, sizes,
   exact system prompt, own/shared workspace), `$EDITOR` editing with the server's conflict check (merge in
   `$EDITOR`, keep mine, load theirs; your text also goes to the clipboard), type badges and `f`/`v` filters in
