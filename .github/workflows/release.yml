@@ -1,11 +1,10 @@
 name: Release
 
 # Self-contained termBot + local-grokbot binaries (Bun --compile; no Node needed) for 5 platforms.
-# Push a tag like v0.1.0, or run by hand. Needs the SERVER_REPO_TOKEN secret (read access to maastor/local-grokbot).
+# Run by hand only (Actions → Release → Run workflow): Actions minutes are limited, so tags don't trigger it.
+# Needs the SERVER_REPO_TOKEN secret (read access to maastor/local-grokbot).
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
     inputs:
       server_ref:
@@ -14,6 +13,10 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:

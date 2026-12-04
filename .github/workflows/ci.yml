@@ -1,16 +1,23 @@
 name: CI
 
+# Actions minutes are limited: push and PR runs are ubuntu + one Node version (unit tests only).
+# macOS, Windows, both Node versions, the PowerShell installer and the server suites (integration + e2e)
+# run weekly or by hand (Actions → CI → Run workflow). Run `npm run test:all` locally before pushing.
 on:
   push:
     branches: [main]
+    paths-ignore: ['docs/**', '**/*.md']
   pull_request:
+    paths-ignore: ['docs/**', '**/*.md']
   workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * 1' # Mondays 04:17 UTC
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -22,9 +29,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        node: [22, 24]
+        os: ${{ fromJSON((github.event_name == 'push' || github.event_name == 'pull_request') && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        node: ${{ fromJSON((github.event_name == 'push' || github.event_name == 'pull_request') && '[22]' || '[22,24]') }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -41,7 +49,9 @@ jobs:
 
   installer-windows:
     name: install.ps1 (windows, npm tarball)
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -66,6 +76,8 @@ jobs:
 
   server:
     name: integration + e2e (${{ matrix.os }}, node ${{ matrix.node }})
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

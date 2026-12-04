@@ -217,7 +217,8 @@ npm run screenshots         # regenerate docs/screenshots
 npm run build:binaries -- --server ../local-grokbot --targets linux-x64   # self-contained archives (needs Bun)
 ```
 
-Releases: push a `v*` tag. `.github/workflows/release.yml` compiles termBot and the server with
+Releases: run the Release workflow by hand (Actions → Release → Run workflow; tags don't trigger it, to save
+Actions minutes). `.github/workflows/release.yml` compiles termBot and the server with
 `bun build --compile` for linux-x64, linux-arm64, darwin-arm64, darwin-x64 and windows-x64, installs each on
 its own runner (install, start the server, health check, uninstall) and publishes the archives,
 `SHA256SUMS`, `install.sh` and `install.ps1` to the GitHub release.
@@ -226,8 +227,12 @@ The integration and e2e suites start a real local-grokbot (mock provider, tempor
 from `../local-grokbot` or `TERMBOT_SERVER_DIR`, and skip when it isn't built. They always rebuild `dist/`
 first. The e2e suites drive the real binary in a pseudo-terminal and read the screen with xterm.js.
 
-CI (`.github/workflows/ci.yml`) runs typecheck and unit tests on Ubuntu, macOS and Windows with Node 22 and
-24, and tests `install.ps1` on Windows (install from an npm tarball, PATH, upgrade, uninstall). The installer
+CI (`.github/workflows/ci.yml`) is sized for a limited Actions budget. Pushes to main and pull requests run
+typecheck and unit tests on Ubuntu with Node 22 only, skip changes that touch only `docs/` or Markdown, and a
+newer push cancels the running one. The full matrix (Ubuntu, macOS and Windows on Node 22 and 24), the
+`install.ps1` test on Windows (install from an npm tarball, PATH, upgrade, uninstall) and the server suites
+run every Monday and on demand (Actions → CI → Run workflow). Run `npm test && npm run test:integration`
+locally before pushing. The installer
 e2e test (`test/e2e/installer.test.ts`) runs `install.sh` in a clean temporary HOME from a local release
 archive and from an npm tarball, starts termBot, checks that it starts the bundled server and connects, and
 that uninstall removes everything. The server-dependent suites check out the private `maastor/local-grokbot`, which needs a repository
