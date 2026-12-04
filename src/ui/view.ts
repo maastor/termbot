@@ -73,7 +73,8 @@ export function chatGeom(m: Model, r: Rect): ChatGeom {
   const pending = pendingForOpen(m);
   const ih = pending ? 4 : shown + 2;
   const input = { x: r.x + 1, y: r.y + r.h - ih, w: r.w - 2, h: ih };
-  const body = { x: r.x + 2, y: tabs + 1, w: r.w - 4, h: Math.max(1, input.y - tabs - 1) };
+  const gap = r.h >= 24 ? 1 : 0;
+  const body = { x: r.x + 2, y: tabs + 1 + gap, w: r.w - 4, h: Math.max(1, input.y - tabs - 1 - gap * 2) };
   // scroll the composer so the cursor stays visible
   const start = Math.max(0, Math.min(il.lines.length - shown, il.cursor.y - shown + 1));
   const lines = il.lines.slice(start, start + shown);

@@ -117,6 +117,8 @@ function markAgentRead(m: Model, agentId: string, ctx: Ctx) {
   run(ctx, ctx.api.markAgentRead(agentId), (m, r) => { m.agentUnread = { ...r.unread }; if (m.openId) m.agentUnread[m.openId] = 0; }, () => {});
 }
 
+const restored = new WeakSet<Model>();
+
 function setAgents(m: Model, agents: Agent[], ctx: Ctx) {
   m.agents = agents;
   const ids = new Set(agents.map((a) => a.id));
@@ -129,7 +131,7 @@ function setAgents(m: Model, agents: Agent[], ctx: Ctx) {
   if (m.openId && !ids.has(m.openId)) { m.openId = null; m.focus = 'bots'; m.view = 'chat'; }
   if (!m.botCursor || !ids.has(m.botCursor)) m.botCursor = (l.lastOpen && ids.has(l.lastOpen) ? l.lastOpen : null) ?? firstVisible(m) ?? null;
   // Restore the last open chat on first load (wide terminals show it next to the list).
-  if (!m.openId && l.lastOpen && ids.has(l.lastOpen) && m.cols >= 100 && !m.conn.everOnline) openAgent(m, l.lastOpen, ctx, false);
+  if (!restored.has(m)) { restored.add(m); if (!m.openId && l.lastOpen && ids.has(l.lastOpen) && m.cols >= 100) openAgent(m, l.lastOpen, ctx, false); }
   ctx.persist();
 }
 
