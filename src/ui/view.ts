@@ -6,6 +6,7 @@ import { hints, type KeyCtx } from '../state/keymap.js';
 import { DEFAULT_CHAT, thread, VIEWS, type Model } from '../state/model.js';
 import { avatarLines } from './avatar.js';
 import { shortWhen, SPINNER, SPINNER_ASCII } from './format.js';
+import { runLabel } from '../state/runsettings.js';
 import { botsLayout, layout, MIN_COLS, MIN_ROWS, ROW_H, type Layout } from './layout.js';
 import { drawOverlay } from './overlays.js';
 import { drawPanel } from './panels.js';
@@ -304,7 +305,13 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
   f.line(tx, ty + 1, clipLine(sub, r.w - (tx - r.x) - 2));
   if (big) {
     const h = m.conn.health;
-    if (h) f.text(tx, ty + 2, truncate(`${h.provider}${h.model && h.model !== h.provider ? ` · ${h.model}` : ''}`, r.w - (tx - r.x) - 2), { fg: C(t.faint) });
+    const label = runLabel(m.runSettings[agent.id], h ? { provider: h.provider, model: h.model } : undefined);
+    if (label) {
+      const hint = '  m change';
+      const w = r.w - (tx - r.x) - 2;
+      f.text(tx, ty + 2, truncate(label, w - width(hint)), { fg: C(t.faint) });
+      if (m.focus === 'chat' && width(label) + width(hint) <= w) f.text(tx + width(label), ty + 2, hint, { fg: C(t.dim) });
+    }
   }
 }
 

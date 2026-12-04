@@ -1,4 +1,5 @@
 import type { Api } from '../api/client.js';
+import { CONTEXT_CHOICES, emptyRun, fetchRun, tokens, type RunInfo } from './runsettings.js';
 import { ApiError, cmpVersion, MIN_SERVER } from '../api/client.js';
 import type { StreamStatus } from '../api/events.js';
 import type { Agent, AppEvent, Hello, Message } from '../api/types.js';
@@ -49,7 +50,7 @@ export function createModel(o: InitOpts): Model {
     local: o.local, focus: 'bots', botCursor: null, botScroll: 0, filter: { active: false, text: ed() },
     openId: null, view: 'chat', threads: {}, chat: {}, input: ed(), drafts: {}, histIdx: null, histDraft: '', attachments: [],
     panels: { idx: 0, loading: false, filesPath: '.', scroll: 0 }, attachPane: false, overlays: [], toast: null, quitArmedAt: 0, termFocused: true,
-    features: { agentMessaging: false }, agentMessages: [], agentUnread: {}, update: null, firstRun: o.firstRun,
+    features: { agentMessaging: false }, runSettings: {}, agentMessages: [], agentUnread: {}, update: null, firstRun: o.firstRun,
   } as Model;
 }
 
@@ -343,6 +344,7 @@ export function openAgent(m: Model, id: string, ctx: Ctx, focusInput = true) {
   markRead(m, id);
   markAgentRead(m, id, ctx);
   if (!m.threads[id]?.loaded) loadThread(m, id, ctx);
+  if (!m.runSettings[id]?.loaded) loadRun(m, id, ctx);
   chatOf(m, id).scroll = 0;
   if (focusInput) m.focus = 'input';
   ctx.persist();
@@ -596,9 +598,100 @@ function setSection(m: Model, a: Agent, s: string, ctx: Ctx) {
 // ---- actions ---------------------------------------------------------------------------------------------
 function targetAgent(m: Model): Agent | undefined { return agentById(m, m.focus === 'bots' ? m.botCursor : m.openId ?? m.botCursor); }
 
+export function loadRun(m: Model, id: string, ctx: Ctx) {
+  run(ctx, fetchRun(ctx.api, id), (m, r) => { m.runSettings[id] = r; }, (m, e) => { m.runSettings[id] = { ...emptyRun(), loaded: true, error: errText(e) }; });
+}
+
+function openOrToast(m: Model): Agent | null {
+  const a = m.agents.find((x) => x.id === m.openId);
+  if (!a) toast(m, 'Open a bot first.', 'info');
+  return a ?? null;
+}
+
+const unsupported = 'needs a newer local-grokbot';
+
+/** The run-settings menu: Model, Context window, Effort, each disabled when the server can't do it. */
+function runMenu(m: Model, a: Agent, ctx: Ctx) {
+  const r = m.runSettings[a.id];
+  if (!r?.loaded) { loadRun(m, a.id, ctx); toast(m, 'Loading model settings…', 'info'); return; }
+  m.overlays.push({ kind: 'picker', title: `${a.name}: model settings`, idx: 0, note: 'Applies to this bot\'s chat.', items: [
+    { label: `Model      ${r.model || '—'}${r.overrideModel ? '' : '  (default)'}`, value: 'model', disabled: r.modelSupported ? undefined : unsupported },
+    { label: `Context    ${r.window ? tokens(r.window) : '—'}${r.windowSource ? `  (${r.windowSource})` : ''}`, value: 'context', disabled: r.contextSupported || r.contextPerBot ? undefined : unsupported },
+    { label: `Effort     ${r.effortSupported ? r.effort ?? 'default' : '—'}`, value: 'effort', disabled: r.effortSupported ? undefined : unsupported },
+  ], pick: (v) => (v === 'model' ? pickModel(m, a, ctx) : v === 'context' ? pickContext(m, a, ctx) : pickEffort(m, a, ctx)) });
+}
+
+function needRun(m: Model, a: Agent, ctx: Ctx, ok: (r: RunInfo) => boolean, what: string): RunInfo | null {
+  const r = m.runSettings[a.id];
+  if (!r?.loaded) { loadRun(m, a.id, ctx); toast(m, 'Loading model settings…', 'info'); return null; }
+  if (!ok(r)) { toast(m, `${what} can't be changed on this server (${unsupported}).`, 'error'); return null; }
+  return r;
+}
+
+function putLlm(m: Model, a: Agent, body: Record<string, unknown>, ctx: Ctx, msg: string) {
+  const r = m.runSettings[a.id];
+  // PUT replaces the whole override, so carry the other fields along.
+  const full: Record<string, unknown> = { provider: r?.overrideProvider || undefined, model: r?.overrideModel || undefined, ...(r?.effortSupported && r.effort ? { effort: r.effort } : {}), ...(r?.contextPerBot && r.contextOverride ? { contextWindow: r.contextOverride } : {}), ...body };
+  run(ctx, ctx.api.put(`/api/agents/${encodeURIComponent(a.id)}/llm`, full), (m) => { toast(m, msg, 'ok'); loadRun(m, a.id, ctx); });
+}
+
+function pickModel(m: Model, a: Agent, ctx: Ctx) {
+  const r = needRun(m, a, ctx, (r) => r.modelSupported, 'The model');
+  if (!r) return;
+  run(ctx, ctx.api.providers(), (m, pv) => {
+    const provs = pv.providers ?? [];
+    const items: { label: string; value: string; hint?: string; disabled?: string }[] = [{ label: 'Server default', value: '\u0000default', hint: r.overrideModel ? '' : 'current' }];
+    for (const p of provs) {
+      const usable = !p.needsKey || p.keySet;
+      for (const mod of (p.models ?? []).slice(0, 40)) items.push({ label: `${p.label ?? p.id} · ${mod}`, value: `${p.id}\u0001${mod}`, hint: mod === r.model && p.id === r.provider ? 'current' : '', disabled: usable ? undefined : 'no API key (set it in 7 Settings)' });
+    }
+    items.push({ label: 'Type a model name…', value: '\u0000custom' });
+    m.overlays.push({ kind: 'picker', title: `Model for ${a.name}`, idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (v) => {
+      if (v === '\u0000default') return putLlm(m, a, { provider: undefined, model: undefined }, ctx, `${a.name} uses the server default model`);
+      if (v === '\u0000custom') return form(m, `Model for ${a.name}`, [field('model', 'Model id', r.model, { placeholder: 'e.g. grok-4' })], (res) => { m.overlays.pop(); putLlm(m, a, { provider: r.provider || undefined, model: res.model.trim() || undefined }, ctx, `${a.name} → ${res.model.trim()}`); });
+      const [provider, model] = v.split('\u0001');
+      putLlm(m, a, { provider, model }, ctx, `${a.name} → ${model}`);
+    } });
+  });
+}
+
+function pickContext(m: Model, a: Agent, ctx: Ctx) {
+  const r = needRun(m, a, ctx, (r) => r.contextSupported || r.contextPerBot, 'The context window');
+  if (!r) return;
+  const scope = r.contextPerBot ? `for ${a.name}` : `for ${r.model || 'this model'} (all bots on this model)`;
+  const current = r.contextOverride;
+  const items = [{ label: 'Automatic', value: 'auto', hint: current ? '' : 'current' }, ...CONTEXT_CHOICES.map((n) => ({ label: `${tokens(n)} tokens`, value: String(n), hint: current === n ? 'current' : '' })), { label: 'Custom…', value: 'custom' }];
+  const apply = (n: number | null) => {
+    const label = n ? `${tokens(n)} tokens` : 'automatic';
+    if (r.contextPerBot) return putLlm(m, a, { contextWindow: n ?? undefined }, ctx, `Context window ${label} ${scope}`);
+    run(ctx, ctx.api.put('/api/context', { model: r.model || undefined, contextWindow: n }), (m) => { toast(m, `Context window ${label} ${scope}`, 'ok'); for (const id of Object.keys(m.runSettings)) loadRun(m, id, ctx); });
+  };
+  m.overlays.push({ kind: 'picker', title: `Context window ${scope}`, note: r.windowSource ? `Now ${r.window ? tokens(r.window) : '—'} (${r.windowSource}).` : undefined, idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (v) => {
+    if (v === 'auto') return apply(null);
+    if (v === 'custom') return form(m, `Context window ${scope}`, [field('n', 'Tokens', current ? String(current) : '', { placeholder: 'e.g. 200000' })], (res) => {
+      const n = Number(res.n.replace(/[_,\s]/g, '').replace(/k$/i, '000'));
+      const o = m.overlays.at(-1);
+      if (!Number.isFinite(n) || n < 1000) { if (o?.kind === 'form') o.error = 'Enter a number of tokens, at least 1000 (e.g. 128000 or 128k).'; return; }
+      m.overlays.pop(); apply(Math.round(n));
+    });
+    apply(Number(v));
+  } });
+}
+
+function pickEffort(m: Model, a: Agent, ctx: Ctx) {
+  const r = needRun(m, a, ctx, (r) => r.effortSupported, 'Reasoning effort');
+  if (!r) return;
+  const items = [{ label: 'Model default', value: '', hint: r.effort ? '' : 'current' }, ...r.efforts.map((e) => ({ label: e, value: e, hint: r.effort === e ? 'current' : '' }))];
+  m.overlays.push({ kind: 'picker', title: `Reasoning effort for ${a.name}`, idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (v) => putLlm(m, a, { effort: v || undefined }, ctx, `${a.name}: effort ${v || 'default'}`) });
+}
+
 export function act(m: Model, a: Action | string, ctx: Ctx) {
   const agent = targetAgent(m);
   switch (a) {
+    case 'run-settings': if (openOrToast(m)) runMenu(m, openOrToast(m)!, ctx); return;
+    case 'pick-model': if (openOrToast(m)) pickModel(m, openOrToast(m)!, ctx); return;
+    case 'pick-context': if (openOrToast(m)) pickContext(m, openOrToast(m)!, ctx); return;
+    case 'pick-effort': if (openOrToast(m)) pickEffort(m, openOrToast(m)!, ctx); return;
     case 'quit': ctx.quit(0); return;
     case 'palette': m.overlays.push({ kind: 'palette', query: ed(), idx: 0 }); return;
     case 'help': m.overlays.push({ kind: 'help', scroll: 0 }); return;
@@ -1068,7 +1161,7 @@ function overlayKey(m: Model, k: Key, ctx: Ctx) {
     case 'picker':
       if (k.id === 'up' || k.id === 'k') o.idx = Math.max(0, o.idx - 1);
       else if (k.id === 'down' || k.id === 'j') o.idx = Math.min(o.items.length - 1, o.idx + 1);
-      else if (k.id === 'enter') { close(); const it = o.items[o.idx]; if (it) o.pick(it.value); }
+      else if (k.id === 'enter') { const it = o.items[o.idx]; if (it?.disabled) { toast(m, `${it.label.split(/\s{2,}/)[0].trim()}: ${it.disabled}`, 'info'); return; } close(); if (it) o.pick(it.value); }
       return;
     case 'form': {
       const f = o.fields[o.idx];

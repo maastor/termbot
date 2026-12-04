@@ -40,9 +40,11 @@ export function drawOverlay(f: Frame, m: Model, o: Overlay, top: boolean) {
       return;
     }
     case 'picker': {
-      const r = overlayRect(m, 56, Math.min(o.items.length + 4, 22));
-      const bg = panel(f, m, r, o.title, 'enter pick · esc cancel');
-      listInto(f, m, { x: r.x + 1, y: r.y + 2, w: r.w - 2, h: r.h - 3 }, o.items.map((it) => ({ label: it.label, hint: it.hint })), o.idx, bg);
+      const extra = o.note ? 2 : 0;
+      const r = overlayRect(m, 64, Math.min(o.items.length + 4 + extra, 22));
+      const bg = panel(f, m, r, truncate(o.title, 56), 'enter pick · esc cancel');
+      if (o.note) f.text(r.x + 2, r.y + 2, truncate(o.note, r.w - 4), { fg: C(m.theme.dim), bg });
+      listInto(f, m, { x: r.x + 1, y: r.y + 2 + extra, w: r.w - 2, h: r.h - 3 - extra }, o.items.map((it) => ({ label: it.label, hint: it.disabled ?? it.hint, disabled: !!it.disabled })), o.idx, bg);
       return;
     }
     case 'detail': {
@@ -58,7 +60,7 @@ export function drawOverlay(f: Frame, m: Model, o: Overlay, top: boolean) {
   }
 }
 
-function listInto(f: Frame, m: Model, r: Rect, items: { label: string; hint?: string; group?: string }[], idx: number, bg: string | undefined) {
+function listInto(f: Frame, m: Model, r: Rect, items: { label: string; hint?: string; group?: string; disabled?: boolean }[], idx: number, bg: string | undefined) {
   const t = m.theme;
   const start = Math.max(0, Math.min(idx - Math.floor(r.h / 2), items.length - r.h));
   for (let i = 0; i < r.h && start + i < items.length; i++) {
@@ -67,7 +69,7 @@ function listInto(f: Frame, m: Model, r: Rect, items: { label: string; hint?: st
     const st: Style = sel ? (t.name === 'mono' ? { inverse: true } : { bg: C(t.selBg), fg: C(t.selFg) }) : { bg, fg: C(t.fg) };
     f.fill({ x: r.x, y: r.y + i, w: r.w, h: 1 }, st);
     const hint = it.hint ?? '';
-    f.text(r.x + 2, r.y + i, truncate(it.label, r.w - width(hint) - 6), { ...st, bold: sel });
+    f.text(r.x + 2, r.y + i, truncate(it.label, r.w - width(hint) - 6), it.disabled ? { ...st, fg: C(t.faint), bold: false } : { ...st, bold: sel });
     if (hint) f.text(r.x + r.w - width(hint) - 2, r.y + i, hint, { ...st, fg: sel ? st.fg : C(t.dim) });
   }
 }

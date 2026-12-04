@@ -15,6 +15,10 @@ export function commands(m: Model): Command[] {
   add('pin', 'Pin / unpin bot', 'p', open);
   add('primary', 'Make primary bot ★', '*', open);
   add('section', 'Move bot to section', 's', open);
+  add('run-settings', 'Model settings (model, context, effort)', 'm', open);
+  add('pick-model', 'Model…', undefined, open);
+  add('pick-context', 'Context window…', undefined, open);
+  add('pick-effort', 'Effort…', undefined, open);
   add('approvals', 'Pending approvals', '^p');
   add('attach-pane', 'Toggle attach pane', '^g');
   add('stop', 'Stop the reply', '^c', open);

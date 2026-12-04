@@ -243,32 +243,32 @@ exports[`render snapshots > help overlay 1`] = `
 │     ██▀▀▀██▀▀│   ^k          Command palette (also : when not typing)                                 │              │
 │    █▀▀██▀▀█▀▀│   ^p          Pending approvals (all bots)                                             │              │
 │       █▀▀▀▀█ │   ^g          Attach pane: tool output and tasks of this bot                           │              │
-│       █▀▀█▀▀ │   ^t          Switch theme (navy / light / high contrast)                              │s ────────────│
-│       ▀▀▀▀▀▀ │   tab         Next pane                                                                │              │
-│     Shopping │   S-tab       Previous pane                                                            │────────────  │
-│              │   :           Command palette                                                          │              │
-│  PERSONAL ORG│   ?           This help                                                                │2:50 PM  You  │
-│              │   1–7         Chat, Tasks, Routines, Memory, Skills, Files, Settings                   │ under £400   │
-│  ▄▄▀▀▄▄ Calen│                                                                                        │              │
-│  █▀▀▀▀█ Denti│ Bots list                                                                              │done · 1.2s   │
+│       █▀▀█▀▀ │   M-m         Model, context window and effort for this bot                            │s ────────────│
+│       ▀▀▀▀▀▀ │   ^t          Switch theme (navy / light / high contrast)                              │              │
+│     Shopping │   tab         Next pane                                                                │────────────  │
+│              │   S-tab       Previous pane                                                            │              │
+│  PERSONAL ORG│   :           Command palette                                                          │2:50 PM  You  │
+│              │   ?           This help                                                                │ under £400   │
+│  ▄▄▀▀▄▄ Calen│   1–7         Chat, Tasks, Routines, Memory, Skills, Files, Settings                   │              │
+│  █▀▀▀▀█ Denti│                                                                                        │done · 1.2s   │
+│              │ Bots list                                                                              │              │
 │              │   ↑↓ jk       Move                                                                     │              │
 │              │   ←→ hl       Move in the pinned grid                                                  │              │
 │              │   enter       Open chat                                                                │              │
 │              │   /           Filter bots                                                              │              │
 │              │   g G         First / last bot                                                         │              │
 │              │   n           New bot                                                                  │              │
-│              │   e           Edit bot (name, title, emoji, colour, prompt)                            │              │
-│              │   r           Rename bot                                                               │       bash   │
+│              │   e           Edit bot (name, title, emoji, colour, prompt)                            │       bash   │
+│              │   r           Rename bot                                                               │              │
 │              │   x           Delete bot                                                               │              │
 │              │   p           Pin / unpin                                                              │              │
-│              │   *           Make primary (★)                                                         │              │
-│              │   s           Move to section                                                          │2:58 PM  You  │
-│              │                                                                                        │o clean? 👋   │
+│              │   *           Make primary (★)                                                         │2:58 PM  You  │
+│              │   s           Move to section                                                          │o clean? 👋   │
+│              │                                                                                        │              │
 │              │ Chat transcript                                                                        │              │
-│              │   esc         Back to bots                                                             │              │
-│              │   ↑↓ jk       Scroll                                                                   │────────────╮ │
-│              │   pgup pgdn   Page                                                                     │            │ │
-│              │   ^u ^d       Half page                                                                │j new line ─╯ │
+│              │   esc         Back to bots                                                             │────────────╮ │
+│              │   ↑↓ jk       Scroll                                                                   │            │ │
+│              │   pgup pgdn   Page                                                                     │j new line ─╯ │
 │ esc close    ╰──────────────────────────────────────────────────────────────── ↑↓ scroll · esc close ─╯              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;

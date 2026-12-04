@@ -6,7 +6,7 @@ export type Action =
   | 'view-chat' | 'view-tasks' | 'view-routines' | 'view-memory' | 'view-skills' | 'view-files' | 'view-settings'
   | 'up' | 'down' | 'left' | 'right' | 'open' | 'filter' | 'top' | 'bottom' | 'new-agent' | 'rename-agent' | 'delete-agent' | 'pin' | 'primary' | 'section' | 'edit-agent'
   | 'page-up' | 'page-down' | 'half-up' | 'half-down' | 'prev-block' | 'next-block' | 'toggle-block' | 'copy-block' | 'copy-last' | 'run-code' | 'pager' | 'focus-input' | 'retry' | 'clear-chat'
-  | 'send' | 'newline' | 'editor' | 'attach-file'
+  | 'send' | 'newline' | 'editor' | 'attach-file' | 'run-settings'
   | 'approve' | 'deny' | 'later'
   | 'panel-new' | 'panel-delete' | 'panel-edit' | 'panel-run' | 'panel-toggle' | 'panel-cancel' | 'panel-up-dir' | 'panel-refresh' | 'panel-key' | 'panel-model' | 'panel-provider';
 
@@ -21,6 +21,7 @@ export const KEYMAP: Binding[] = [
   { ctx: 'global', keys: ['ctrl+k'], label: '^k', desc: 'Command palette (also : when not typing)', action: 'palette', hint: 6 },
   { ctx: 'global', keys: ['ctrl+p'], label: '^p', desc: 'Pending approvals (all bots)', action: 'approvals' },
   { ctx: 'global', keys: ['ctrl+g'], label: '^g', desc: 'Attach pane: tool output and tasks of this bot', action: 'attach-pane', hint: 2 },
+  { ctx: 'global', keys: ['alt+m'], label: 'M-m', desc: 'Model, context window and effort for this bot', action: 'run-settings' },
   { ctx: 'global', keys: ['ctrl+t'], label: '^t', desc: 'Switch theme (navy / light / high contrast)', action: 'theme' },
   { ctx: 'global', keys: ['tab'], label: 'tab', desc: 'Next pane', action: 'focus-next' },
   { ctx: 'global', keys: ['shift+tab'], label: 'S-tab', desc: 'Previous pane', action: 'focus-prev' },
@@ -59,6 +60,7 @@ export const KEYMAP: Binding[] = [
   { ctx: 'chat', keys: ['ctrl+o'], label: '^o', desc: 'Open selected block in $PAGER', action: 'pager', hint: 6 },
   { ctx: 'chat', keys: ['i', 'a'], label: 'i', desc: 'Type a message', action: 'focus-input' },
   { ctx: 'chat', keys: ['R'], label: 'R', desc: 'Retry last message', action: 'retry' },
+  { ctx: 'chat', keys: ['m'], label: 'm', desc: 'Model, context window and effort for this bot', action: 'run-settings' },
 
   { ctx: 'input', keys: ['escape'], label: 'esc', desc: 'Back to bots', action: 'escape', hint: 1 },
   { ctx: 'input', keys: ['enter'], label: 'enter', desc: 'Send', action: 'send' },

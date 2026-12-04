@@ -28,7 +28,7 @@ export type Overlay =
   | { kind: 'approvals'; idx: number }
   | { kind: 'form'; title: string; fields: FormField[]; idx: number; submit: (values: Record<string, string>) => void; error?: string; submitLabel?: string }
   | { kind: 'confirm'; title: string; body: string; yes: () => void; danger?: boolean }
-  | { kind: 'picker'; title: string; items: { label: string; hint?: string; value: string }[]; idx: number; pick: (v: string) => void }
+  | { kind: 'picker'; title: string; items: { label: string; hint?: string; value: string; disabled?: string }[]; idx: number; pick: (v: string) => void; note?: string }
   | { kind: 'detail'; title: string; text: string; markdown?: boolean; scroll: number };
 
 export type ConnState = 'discovering' | 'connecting' | 'online' | 'retrying' | 'offline' | 'incompatible';
@@ -47,6 +47,8 @@ export interface Panels {
 export interface Toast { text: string; kind: 'info' | 'ok' | 'error'; at: number }
 
 export interface Model {
+  /** Per-bot model / context window / effort, loaded when a chat opens (see runsettings.ts). */
+  runSettings: Record<string, import('./runsettings.js').RunInfo>;
   cfg: Config;
   caps: Caps;
   theme: Theme;
