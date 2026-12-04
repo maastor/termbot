@@ -152,12 +152,15 @@ export async function doctor(p: Parsed, out: (s: string) => void = (s) => proces
         const old = cmpVersion(h.version, MIN_SERVER) < 0;
         line(old ? 'fail' : 'ok', 'server', `${url} · local-grokbot ${h.version} (schema ${h.schemaVersion}) · up ${h.uptimeSec}s`, old ? `Update the server to ${MIN_SERVER}+.` : undefined);
         const prov = h.checks?.provider;
-        line(prov === 'ok' ? 'ok' : 'warn', 'provider', `${h.provider}${h.model ? ` · ${h.model}` : ''}${prov !== 'ok' ? ' (not ready: add a key in Settings)' : ''}`);
+        line(prov === 'ok' ? 'ok' : 'warn', 'provider', `${h.provider}${h.model ? ` · ${h.model}` : ''}${prov !== 'ok' ? ' (not ready: pick a coding-agent CLI or add an API key in 7 Settings)' : ''}`);
         const agents = await api.agents();
         const ap = await api.approvals();
         line('ok', 'data', `${agents.length} bots, ${ap.length} pending approvals`);
         const am = await api.agentMessages({ limit: 1 }).catch(() => null);
-        line('ok', 'features', `bot-to-bot messaging: ${am ? 'yes' : 'no (older server)'}`);
+        const has = (p: string) => api.get(p).then(() => true, () => false);
+        const [ident, layered, clis] = await Promise.all([has('/api/templates'), has('/api/llm/capabilities'), has('/api/cli')]);
+        const yn = (b: boolean) => (b ? 'yes' : 'no');
+        line('ok', 'features', `bot-to-bot ${yn(!!am)} · identity ${yn(ident)} · per-bot model layers ${yn(layered)} · coding-agent CLIs ${yn(clis)}${ident && layered && clis ? '' : ' (older server)'}`);
         // SSE handshake
         const ctrl = new AbortController();
         const t0 = Date.now();
