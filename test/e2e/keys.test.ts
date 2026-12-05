@@ -142,6 +142,7 @@ run('e2e: keymap and screens', () => {
   it('^r fills the composer with a run: command for the selected code block', async () => {
     await p.type('run: echo hi'); // the mock replies with the tool output in a fenced block
     await p.keys(KEYS.enter);
+    await p.waitFor('exit_code: 0', 15_000);
     await idle('Shopping');
     await p.keys(KEYS.ctrl('r'));
     await p.waitFor('Review the command');

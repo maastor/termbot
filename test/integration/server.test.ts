@@ -67,10 +67,18 @@ run('integration: real server', () => {
     c.s.close();
   });
 
-  it('rejects a second send while busy with 409', async () => {
+  it('second send while busy routes in parallel on parallel-tasks servers (409 on legacy)', async () => {
     const a = await api.createAgent({ name: 'Busy' });
+    const h = await api.health();
+    const parallel = h.features?.includes('parallel-tasks');
     await api.send(a.id, 'run: sleep 1');
-    await expect(api.send(a.id, 'again')).rejects.toMatchObject({ status: 409 });
+    if (parallel) {
+      const res = await api.send(a.id, 'again');
+      expect(res.ok).toBe(true);
+      expect(res.route).toBeTruthy();
+    } else {
+      await expect(api.send(a.id, 'again')).rejects.toMatchObject({ status: 409 });
+    }
     await api.stop(a.id);
   });
 
@@ -188,7 +196,7 @@ run('integration: real server', () => {
     openAgent(m, a.id, ctx);
     for (const ch of 'tell me a story') update(m, { type: 'key', key: key(ch, {}, ch) }, ctx);
     update(m, { type: 'key', key: key('enter') }, ctx);
-    await until(() => !m.running.has(`agent:${a.id}`) && (m.threads[a.id]?.messages ?? []).some((x: Message) => x.role === 'assistant' && x.content && !x.meta?.streaming), 15_000);
+    await until(() => !m.running.has(`agent:${a.id}`) && (m.threads[`agent:${a.id}`]?.messages ?? []).some((x: Message) => x.role === 'assistant' && x.content && !x.meta?.streaming), 15_000);
     const screen = view(m).toText();
     expect(screen).toContain('tell me a story');
     expect(screen).toMatch(/Headless\s+\d+:\d+/);

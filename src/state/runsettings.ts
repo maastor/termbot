@@ -148,19 +148,20 @@ export type RunApi = {
   put<T>(p: string, b: unknown): Promise<T>;
 };
 
-export const threadLlmPath = (agentId: string) => `/api/threads/${encodeURIComponent(`agent:${agentId}`)}/llm`;
+export const threadLlmPath = (agentId: string, threadId?: string) => `/api/threads/${encodeURIComponent(threadId ?? `agent:${agentId}`)}/llm`;
 
-export async function fetchRun(api: RunApi, agentId: string, scope: Scope = 'agent'): Promise<RunInfo> {
+export async function fetchRun(api: RunApi, agentId: string, scope: Scope = 'agent', threadId?: string): Promise<RunInfo> {
   const r = emptyRun();
   r.scope = scope;
   const id = encodeURIComponent(agentId);
   try {
     await api.get('/api/llm/capabilities');
-    readLayered(r, await api.get(threadLlmPath(agentId)));
+    readLayered(r, await api.get(threadLlmPath(agentId, threadId)));
     r.loaded = true;
     return r;
   } catch (e) { if (!notFound(e)) throw e; }
-  const [llm, ctx] = await Promise.allSettled([api.get(`/api/agents/${id}/llm`), api.get(`/api/context?agentId=${id}`)]);
+  const ctxQuery = threadId ? `agentId=${id}&threadId=${encodeURIComponent(threadId)}` : `agentId=${id}`;
+  const [llm, ctx] = await Promise.allSettled([api.get(`/api/agents/${id}/llm`), api.get(`/api/context?${ctxQuery}`)]);
   if (llm.status === 'fulfilled') readLlm(r, llm.value);
   else if (!notFound(llm.reason)) throw llm.reason;
   if (ctx.status === 'fulfilled') readContext(r, ctx.value);

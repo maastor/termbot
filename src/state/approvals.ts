@@ -7,7 +7,7 @@
 import { ApiError } from '../api/client.js';
 import type { Approval } from '../api/types.js';
 import type { Model } from './model.js';
-import { thread } from './model.js';
+import { activeThread, thread } from './model.js';
 import { agentById, errText, run, toast, type Ctx } from './update.js';
 
 export const APPROVAL_FLAGS = ['approval-policy'];
@@ -36,7 +36,8 @@ export function detectApprovals(m: Model, ctx: Ctx, env: NodeJS.ProcessEnv = pro
 /** The level in effect for a bot ("Balanced (set for this bot)", "Inherited from Claude Code: …"). */
 export function loadPolicy(m: Model, ctx: Ctx, agentId: string) {
   if (!m.features.approvalPolicy) return;
-  run(ctx, ctx.api.approvalPolicy(agentId, thread(agentId)), (m, p) => { const l = p?.effective?.label; if (l) m.policy[agentId] = l; }, () => {});
+  const th = activeThread(m, agentId) ?? thread(agentId);
+  run(ctx, ctx.api.approvalPolicy(agentId, th), (m, p) => { const l = p?.effective?.label; if (l) m.policy[agentId] = l; }, () => {});
 }
 export const policyLine = (m: Model, agentId: string | null | undefined): string | null => (m.features.approvalPolicy && agentId ? m.policy[agentId] ?? null : null);
 

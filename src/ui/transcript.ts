@@ -1,5 +1,6 @@
-import type { Agent, AgentMessage, Message } from '../api/types.js';
+import type { Agent, AgentMessage, Message, ReplyToMeta, RouteSummary } from '../api/types.js';
 import { badges } from './badges.js';
+import { isHiddenMessage, routeChipLabel } from '../state/chats.js';
 import type { Line, Span, Style } from '../term/style.js';
 import { sanitize, width } from '../term/width.js';
 import { avatarLines } from './avatar.js';
@@ -20,6 +21,8 @@ export interface TranscriptOpts {
   agentsById: Map<string, Agent>;
   /** Agent-messaging records keyed by senderMessageId (outgoing cards). */
   sentBy?: Map<string, AgentMessage>;
+  /** Route chips keyed by messageId for live `→ #N` badges. */
+  routes?: Record<string, RouteSummary>;
   expanded: Record<string, boolean>;
   running: boolean;
   frame: number;
@@ -36,9 +39,10 @@ const TOOL_ICON: Record<string, string> = {
   spawn_task: '⇉', load_skill: '◆', save_skill: '◆', create_routine: '⟳', send_to_agent: '✉', list_agents: '☰', read_agent_transcript: '☰',
 };
 
-/** Whether a message shows in the transcript (assistant tool-call stubs and system rows don't). */
+/** Whether a message shows in the transcript (assistant tool-call stubs, hidden internal wakes and system rows don't). */
 export function visible(m: Message): boolean {
   if (m.role === 'system') return false;
+  if (isHiddenMessage(m)) return false;
   if (m.role === 'assistant' && !m.content && !m.meta?.streaming && m.toolCalls?.length) return false;
   return true;
 }
@@ -77,7 +81,11 @@ export function buildTranscript(messages: Message[], o: TranscriptOpts): Transcr
     if (m.role === 'user' || isAgentMessage(m)) sawAssistant = false; else if (m.role === 'assistant' && (m.content || m.meta?.streaming)) sawAssistant = true;
     const rec = m.role === 'tool' && m.name === 'send_to_agent' ? o.sentBy?.get(m.id) : undefined;
     const live = (m.role === 'assistant' && !!m.meta?.streaming && o.running) || (m.role === 'tool' && toolStatus(m) === 'running' && !rec) || (!!rec && (rec.status === 'queued' || rec.status === 'running'));
-    const key = `${rec ? `${rec.status}|${rec.reply?.length ?? 0}|${rec.updatedAt}|` : ''}${m.id}|${m.content.length}|${m.meta?.status ?? ''}|${m.meta?.streaming ? 1 : 0}|${o.width}|${o.expanded[m.id] ? 1 : 0}|${t.name}|${header ? 1 : 0}|${o.ascii ? 1 : 0}|${m.meta?.reply?.length ?? ''}`;
+    const route = (m.meta?.route as RouteSummary | undefined) ?? o.routes?.[m.id];
+    const replyTo = m.meta?.replyTo as ReplyToMeta | undefined;
+    const rKey = route ? `${route.action}:${route.taskNumber ?? ''}:${(route.taskNumbers ?? []).join(',')}:${route.mode ?? ''}` : '';
+    const repKey = replyTo ? `${replyTo.messageId ?? ''}:${replyTo.taskNumber ?? ''}:${replyTo.status ?? ''}` : '';
+    const key = `${rec ? `${rec.status}|${rec.reply?.length ?? 0}|${rec.updatedAt}|` : ''}${m.id}|${m.content.length}|${m.meta?.status ?? ''}|${m.meta?.streaming ? 1 : 0}|${o.width}|${o.expanded[m.id] ? 1 : 0}|${t.name}|${header ? 1 : 0}|${o.ascii ? 1 : 0}|${m.meta?.reply?.length ?? ''}|${rKey}|${repKey}`;
     if (live) anyLive = true;
     let piece = live ? undefined : cache.get(key);
     if (!piece) {
@@ -119,7 +127,14 @@ function userBubble(m: Message, o: TranscriptOpts): Piece {
   const maxW = Math.max(16, Math.min(o.width - 6, Math.floor(o.width * 0.72)));
   const kind = m.meta?.kind;
   const tag = kind === 'task_brief' ? 'Task brief' : kind === 'routine_prompt' ? 'Routine prompt' : kind === 'agent_request' ? 'From another bot' : null;
-  const head: Line = [...(tag ? [{ text: `${tag} · `, style: { fg: t.accent2 || undefined } }] : []), { text: clock(m.createdAt), style: { fg: t.dim || undefined } }, { text: '  You', style: { fg: t.strong || undefined, bold: true } }];
+  const route = (m.meta?.route as RouteSummary | undefined) ?? o.routes?.[m.id];
+  const chip = routeChipLabel(route, o.ascii);
+  const head: Line = [
+    ...(chip ? [{ text: `${chip} · `, style: { fg: t.accent || undefined, bold: true } }] : []),
+    ...(tag ? [{ text: `${tag} · `, style: { fg: t.accent2 || undefined } }] : []),
+    { text: clock(m.createdAt), style: { fg: t.dim || undefined } },
+    { text: '  You', style: { fg: t.strong || undefined, bold: true } },
+  ];
   const lines: Line[] = [[{ text: ' '.repeat(Math.max(0, o.width - lineWidth(head))) }, ...head]];
   const style: Style = mono ? { inverse: true } : { bg: t.userBg, fg: t.userFg };
   const body = wrap([{ text: sanitize(m.content) || ' ', style }], maxW - 2);
@@ -145,6 +160,23 @@ function assistant(m: Message, header: boolean, o: TranscriptOpts): Piece {
   }
   if (header) {
     lines.push([{ text: o.agent.name, style: { fg: t.accent || undefined, bold: true } }, { text: `  ${clock(m.createdAt)}`, style: { fg: t.dim || undefined } }, ...(m.meta?.model ? [{ text: ` · ${m.meta.model}`, style: { fg: t.faint || undefined } }] : [])]);
+  }
+  const replyTo = m.meta?.replyTo as ReplyToMeta | undefined;
+  if (replyTo && (replyTo.taskNumber != null || replyTo.preview || replyTo.taskTitle)) {
+    const arrow = o.ascii ? '<-' : '↩';
+    const num = replyTo.taskNumber != null ? ` #${replyTo.taskNumber}` : '';
+    const refText = replyTo.preview
+      ? `"${sanitize(replyTo.preview).replace(/\s+/g, ' ').slice(0, Math.max(12, o.width - 24))}"`
+      : replyTo.taskTitle
+        ? sanitize(replyTo.taskTitle).replace(/\s+/g, ' ').slice(0, Math.max(12, o.width - 24))
+        : '';
+    const st = replyTo.status && replyTo.status !== 'done' ? ` · ${replyTo.status}` : '';
+    const stColor = replyTo.status === 'error' ? t.err : t.warn;
+    lines.push(clipLine([
+      { text: `${arrow}${num}`, style: { fg: t.accent2 || undefined, bold: true } },
+      ...(refText ? [{ text: ` · ${refText}`, style: { fg: t.dim || undefined } }] : []),
+      ...(st ? [{ text: st, style: { fg: stColor || undefined } }] : []),
+    ], o.width));
   }
   if (notice) lines.push([{ text: m.meta?.kind === 'task_result' ? `${o.ascii ? '>>' : '⇉'} Background task finished` : `${o.ascii ? '@' : '⟳'} Routine finished`, style: { fg: t.accent2 || undefined, bold: true } }]);
   const bodyW = Math.max(10, o.width - (notice ? 2 : 0));

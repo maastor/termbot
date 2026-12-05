@@ -63,7 +63,10 @@ export function onlineModel(agents: Agent[], o: { cols?: number; rows?: number; 
   m.conn = { state: 'online', attempt: 0, everOnline: true, url: 'http://127.0.0.1:7777', health: { ok: true, version: '0.1.0', uptimeSec: 1, schemaVersion: 1, provider: 'mock', model: 'mock', checks: {} } };
   m.agents = agents;
   m.botCursor = agents[0]?.id ?? null;
-  for (const [id, ms] of Object.entries(o.messages ?? {})) m.threads[id] = { messages: ms, hasMore: false, oldestId: ms[0]?.id ?? null, loaded: true, loading: false, loadingOlder: false } as Model['threads'][string];
+  for (const [id, ms] of Object.entries(o.messages ?? {})) {
+    const key = id.startsWith('agent:') || id.startsWith('chat:') ? id : `agent:${id}`;
+    m.threads[key] = { messages: ms, hasMore: false, oldestId: ms[0]?.id ?? null, loaded: true, loading: false, loadingOlder: false } as Model['threads'][string];
+  }
   if (o.open) { m.openId = o.open; m.focus = 'input'; m.botCursor = o.open; }
   return m;
 }

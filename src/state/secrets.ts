@@ -5,7 +5,9 @@
  */
 import { ApiError } from '../api/client.js';
 import type { SecretRequest } from '../api/types.js';
-import type { Model } from './model.js';
+import { activeThread, type Model } from './model.js';
+import { viaLabel } from '../ui/badges.js';
+import { cardContextParts } from './chats.js';
 import { errText, field, form, run, toast, type Ctx } from './update.js';
 
 export function loadSecrets(m: Model, ctx: Ctx) {
@@ -34,13 +36,22 @@ export function onSecretEvent(m: Model, e: { type: string; [k: string]: any }, c
 
 export function pendingSecretForOpen(m: Model): SecretRequest | null {
   if (!m.openId || m.view !== 'chat' || !m.features.secrets) return null;
-  return m.secrets.find((r) => r.agentId === m.openId && !m.dismissedSecrets.has(r.id)) ?? null;
+  const th = activeThread(m);
+  return m.secrets.find((r) =>
+    r.agentId === m.openId &&
+    !m.dismissedSecrets.has(r.id) &&
+    (!r.parentThreadId || r.parentThreadId === th) &&
+    (!r.threadId || r.threadId === th || r.parentThreadId === th || (!r.threadId.startsWith('chat:') && !r.threadId.startsWith('ptask:')))
+  ) ?? null;
 }
 
 /** The masked prompt. `hint` says where the value goes; the value itself is never shown. */
 export function answerSecret(m: Model, r: SecretRequest, ctx: Ctx) {
-  const title = `${r.agentName || 'A bot'} asks for ${r.label || r.name}`;
-  form(m, title, [field('value', r.label || r.name, '', { mask: true, hint: `${r.origin ? `only sent to ${r.origin} · ` : ''}stored on the server, the bot never sees it`, placeholder: r.reason || '' })], (vals) => {
+  const ctxParts = cardContextParts(r, viaLabel(r));
+  const ctxSuffix = ctxParts.length ? ` [${ctxParts.join(' · ')}]` : '';
+  const title = `${r.agentName || 'A bot'} asks for ${r.label || r.name}${ctxSuffix}`;
+  const hint = [ctxParts.length ? ctxParts.join(' · ') : '', r.origin ? `only sent to ${r.origin}` : '', 'stored on the server, the bot never sees it'].filter(Boolean).join(' · ');
+  form(m, title, [field('value', r.label || r.name, '', { mask: true, hint, placeholder: r.reason || '' })], (vals) => {
     const value = (vals.value ?? '').replace(/[\r\n]/g, '');
     const top = m.overlays[m.overlays.length - 1];
     if (!value) { if (top?.kind === 'form') top.error = 'Type the value, or press esc and decline with x.'; return; }

@@ -126,10 +126,10 @@ describe('composer', () => {
   it('end jumps the transcript to the bottom once the cursor is at the end', () => {
     const t = setup({ open: A.id, messages: { [A.id]: Array.from({ length: 80 }, (_, i) => msg(A, i % 2 ? 'assistant' : 'user', `message ${i}`)) } });
     t.press('pageup');
-    expect(t.m.chat[A.id].scroll).toBeGreaterThan(0);
+    expect(t.m.chat[`agent:${A.id}`].scroll).toBeGreaterThan(0);
     expect(t.screen()).toMatch(/more lines? · end to jump down/);
     t.press('end');
-    expect(t.m.chat[A.id].scroll).toBe(0);
+    expect(t.m.chat[`agent:${A.id}`].scroll).toBe(0);
   });
 });
 
@@ -193,7 +193,7 @@ describe('mouse', () => {
     const before = t.m.openId!;
     t.m.openId = A.id;
     update(t.m, { type: 'mouse', action: 'wheelup', button: 64, x: 100, y: 15 }, t.ctx);
-    expect(t.m.chat[A.id].scroll).toBeGreaterThan(0);
+    expect(t.m.chat[`agent:${A.id}`].scroll).toBeGreaterThan(0);
     void before;
   });
 });

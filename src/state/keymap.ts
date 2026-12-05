@@ -8,6 +8,7 @@ export type Action =
   | 'page-up' | 'page-down' | 'half-up' | 'half-down' | 'prev-block' | 'next-block' | 'toggle-block' | 'copy-block' | 'copy-last' | 'run-code' | 'pager' | 'focus-input' | 'retry' | 'clear-chat'
   | 'send' | 'newline' | 'editor' | 'attach-file' | 'run-settings'
   | 'approve' | 'deny' | 'later' | 'chains' | 'cancel-message' | 'answer-question' | 'secret-answer' | 'secret-decline' | 'secret-later' | 'answer-secret' | 'rooms' | 'usage' | 'policy' | 'policy-bot' | 'policy-chat' | 'stored-secrets' | 'mcp' | 'triggers' | 'export-bot' | 'import-bot' | 'prices' | 'panel-triggers' | 'pause-bot' | 'pause-all' | 'approve-bot' | 'approve-all-bots' | 'approve-like' | 'deny-like'
+  | 'chats' | 'prev-chat' | 'next-chat' | 'chat-tasks'
   | 'browser-view' | 'takeover-open' | 'takeover-headed' | 'takeover-view' | 'takeover-copy' | 'takeover-done' | 'takeover-cancel' | 'takeover-later'
   | 'panel-new' | 'panel-delete' | 'panel-edit' | 'panel-run' | 'panel-toggle' | 'panel-cancel' | 'panel-up-dir' | 'panel-refresh' | 'panel-key' | 'panel-model' | 'panel-provider'
   | 'memory-type' | 'memory-scope' | 'memory-set-type' | 'memory-move' | 'identity-workspace' | 'identity-prompt';
@@ -43,6 +44,10 @@ export const KEYMAP: Binding[] = [
   { ctx: 'bots', keys: ['p'], label: 'p', desc: 'Pin / unpin', action: 'pin', hint: 4 },
   { ctx: 'bots', keys: ['*'], label: '*', desc: 'Make primary (★)', action: 'primary' },
   { ctx: 'bots', keys: ['s'], label: 's', desc: 'Move to section', action: 'section', hint: 5 },
+  { ctx: 'bots', keys: ['c'], label: 'c', desc: 'Chats (switch, new, rename, archive, delete)', action: 'chats' },
+  { ctx: 'bots', keys: ['[', '{'], label: '[ ]', desc: 'Previous / next chat', action: 'prev-chat' },
+  { ctx: 'bots', keys: [']', '}'], label: '', desc: '', action: 'next-chat' },
+  { ctx: 'bots', keys: ['t'], label: 't', desc: 'Parallel tasks for this chat', action: 'chat-tasks' },
 
   { ctx: 'chat', keys: ['escape'], label: 'esc', desc: 'Back to bots', action: 'escape', hint: 1 },
   { ctx: 'chat', keys: ['up', 'k'], label: '↑↓ jk', desc: 'Scroll', action: 'up' },
@@ -65,6 +70,10 @@ export const KEYMAP: Binding[] = [
   { ctx: 'chat', keys: ['i', 'a'], label: 'i', desc: 'Type a message', action: 'focus-input' },
   { ctx: 'chat', keys: ['R'], label: 'R', desc: 'Retry last message', action: 'retry' },
   { ctx: 'chat', keys: ['m'], label: 'm', desc: 'Model, context window and effort for this bot', action: 'run-settings' },
+  { ctx: 'chat', keys: ['c'], label: 'c', desc: 'Chats (switch, new, rename, archive, delete)', action: 'chats' },
+  { ctx: 'chat', keys: ['{'], label: '{ }', desc: 'Previous / next chat', action: 'prev-chat' },
+  { ctx: 'chat', keys: ['}'], label: '', desc: '', action: 'next-chat' },
+  { ctx: 'chat', keys: ['t'], label: 't', desc: 'Parallel tasks for this chat', action: 'chat-tasks' },
 
   { ctx: 'input', keys: ['escape'], label: 'esc', desc: 'Back to bots', action: 'escape', hint: 1 },
   { ctx: 'input', keys: ['enter'], label: 'enter', desc: 'Send', action: 'send' },

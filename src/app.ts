@@ -10,7 +10,8 @@ import { saveConfig, type Config } from './config.js';
 import { DEFAULT_URL, discover } from './discover.js';
 import { LocalStore } from './localstate.js';
 import type { Logger } from './log.js';
-import type { Model } from './state/model.js';
+import { activeThread, type Model } from './state/model.js';
+import { anyActiveChatTasks } from './state/chats.js';
 import { act, createModel, onEvent, onHealth, onHello, onReset, onStreamStatus, reconcile, tick, update, type Ctx } from './state/update.js';
 import type { Caps } from './term/caps.js';
 import { ESC_TIMEOUT_MS, InputParser } from "./term/input.js";
@@ -108,7 +109,7 @@ export async function runApp(o: AppOpts): Promise<number> {
   const perfStats = () => {
     const sorted = [...samples].sort((a, b) => a - b);
     const q = (p: number) => +(sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] ?? 0).toFixed(2);
-    return { frames, avgMs: +(totalMs / Math.max(1, frames)).toFixed(2), p50Ms: q(0.5), p95Ms: q(0.95), slowestMs: +slowest.toFixed(2), threadMessages: m.openId ? m.threads[m.openId]?.messages.length ?? 0 : 0, agents: m.agents.length };
+    return { frames, avgMs: +(totalMs / Math.max(1, frames)).toFixed(2), p50Ms: q(0.5), p95Ms: q(0.95), slowestMs: +slowest.toFixed(2), threadMessages: activeThread(m) ? m.threads[activeThread(m)!]?.messages.length ?? 0 : 0, agents: m.agents.length };
   };
   const render = () => {
     renderQueued = false;
@@ -209,7 +210,7 @@ export async function runApp(o: AppOpts): Promise<number> {
     api = new Api({ baseUrl: url, userAgent: `termbot/${VERSION}` });
     m.local = store.forServer(url);
     m.conn = { state: 'connecting', attempt: 0, everOnline: false, url };
-    m.agents = []; m.threads = {}; m.openId = null; m.focus = 'bots'; m.previews = {}; m.unread = {}; m.roomUnread = {}; m.roomSeeded = new Set(); m.approvals = [];
+    m.agents = []; m.threads = {}; m.chats = {}; m.chatTasks = {}; m.routes = {}; m.lastBootId = null; m.openId = null; m.focus = 'bots'; m.previews = {}; m.unread = {}; m.roomUnread = {}; m.roomSeeded = new Set(); m.approvals = [];
     healthAttempt = 0;
     log.info('connect', { url });
     void checkHealth();
@@ -307,7 +308,7 @@ export async function runApp(o: AppOpts): Promise<number> {
   stdout.on('resize', onResize);
   const ticker = setInterval(() => {
     tick(m, Date.now());
-    const animating = m.running.size > 0 || !!m.toast || m.conn.state !== 'online' || m.agentMessages.some((r) => r.status === 'running' || r.status === 'queued');
+    const animating = m.running.size > 0 || anyActiveChatTasks(m) || !!m.toast || m.conn.state !== 'online' || m.agentMessages.some((r) => r.status === 'running' || r.status === 'queued');
     if (animating || m.frame % 300 === 0) requestRender();
   }, 100);
   render();

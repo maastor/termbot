@@ -1,4 +1,4 @@
-import type { Agent, AgentMessage, Approval, Chain, Health, IdentityView, Memory, MemoryType, Message, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, SecretRequest, Room, RoomView, Usage, Pause } from '../api/types.js';
+import type { Agent, AgentMessage, Approval, Chain, ChatSummary, ChatTask, ChatTaskDetail, Health, IdentityView, Memory, MemoryType, Message, Providers, RouteSummary, Routine, Settings, Skill, Task, Template, WorkspaceView, SecretRequest, Room, RoomView, Usage, Pause } from '../api/types.js';
 import type { Config } from '../config.js';
 import type { ServerLocal } from '../localstate.js';
 import type { Caps } from '../term/caps.js';
@@ -37,7 +37,9 @@ export type Overlay =
   | { kind: 'admin'; a: AdminState }
   | { kind: 'rooms'; idx: number; rooms: Room[] | null; room: { view: RoomView; input: Editor; scroll: number } | null; error?: string }
   | { kind: 'usage'; data: Usage | null; error?: string; idx: number; metric?: 'usd' | 'tokens'; days?: number }
-  | { kind: 'chains'; idx: number; chains: Chain[] | null; chain: { id: string; messages: AgentMessage[] } | null; nodeIdx: number; error?: string };
+  | { kind: 'chains'; idx: number; chains: Chain[] | null; chain: { id: string; messages: AgentMessage[] } | null; nodeIdx: number; error?: string }
+  | { kind: 'chats'; agentId: string; idx: number; showArchived: boolean; items: ChatSummary[] | null; loading: boolean; error?: string }
+  | { kind: 'chat-tasks'; agentId: string; threadId: string; chatId: string; idx: number; detail: ChatTaskDetail | null; detailLoading: boolean; detailScroll: number; error?: string };
 
 /** The in-terminal live browser (watch, or control during a takeover). See src/browser/. */
 export interface BrowserView {
@@ -132,7 +134,15 @@ export interface Model {
   quitArmedAt: number;
   termFocused: boolean;
   /** Server features detected at connect. */
-  features: { agentMessaging: boolean; /** per-bot identity, typed memory, scoped skills and templates (docs/IDENTITY.md) */ identity: boolean; /** browser takeover + live view (docs/BROWSER-CLIENT.md) */ takeover: boolean; /** bot messaging v2: chains, cancel, intents, peer status (docs/BOT-MESSAGING.md) */ messagingV2: boolean; /** approval levels, remembered decisions, digests (docs/APPROVALS.md) */ approvalPolicy: boolean; /** secret requests (docs/SECRETS.md) */ secrets: boolean; /** group chats (docs/GROUP-CHATS.md) */ rooms: boolean; /** usage, caps and pause (docs/USAGE.md) */ usage: boolean };
+  features: { agentMessaging: boolean; /** per-bot identity, typed memory, scoped skills and templates (docs/IDENTITY.md) */ identity: boolean; /** browser takeover + live view (docs/BROWSER-CLIENT.md) */ takeover: boolean; /** bot messaging v2: chains, cancel, intents, peer status (docs/BOT-MESSAGING.md) */ messagingV2: boolean; /** approval levels, remembered decisions, digests (docs/APPROVALS.md) */ approvalPolicy: boolean; /** secret requests (docs/SECRETS.md) */ secrets: boolean; /** group chats (docs/GROUP-CHATS.md) */ rooms: boolean; /** usage, caps and pause (docs/USAGE.md) */ usage: boolean; /** multiple chats per bot (#11) */ multipleChats: boolean; /** smart parallel chat tasks (Phase 1) */ parallelTasks: boolean };
+  /** Per-bot chat summaries (agentId → ChatSummary[], main chat first). */
+  chats: Record<string, ChatSummary[]>;
+  /** Parallel chat tasks keyed by parentThreadId (`agent:<id>` or `chat:<chatId>`). */
+  chatTasks: Record<string, ChatTask[]>;
+  /** Route chips keyed by user messageId for immediate `→ #N` display. */
+  routes: Record<string, RouteSummary>;
+  /** Last seen server bootId for restart resync detection. */
+  lastBootId: string | null;
   templates: Template[];
   agentMessages: AgentMessage[];
   /** Peer status per bot (GET /api/agents/:id/mailbox). */
@@ -150,7 +160,12 @@ export interface Model {
 }
 
 export const DEFAULT_CHAT = (): ChatState => ({ scroll: 0, sel: null, expanded: {}, lastTotal: 0 });
+export const MAIN_CHAT_ID = 'main';
 export const thread = (id: string) => `agent:${id}`;
+export const threadForChat = (agentId: string, chatId?: string | null) => (!chatId || chatId === MAIN_CHAT_ID ? `agent:${agentId}` : `chat:${chatId}`);
+export const chatIdFromThread = (threadId: string) => (threadId.startsWith('chat:') ? threadId.slice(5) : MAIN_CHAT_ID);
+export const selectedChatId = (m: Model, agentId: string) => (m.features.multipleChats ? m.local.selectedChat[agentId] || MAIN_CHAT_ID : MAIN_CHAT_ID);
+export const activeThread = (m: Model, agentId: string | null = m.openId): string | null => (agentId ? threadForChat(agentId, selectedChatId(m, agentId)) : null);
 
 /** A list screen with actions: the shape every management screen (policy, rules, MCP, triggers, secrets, pickers) uses. */
 export interface AdminRow { id: string; label: string; detail?: string; tone?: 'ok' | 'warn' | 'err' | 'dim'; checked?: boolean; data?: any }

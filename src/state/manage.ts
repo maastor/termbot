@@ -4,7 +4,7 @@
  * are write-only here too: shown as dots, sent in the request body, never echoed.
  */
 import { adminOverlay, loadRows, openAdmin } from './admin.js';
-import type { AdminRow, Model } from './model.js';
+import { activeThread, type AdminRow, type Model } from './model.js';
 import { agentById, confirm, errText, field, form, run, toast, type Ctx } from './update.js';
 import { loadPolicy } from './approvals.js';
 import { ago } from '../ui/format.js';
@@ -85,7 +85,7 @@ export function pickLevel(m: Model, ctx: Ctx, scope: 'agent' | 'chat') {
   if (!m.features.approvalPolicy) return oldServer(m, 'approval levels');
   const a = m.openId ? agentById(m, m.openId) : null;
   if (!a) { toast(m, 'Open a bot first.', 'info'); return; }
-  const id = scope === 'agent' ? a.id : `agent:${a.id}`;
+  const id = scope === 'agent' ? a.id : (activeThread(m, a.id) ?? `agent:${a.id}`);
   const items = [{ label: scope === 'agent' ? 'Same as Settings' : 'Same as the bot', value: '', hint: 'clear the override' }, ...['inherit', 'autonomous', 'balanced', 'cautious', 'custom'].map((l) => ({ label: l[0].toUpperCase() + l.slice(1), value: l }))];
   picker(m, `Approval level for ${scope === 'agent' ? a.name : `this chat with ${a.name}`}`, items, (v) => run(ctx, ctx.api.putApprovalPolicy({ scope, id, level: v || null }), (m) => { toast(m, v ? `Level set to ${v}.` : 'Override cleared.', 'ok'); loadPolicy(m, ctx, a.id); }, (m, e) => toast(m, `Couldn't save: ${errText(e)}`, 'error')), `Now: ${m.policy[a.id] ?? 'unknown'}`);
 }

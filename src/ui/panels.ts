@@ -2,6 +2,7 @@ import type { Frame, Rect } from '../term/frame.js';
 import type { Line, Style } from '../term/style.js';
 import { truncate, width } from '../term/width.js';
 import type { Model } from '../state/model.js';
+import { routineChatLabel } from '../state/chats.js';
 import { ago, bytes, shortWhen } from './format.js';
 import { renderMarkdown } from './markdown.js';
 import { ascii, drawHeader, drawTabs } from './view.js';
@@ -23,11 +24,20 @@ export function panelItems(m: Model): PanelItem[] {
       cols: [{ text: `${statusIcon(x.status, a)} `, style: { fg: C(x.status === 'error' ? t.err : x.status === 'done' ? t.ok : x.status === 'running' ? t.running : t.dim) } }, { text: x.title || x.prompt.slice(0, 60), style: { fg: C(t.strong) } }, { text: `  ${x.status} · ${shortWhen(x.createdAt, m.now)}`, style: dim }],
       detail: `**${x.title}**  \nStatus: ${x.status}${x.finishedAt ? ` · finished ${ago(x.finishedAt, m.now)}` : ''}\n\n**Prompt**\n\n${x.prompt}\n\n**Result**\n\n${x.result || '_(none yet)_'}`, markdown: true,
     }));
-    case 'routines': return (m.panels.routines ?? []).filter((x) => !m.openId || x.agentId === m.openId).map((x) => ({
-      key: x.id,
-      cols: [{ text: x.enabled ? (a ? '[on]  ' : '● ') : (a ? '[off] ' : '○ '), style: { fg: C(x.enabled ? t.ok : t.faint) } }, { text: x.name, style: { fg: C(t.strong) } }, { text: `  ${x.cron || 'no schedule'}`, style: { fg: C(t.accent2) } }, { text: `  ${x.running ? 'running' : x.nextRunAt ? `next ${ago(x.nextRunAt, m.now)}` : !x.cron ? 'on triggers' : 'paused'}${x.lastRunAt ? ` · last ${ago(x.lastRunAt, m.now)}` : ''}`, style: dim }],
-      detail: `**${x.name}** \`${x.cron || 'no schedule'}\` — ${x.enabled ? 'enabled' : 'disabled'}\n\n${x.prompt}`, markdown: true,
-    }));
+    case 'routines': return (m.panels.routines ?? []).filter((x) => !m.openId || x.agentId === m.openId).map((x) => {
+      const chatLabel = m.features.multipleChats && x.chatId && x.chatId !== 'main' ? routineChatLabel(m, x.agentId, x.chatId) : '';
+      return {
+        key: x.id,
+        cols: [
+          { text: x.enabled ? (a ? '[on]  ' : '● ') : (a ? '[off] ' : '○ '), style: { fg: C(x.enabled ? t.ok : t.faint) } },
+          { text: x.name, style: { fg: C(t.strong) } },
+          { text: `  ${x.cron || 'no schedule'}`, style: { fg: C(t.accent2) } },
+          ...(chatLabel ? [{ text: `  ${a ? '->' : '→'} ${chatLabel}`, style: { fg: C(t.accent) } }] : []),
+          { text: `  ${x.running ? 'running' : x.nextRunAt ? `next ${ago(x.nextRunAt, m.now)}` : !x.cron ? 'on triggers' : 'paused'}${x.lastRunAt ? ` · last ${ago(x.lastRunAt, m.now)}` : ''}`, style: dim },
+        ],
+        detail: `**${x.name}** \`${x.cron || 'no schedule'}\` — ${x.enabled ? 'enabled' : 'disabled'}${chatLabel ? `  \nDeliver to: ${chatLabel}` : ''}\n\n${x.prompt}`, markdown: true,
+      };
+    });
     case 'memory': return memoryShown(m).map((x) => ({
       key: x.id,
       // identity servers: a type badge, and "shared" for what every bot sees

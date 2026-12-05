@@ -15,6 +15,8 @@ import { botRows, capsLine, chartLines, sparkline, fmtTokens, fmtUsd } from '../
 import { creatureFor } from './avatar.js';
 import { buildTree } from '../state/botmsg.js';
 import { statusGlyph, badges, viaLabel } from './badges.js';
+import { activeTasksForThread, cardContextParts, chatsForAgent, isActiveTaskStatus, tasksForThread, workspaceShortLabel } from '../state/chats.js';
+import { selectedChatId } from '../state/model.js';
 import { qrLines } from './browser.js';
 import { security } from '../browser/protocol.js';
 import { clipLine, lineWidth, wrap } from './wrap.js';
@@ -43,6 +45,8 @@ export function drawOverlay(f: Frame, m: Model, o: Overlay, top: boolean) {
     case 'approvals': return approvals(f, m, o.idx);
     case 'chains': return chains(f, m, o);
     case 'rooms': return rooms(f, m, o);
+    case 'chats': return chatsOverlay(f, m, o);
+    case 'chat-tasks': return chatTasksOverlay(f, m, o);
     case 'admin': return adminView(f, m, o.a);
     case 'usage': return usageView(f, m, o);
     case 'qr': {
@@ -125,7 +129,12 @@ export function helpLines(m: Model, w: number): Line[] {
   const groups: KeyCtx[] = ['global', 'bots', 'chat', 'input', 'approval', ...(m.features.secrets ? ['secret' as const] : []), ...(m.features.takeover ? ['takeover' as const] : []), 'panel'];
   for (const g of groups) {
     out.push([{ text: CTX_TITLE[g], style: { fg: C(t.accent), bold: true } }]);
-    const rows = [...KEYMAP, ...(g === 'global' ? NOT_TYPING : [])].filter((b) => b.ctx === g && b.label && (b.action !== 'browser-view' || m.features.takeover));
+    const rows = [...KEYMAP, ...(g === 'global' ? NOT_TYPING : [])].filter((b) =>
+      b.ctx === g && b.label
+      && (b.action !== 'browser-view' || m.features.takeover)
+      && (!['chats', 'prev-chat', 'next-chat'].includes(b.action) || m.features.multipleChats)
+      && (b.action !== 'chat-tasks' || m.features.parallelTasks)
+    );
     for (const b of rows) {
       const view = b.views ? `  (${b.views.join(', ')})` : '';
       out.push(clipLine([{ text: `  ${b.label.padEnd(12)}`, style: { fg: C(t.strong), bold: true } }, { text: b.desc, style: { fg: C(t.fg) } }, { text: view, style: { fg: C(t.faint) } }], w));
@@ -133,7 +142,22 @@ export function helpLines(m: Model, w: number): Line[] {
     out.push([]);
   }
   out.push([{ text: 'Slash commands in the message box', style: { fg: C(t.accent), bold: true } }]);
-  for (const [k, d] of [['/clear', 'Clear chat history'], ['/retry', 'Send your last message again'], ['/copy', 'Copy the last reply'], ['/stop', 'Stop the reply'], ['/attach <path>', 'Attach an image'], ['/theme [navy|light|contrast]', 'Switch theme'], ['/help', 'This screen']]) out.push(clipLine([{ text: `  ${k.padEnd(30)}`, style: { fg: C(t.strong) } }, { text: d, style: { fg: C(t.fg) } }], w));
+  const slashRows: [string, string][] = [
+    ['/clear', 'Clear chat history'],
+    ['/retry', 'Send your last message again'],
+    ['/copy', 'Copy the last reply'],
+    ['/stop', 'Stop the reply'],
+    ...(m.features.multipleChats ? [['/chat', 'Open Chats switcher'] as [string, string]] : []),
+    ...(m.features.parallelTasks ? [
+      ['/task <prompt>', 'Start a parallel background task'] as [string, string],
+      ['/steer #N <text>', 'Steer or redirect task #N'] as [string, string],
+      ['/stop #N  |  /stop all', 'Cancel task #N or all active tasks'] as [string, string],
+    ] : []),
+    ['/attach <path>', 'Attach an image'],
+    ['/theme [navy|light|contrast]', 'Switch theme'],
+    ['/help', 'This screen'],
+  ];
+  for (const [k, d] of slashRows) out.push(clipLine([{ text: `  ${k.padEnd(30)}`, style: { fg: C(t.strong) } }, { text: d, style: { fg: C(t.fg) } }], w));
   out.push([]);
   out.push([{ text: 'Mouse: wheel scrolls the pane under the pointer; click a bot to open it.', style: { fg: C(t.dim) } }]);
   return out;
@@ -179,7 +203,8 @@ function approvals(f: Frame, m: Model, idx: number) {
     if (agent) { const sp = avatarLines(agent, (sel ? t.selBg : t.raised) || '#000000', spriteMode(m)).small; f.line(r.x + 2, y, sp[0], 6); f.line(r.x + 2, y + 1, sp[1], 6); }
     if (it.kind === 'approval') {
       const a = it.a;
-      const where = `${a.taskId ? ' · background task' : a.routineRunId ? ' · routine' : ''}${a.via ? ` · via ${viaLabel(a)}` : ''}`;
+      const ctxParts = cardContextParts(a, viaLabel(a));
+      const where = ctxParts.length ? ` · ${ctxParts.join(' · ')}` : '';
       const exp = `expires ${ago(a.expiresAt, m.now)}`;
       f.line(r.x + 10, y, clipLine([{ text: agent?.name ?? 'Unknown bot', style: { ...st, bold: true } }, { text: `  wants to use ${a.tool}${where}`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }], Math.max(10, r.w - 10 - width(exp) - 6)), r.w);
       f.text(r.x + r.w - width(exp) - 3, y, exp, { ...st, fg: sel ? st.fg : C(t.faint) });
@@ -384,5 +409,159 @@ function adminView(f: Frame, m: Model, a: AdminState) {
     f.fill({ x: r.x + 1, y, w: r.w - 2, h: 1 }, st);
     const box = row.checked === undefined ? '' : row.checked ? (A ? '[x] ' : '☑ ') : (A ? '[ ] ' : '☐ ');
     f.line(r.x + 3, y, clipLine([{ text: `${box}${row.label}`, style: { ...st, bold: true, fg: sel ? st.fg : C(tone(row.tone) ?? t.fg) } }, ...(row.detail ? [{ text: `  ${row.detail}`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }] : [])], inner));
+  }
+}
+
+function chatsOverlay(f: Frame, m: Model, o: Extract<Overlay, { kind: 'chats' }>) {
+  const t = m.theme;
+  const A = ascii(m);
+  const bot = m.agents.find((a) => a.id === o.agentId);
+  const list = o.items ?? chatsForAgent(m, o.agentId);
+  const r = overlayRect(m, 86, Math.min(m.rows - 2, Math.max(10, list.length + 6)));
+  const title = `Chats · ${bot?.name ?? 'Bot'}${o.showArchived ? ' (all + archived)' : ''}`;
+  const footer = r.w >= 72 ? 'enter open · n new · r rename · a archive · d delete · A archived · esc' : 'enter · n new · r ren · a arch · d del · A all · esc';
+  const bg = panel(f, m, r, truncate(title, r.w - 6), footer, t.accent);
+  const inner = r.w - 6;
+  if (o.error) { f.text(r.x + 3, r.y + 1, truncate(o.error, inner), { fg: C(t.err), bg }); }
+  if (o.loading && !list.length) { f.text(r.x + 3, r.y + 2, 'Loading chats…', { fg: C(t.dim), bg }); return; }
+  if (!list.length) { f.text(r.x + 3, r.y + 2, 'No chats yet. Press n to create one.', { fg: C(t.dim), bg }); return; }
+  const activeId = selectedChatId(m, o.agentId);
+  const visible = Math.max(1, r.h - 4);
+  const start = Math.max(0, Math.min(o.idx - visible + 1, list.length - visible));
+  const selSt: Style = { bg: C(t.selBg) ?? bg, fg: C(t.selFg), inverse: t.name === 'mono' ? true : undefined };
+  for (let i = 0; i < visible && start + i < list.length; i++) {
+    const idx = start + i;
+    const c = list[idx];
+    const y = r.y + 2 + i;
+    const sel = idx === o.idx;
+    const st: Style = sel ? selSt : { bg, fg: C(t.fg) };
+    f.fill({ x: r.x + 1, y, w: r.w - 2, h: 1 }, st);
+    const isCurrent = c.id === activeId;
+    const taskCount = activeTasksForThread(m, c.threadId).length;
+    const isRunning = m.running.has(c.threadId) || c.running || taskCount > 0;
+    const sp = isRunning ? `${(A ? SPINNER_ASCII : SPINNER)[m.frame % (A ? 4 : 10)]} ` : '';
+    const lead = isCurrent ? (A ? '* ' : '● ') : '  ';
+    const badgesTxt: string[] = [];
+    if (c.main) badgesTxt.push('main');
+    if (c.archived) badgesTxt.push('archived');
+    if (taskCount > 0) badgesTxt.push(`${taskCount} task${taskCount > 1 ? 's' : ''}`);
+    const right = [c.messageCount ? `${c.messageCount} msg` : '', c.lastMessageAt ? ago(c.lastMessageAt, m.now) : ''].filter(Boolean).join(' · ');
+    if (right) f.text(r.x + r.w - width(right) - 3, y, right, { ...st, fg: sel ? st.fg : C(t.faint) });
+    const leftBudget = Math.max(10, inner - (right ? width(right) + 2 : 0));
+    const left: Line = [
+      { text: lead, style: { ...st, fg: sel ? st.fg : C(t.accent), bold: isCurrent } },
+      ...(sp ? [{ text: sp, style: { ...st, fg: sel ? st.fg : C(t.running) } }] : []),
+      { text: c.title || 'Untitled chat', style: { ...st, bold: sel || isCurrent, fg: sel ? st.fg : C(c.archived ? t.dim : t.strong) } },
+      ...(badgesTxt.length ? [{ text: `  [${badgesTxt.join(' · ')}]`, style: { ...st, fg: sel ? st.fg : C(c.archived ? t.warn : t.accent2) } }] : []),
+      ...(c.preview ? [{ text: `  ${c.preview.replace(/\s+/g, ' ')}`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }] : []),
+    ];
+    f.line(r.x + 3, y, clipLine(left, leftBudget));
+  }
+}
+
+function chatTasksOverlay(f: Frame, m: Model, o: Extract<Overlay, { kind: 'chat-tasks' }>) {
+  const t = m.theme;
+  const A = ascii(m);
+  const bot = m.agents.find((a) => a.id === o.agentId);
+  const r = overlayRect(m, 96, Math.min(m.rows - 2, 28));
+  const inner = r.w - 6;
+
+  if (o.detail) {
+    const d = o.detail;
+    const tk = d.task;
+    const title = `Task #${tk.taskNumber} · ${tk.title}`;
+    const footer = r.w >= 66 ? '↑↓ scroll · s steer · x cancel · r refresh · esc list · q close' : '↑↓ · s steer · x cancel · esc list';
+    const bg = panel(f, m, r, truncate(title, r.w - 6), footer, isActiveTaskStatus(tk.status) ? t.running : tk.status === 'error' ? t.err : t.accent2);
+    const lines: Line[] = [];
+    const statusText = tk.awaitingHuman !== 'none' ? `${tk.status} (needs ${tk.awaitingHuman})` : tk.status;
+    lines.push(clipLine([
+      { text: 'Status: ', style: { fg: C(t.dim), bg } },
+      { text: statusText, style: { fg: C(tk.status === 'error' ? t.err : tk.status === 'done' ? t.ok : isActiveTaskStatus(tk.status) ? t.running : t.warn), bold: true, bg } },
+      { text: `   Folder: ${workspaceShortLabel(tk.workspaceDir) || '(isolated)'}`, style: { fg: C(t.dim), bg } },
+    ], inner));
+    if (tk.error) lines.push(clipLine([{ text: `Error: ${tk.error}`, style: { fg: C(t.err), bg } }], inner));
+    if (tk.summary) {
+      lines.push([]);
+      lines.push([{ text: 'Summary', style: { fg: C(t.accent), bold: true, bg } }]);
+      for (const l of wrap([{ text: tk.summary, style: { fg: C(t.fg), bg } }], inner)) lines.push(l);
+    }
+    if (d.steers.length) {
+      lines.push([]);
+      lines.push([{ text: `Steer log (${d.steers.length})`, style: { fg: C(t.accent), bold: true, bg } }]);
+      for (const st of d.steers) {
+        const tag = `[${st.mode}${st.appliedAt ? ' · applied' : ' · pending'}]`;
+        for (const l of wrap([{ text: `${tag} ${st.content}`, style: { fg: C(t.fg), bg } }], inner)) lines.push(l);
+      }
+    }
+    if (d.files.length) {
+      lines.push([]);
+      lines.push([{ text: `Workspace files (${d.files.length})`, style: { fg: C(t.accent), bold: true, bg } }]);
+      const names = d.files.slice(0, 12).map((x) => `${x.name}${x.dir ? '/' : ''}`).join(', ');
+      for (const l of wrap([{ text: names, style: { fg: C(t.dim), bg } }], inner)) lines.push(l);
+    }
+    lines.push([]);
+    lines.push([{ text: `Live transcript (${d.messages.length} msgs)`, style: { fg: C(t.accent), bold: true, bg } }]);
+    if (!d.messages.length) {
+      lines.push([{ text: 'No messages yet.', style: { fg: C(t.dim), bg } }]);
+    } else {
+      for (const msg of d.messages.slice(-24)) {
+        const who = msg.role === 'user' ? 'Task brief' : msg.role === 'tool' ? `tool:${msg.name ?? 'tool'}` : (bot?.name ?? 'Bot');
+        const body = (msg.content || (msg.meta?.streaming ? 'streaming…' : '')).replace(/\s+/g, ' ').trim();
+        if (!body) continue;
+        lines.push([{ text: `${who}: `, style: { fg: C(msg.role === 'tool' ? t.accent2 : t.strong), bold: true, bg } }, { text: truncate(body, Math.max(10, inner - width(who) - 2)), style: { fg: C(t.fg), bg } }]);
+      }
+    }
+    const h = Math.max(1, r.h - 4);
+    const s = Math.max(0, Math.min(o.detailScroll, Math.max(0, lines.length - h)));
+    o.detailScroll = s;
+    for (let i = 0; i < h && s + i < lines.length; i++) f.line(r.x + 3, r.y + 2 + i, clipLine(lines[s + i], inner), inner, { bg });
+    return;
+  }
+
+  const list = tasksForThread(m, o.threadId);
+  const title = `Parallel tasks · ${bot?.name ?? 'Bot'} (${list.length})`;
+  const footer = r.w >= 64 ? 'enter inspect · s steer · x cancel · r refresh · esc close' : 'enter · s steer · x cancel · esc';
+  const bg = panel(f, m, r, truncate(title, r.w - 6), footer, t.accent2);
+  if (o.error) f.text(r.x + 3, r.y + 1, truncate(o.error, inner), { fg: C(t.err), bg });
+  if (o.detailLoading) f.text(r.x + r.w - 13, r.y + 1, 'loading…', { fg: C(t.dim), bg });
+  if (!list.length) {
+    f.text(r.x + 3, r.y + 2, 'No parallel tasks in this chat yet. Send a request or /task <prompt>.', { fg: C(t.dim), bg });
+    return;
+  }
+  const visible = Math.max(1, r.h - 4);
+  const start = Math.max(0, Math.min(o.idx - visible + 1, list.length - visible));
+  const selSt: Style = { bg: C(t.selBg) ?? bg, fg: C(t.selFg), inverse: t.name === 'mono' ? true : undefined };
+  for (let i = 0; i < visible && start + i < list.length; i++) {
+    const idx = start + i;
+    const tk = list[idx];
+    const y = r.y + 2 + i;
+    const sel = idx === o.idx;
+    const st: Style = sel ? selSt : { bg, fg: C(t.fg) };
+    f.fill({ x: r.x + 1, y, w: r.w - 2, h: 1 }, st);
+    const glyph = tk.awaitingHuman === 'approval' ? (A ? '!' : '⚠')
+      : tk.awaitingHuman === 'secret' ? (A ? '*' : '🔑')
+      : tk.status === 'running' ? (A ? SPINNER_ASCII : SPINNER)[m.frame % (A ? 4 : 10)]
+      : tk.status === 'queued' ? (A ? '.' : '◌')
+      : tk.status === 'done' ? (A ? 'v' : '✓')
+      : tk.status === 'error' ? (A ? 'x' : '✕')
+      : tk.status === 'interrupted' ? (A ? '||' : '⏸')
+      : (A ? '-' : '⊘');
+    const col = tk.awaitingHuman !== 'none' || tk.status === 'interrupted' ? t.warn
+      : tk.status === 'running' ? t.running
+      : tk.status === 'done' ? t.ok
+      : tk.status === 'error' ? t.err
+      : t.dim;
+    const statusWord = tk.awaitingHuman !== 'none' ? `needs ${tk.awaitingHuman}` : tk.status;
+    const right = `${statusWord} · ${ago(tk.updatedAt, m.now)}`;
+    f.text(r.x + r.w - width(right) - 3, y, right, { ...st, fg: sel ? st.fg : C(t.faint) });
+    const leftBudget = Math.max(10, inner - width(right) - 2);
+    const folder = workspaceShortLabel(tk.workspaceDir);
+    const left: Line = [
+      { text: `${glyph} `, style: { ...st, fg: sel ? st.fg : C(col) } },
+      { text: `#${tk.taskNumber} `, style: { ...st, bold: true } },
+      { text: tk.title, style: { ...st, bold: sel } },
+      ...(folder ? [{ text: `  ${folder}`, style: { ...st, fg: sel ? st.fg : C(t.faint) } }] : []),
+    ];
+    f.line(r.x + 3, y, clipLine(left, leftBudget));
   }
 }

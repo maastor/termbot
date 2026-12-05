@@ -39,7 +39,7 @@ run('e2e (real Maestro): contract', () => {
       await t.p.keys(KEYS.esc);
       await t.p.type('C');
       await t.p.waitFor('Bot chains');
-      expect(t.p.screen()).toContain('please check the numbers');
+      await t.p.waitFor('please check the numbers', 10_000);
       await t.p.keys(KEYS.enter);
       await t.p.waitFor('Bot chain');
       const s = t.p.screen();
@@ -121,8 +121,8 @@ run('e2e (real Maestro): secrets, rooms, usage, onboarding', () => {
       await t.p.keys(KEYS.enter);
       await t.p.waitFor('asks for');
       await t.p.type(VALUE);
+      await t.p.waitFor('•••••', 5_000);
       expect(t.p.screen()).not.toContain(VALUE);
-      expect(t.p.screen()).toContain('•••••');
       await t.p.keys(KEYS.enter);
       await t.p.waitFor(/Saved GITHUB_TOKEN/, 10_000);
       const saved = await t.srv.api<any[]>('GET', '/api/bot-secrets');

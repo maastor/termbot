@@ -123,7 +123,7 @@ describe('usage, caps and pause', () => {
   });
   it('a refused run explains itself; an older server hides it all', async () => {
     const s = setup(); s.m.openId = A.id; s.m.view = 'chat';
-    s.m.threads[A.id] = { messages: [msg(A, 'assistant', 'Paused by you.', { meta: { kind: 'error', code: 'paused' } }), msg(A, 'assistant', 'Daily cap reached.', { meta: { kind: 'error', code: 'usage_cap' } })], loaded: true, hasMore: false, oldestId: null } as any;
+    s.m.threads[`agent:${A.id}`] = { messages: [msg(A, 'assistant', 'Paused by you.', { meta: { kind: 'error', code: 'paused' } }), msg(A, 'assistant', 'Daily cap reached.', { meta: { kind: 'error', code: 'usage_cap' } })], loaded: true, hasMore: false, oldestId: null } as any;
     const t = s.screen();
     expect(t).toContain('P resumes this bot'); expect(t).toContain('A usage cap stopped this run');
     const off = setup({ pause: new ApiError(404, 'x', 'x') }, { rooms: false, usage: false });

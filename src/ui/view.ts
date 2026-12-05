@@ -1,10 +1,11 @@
 import { viaLabel, isOutsideEvent } from './badges.js';
-import type { Agent, Approval } from '../api/types.js';
+import type { Agent, Approval, ChatTask } from '../api/types.js';
 import { Frame, type Rect } from '../term/frame.js';
 import type { Line, Style } from '../term/style.js';
 import { truncate, width } from '../term/width.js';
 import { hints, type KeyCtx } from '../state/keymap.js';
-import { DEFAULT_CHAT, thread, VIEWS, type Model, type View } from '../state/model.js';
+import { activeThread, DEFAULT_CHAT, thread, VIEWS, type Model, type View } from '../state/model.js';
+import { activeChatTitle, activeTasksForThread, agentActiveTaskCount, agentHasRunningWork, cardContextParts, isActiveTaskStatus, tasksForThread } from '../state/chats.js';
 import { avatarLines } from './avatar.js';
 import { shortWhen, SPINNER, SPINNER_ASCII } from './format.js';
 import { runLabel } from '../state/runsettings.js';
@@ -35,14 +36,15 @@ export function keyCtx(m: Model): KeyCtx {
 
 export function pendingForOpen(m: Model): Approval | null {
   if (!m.openId || m.view !== 'chat') return null;
-  return m.approvals.find((a) => a.agentId === m.openId && a.threadId === thread(m.openId) && !m.dismissedApprovals.has(a.id)) ?? null;
+  const th = activeThread(m) ?? thread(m.openId);
+  return m.approvals.find((a) => a.agentId === m.openId && (a.threadId === th || a.parentThreadId === th) && !m.dismissedApprovals.has(a.id)) ?? null;
 }
 
 export const unreadOf = (m: Model, id: string) => (m.unread[id] ?? 0) + (m.agentUnread[id] ?? 0);
 export function unreadTotal(m: Model) { return m.agents.reduce((a, x) => a + unreadOf(m, x.id), 0); }
 
 // ---- chat geometry (shared with update for paging and mouse) -------------------------------------
-export interface ChatGeom { header: Rect; tabs: number; body: Rect; input: Rect; bigAvatar: boolean; inputLines: Line[]; inputCursor: { x: number; y: number } | null }
+export interface ChatGeom { header: Rect; tabs: number; taskStrip: Rect | null; body: Rect; input: Rect; bigAvatar: boolean; inputLines: Line[]; inputCursor: { x: number; y: number } | null }
 
 export function inputLayout(m: Model, w: number, agent: Agent | undefined): { lines: Line[]; cursor: { x: number; y: number } } {
   const t = m.theme;
@@ -85,49 +87,66 @@ export function chatGeom(m: Model, r: Rect): ChatGeom {
   const takeover = !pending && !secret && takeoverForOpen(m);
   const ih = pending || secret ? 4 : takeover ? CARD_H : shown + 2;
   const input = { x: r.x + 1, y: r.y + r.h - ih, w: r.w - 2, h: ih };
+  const thId = activeThread(m);
+  const hasStrip = m.features.parallelTasks && !!thId && tasksForThread(m, thId).length > 0 && r.h >= 12;
+  const stripH = hasStrip ? 1 : 0;
+  const taskStrip = hasStrip ? { x: r.x + 2, y: input.y - 1, w: Math.max(10, r.w - 4), h: 1 } : null;
   const gap = r.h >= 24 ? 1 : 0;
-  const body = { x: r.x + 2, y: tabs + 1 + gap, w: r.w - 4, h: Math.max(1, input.y - tabs - 1 - gap * 2) };
+  const body = { x: r.x + 2, y: tabs + 1 + gap, w: r.w - 4, h: Math.max(1, input.y - stripH - tabs - 1 - gap * 2) };
   // scroll the composer so the cursor stays visible
   const start = Math.max(0, Math.min(il.lines.length - shown, il.cursor.y - shown + 1));
   const lines = il.lines.slice(start, start + shown);
   const inputCursor = m.focus === 'input' && !pending && !takeover ? { x: input.x + 2 + il.cursor.x, y: input.y + 1 + il.cursor.y - start } : null;
-  return { header, tabs, body, input, bigAvatar, inputLines: lines, inputCursor };
+  return { header, tabs, taskStrip, body, input, bigAvatar, inputLines: lines, inputCursor };
 }
 
 export function transcriptOf(m: Model, agentId: string, w: number): Transcript {
   const agent = m.agents.find((a) => a.id === agentId)!;
-  const th = m.threads[agentId];
+  const thId = activeThread(m, agentId) ?? thread(agentId);
+  const th = m.threads[thId];
   const messages = th?.messages ?? [];
   // Whole-transcript memo. Building is O(messages) even with every message cached, and a frame may ask
   // several times (render, scroll reconcile, block selection), so 10k-message chats would cost ~0.5 s a
   // frame. The signature is a cheap pass over what can change a rendered message.
-  const sig = signature(m, agentId, messages, w);
-  const hit = memo.get(agentId);
+  const sig = signature(m, thId, messages, w);
+  const hit = memo.get(thId);
   if (hit && hit.sig === sig && (!hit.tr.live || hit.frame === m.frame)) return hit.tr;
   const tr = buildTranscript(messages, {
-    theme: m.theme, width: w, agent, agentsById: new Map(m.agents.map((a) => [a.id, a])), sentBy: new Map(m.agentMessages.filter((r) => r.senderMessageId).map((r) => [r.senderMessageId!, r])), expanded: m.chat[agentId]?.expanded ?? {},
-    running: m.running.has(thread(agentId)), frame: m.frame, now: m.now, ascii: ascii(m), spriteMode: spriteMode(m),
+    theme: m.theme, width: w, agent, agentsById: new Map(m.agents.map((a) => [a.id, a])), sentBy: new Map(m.agentMessages.filter((r) => r.senderMessageId).map((r) => [r.senderMessageId!, r])), routes: m.routes, expanded: m.chat[thId]?.expanded ?? {},
+    running: m.running.has(thId), frame: m.frame, now: m.now, ascii: ascii(m), spriteMode: spriteMode(m),
   });
-  memo.set(agentId, { sig, frame: m.frame, tr });
+  memo.set(thId, { sig, frame: m.frame, tr });
   if (memo.size > 50) memo.delete(memo.keys().next().value!);
   return tr;
 }
 
 const memo = new Map<string, { sig: string; frame: number; tr: Transcript }>();
 
-function signature(m: Model, agentId: string, messages: Model['threads'][string]['messages'], w: number): string {
+function signature(m: Model, thId: string, messages: Model['threads'][string]['messages'], w: number): string {
   let h = 0;
   const mix = (n: number) => { h = (Math.imul(h, 31) + n) | 0; };
   const str = (s: string) => { for (let i = 0; i < s.length; i++) mix(s.charCodeAt(i)); };
+  const hasRoutes = Object.keys(m.routes).length > 0;
   for (const x of messages) {
-    str(x.id); mix(x.content.length); mix(x.meta?.streaming ? 1 : 0); str(String(x.meta?.status ?? '')); mix(x.createdAt % 1_000_003);
-    mix(String(x.meta?.text ?? '').length);
+    str(x.id); mix(x.content.length); mix(x.createdAt % 1_000_003);
+    const meta = x.meta;
+    if (meta) {
+      if (meta.streaming) mix(1);
+      if (meta.status) str(String(meta.status));
+      if (meta.text) mix(String(meta.text).length);
+      if (meta.route) { str(String(meta.route.action ?? '')); mix(Number(meta.route.taskNumber ?? 0)); }
+      if (meta.replyTo) { str(String(meta.replyTo.messageId ?? '')); mix(Number(meta.replyTo.taskNumber ?? 0)); }
+    }
+    if (hasRoutes) {
+      const rt = m.routes[x.id];
+      if (rt) { str(String(rt.action ?? '')); mix(Number(rt.taskNumber ?? 0)); }
+    }
   }
   for (const r of m.agentMessages) { str(r.id); str(r.status); mix(r.updatedAt % 1_000_003); }
-  const ex = m.chat[agentId]?.expanded ?? {};
+  const ex = m.chat[thId]?.expanded ?? {};
   for (const k of Object.keys(ex)) if (ex[k]) str(k);
   const day = new Date(m.now).toDateString();
-  return `${h}|${messages.length}|${w}|${m.theme.name}|${ascii(m)}|${spriteMode(m)}|${m.running.has(thread(agentId))}|${day}|${m.agents.length}|${m.agents.map((a) => a.name).join(',').length}`;
+  return `${h}|${messages.length}|${w}|${m.theme.name}|${ascii(m)}|${spriteMode(m)}|${m.running.has(thId)}|${day}|${m.agents.length}|${m.agents.map((a) => a.name).join(',').length}`;
 }
 
 // ---- the whole screen --------------------------------------------------------------------------------
@@ -238,7 +257,9 @@ function badges(m: Model, a: Agent): Line {
   const n = m.approvals.filter((x) => x.agentId === a.id).length + (m.features.takeover ? m.takeovers.filter((x) => x.agentId === a.id).length : 0) + (m.features.secrets ? m.secrets.filter((x) => x.agentId === a.id).length : 0);
   if (n) out.push({ text: `${ascii(m) ? '!' : '⚠'}${n} `, style: { fg: C(t.warn), bold: true } });
   if (isPaused(m, a.id)) out.push({ text: `${ascii(m) ? '||' : '⏸'} `, style: { fg: C(t.warn) } });
-  if (m.running.has(thread(a.id))) out.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} `, style: { fg: C(t.running) } });
+  const activeTasks = m.features.parallelTasks ? agentActiveTaskCount(m, a.id) : 0;
+  if (activeTasks > 0) out.push({ text: `${ascii(m) ? 'T' : '⇉'}${activeTasks} `, style: { fg: C(t.accent2), bold: true } });
+  if (agentHasRunningWork(m, a.id)) out.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} `, style: { fg: C(t.running) } });
   return out;
 }
 
@@ -336,11 +357,25 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
   const nameW = r.w - (tx - r.x) - 2 - (big ? 0 : cw + 2);
   f.text(r.x + r.w - cw - 2, r.y + (big ? 1 : 0), conn.text, { fg: C(conn.color) });
   const star = m.local.primary === agent.id ? (ascii(m) ? ' *' : ' ★') : '';
-  f.text(tx, ty, truncate(agent.name, nameW), { fg: C(t.strong), bold: true });
-  if (star) f.text(tx + width(truncate(agent.name, nameW)), ty, star, { fg: C(t.star) });
+  const chatTitle = m.features.multipleChats ? activeChatTitle(m, agent.id) : '';
+  if (chatTitle) {
+    const headLine: Line = [
+      { text: agent.name, style: { fg: C(t.strong), bold: true } },
+      ...(star ? [{ text: star, style: { fg: C(t.star) } }] : []),
+      { text: ' · ', style: { fg: C(t.faint) } },
+      { text: chatTitle, style: { fg: C(t.accent2) } },
+    ];
+    f.line(tx, ty, clipLine(headLine, Math.max(8, nameW)));
+  } else {
+    f.text(tx, ty, truncate(agent.name, nameW), { fg: C(t.strong), bold: true });
+    if (star) f.text(tx + width(truncate(agent.name, nameW)), ty, star, { fg: C(t.star) });
+  }
   const sub: Line = [];
-  const running = m.running.has(thread(agent.id));
+  const thId = activeThread(m, agent.id) ?? thread(agent.id);
+  const running = m.running.has(thId);
+  const activeTaskN = m.features.parallelTasks ? activeTasksForThread(m, thId).length : 0;
   if (running) sub.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} working · ^c to stop`, style: { fg: C(t.running) } });
+  else if (activeTaskN > 0) sub.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} ${activeTaskN} task${activeTaskN > 1 ? 's' : ''} active · t inspect`, style: { fg: C(t.running) } });
   else if (agent.title) sub.push({ text: agent.title, style: { fg: C(t.dim) } });
   const peer = m.features.messagingV2 ? peerLabel(m.peers[agent.id]) : null;
   if (peer && !running) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '*' : '●'} ${peer}`, style: { fg: C(t.accent2) } });
@@ -392,8 +427,9 @@ function drawChat(f: Frame, m: Model, r: Rect) {
   const g = chatGeom(m, r);
   drawHeader(f, m, g.header, agent, g.bigAvatar);
   drawTabs(f, m, r, g.tabs);
-  const th = m.threads[agent.id];
-  const cs = m.chat[agent.id] ?? DEFAULT_CHAT();
+  const thId = activeThread(m, agent.id) ?? thread(agent.id);
+  const th = m.threads[thId];
+  const cs = m.chat[thId] ?? DEFAULT_CHAT();
   const tr = transcriptOf(m, agent.id, g.body.w);
   const total = tr.lines.length;
   const maxScroll = Math.max(0, total - g.body.h);
@@ -420,12 +456,79 @@ function drawChat(f: Frame, m: Model, r: Rect) {
   if (scroll > 0) {
     const below = Math.min(scroll, maxScroll);
     const label = ` ${ascii(m) ? 'v' : '↓'} ${below} more line${below === 1 ? '' : 's'} · end to jump down `;
-    // Sits in the spacer row above the composer when there is one, so no transcript line is hidden.
-    const y = g.input.y - 1 > g.body.y + g.body.h - 1 ? g.input.y - 1 : g.body.y + g.body.h - 1;
+    // Sits in the spacer row above the composer/task strip when there is one, so no transcript line is hidden.
+    const topAnchor = g.taskStrip ? g.taskStrip.y : g.input.y;
+    const y = topAnchor - 1 > g.body.y + g.body.h - 1 ? topAnchor - 1 : g.body.y + g.body.h - 1;
     f.fill({ x: g.body.x, y, w: g.body.w, h: 1 }, { bg: C(t.bg) });
     f.text(g.body.x + Math.max(0, Math.floor((g.body.w - width(label)) / 2)), y, label, { fg: C(t.dim) });
   }
+  if (g.taskStrip) drawTaskStrip(f, m, g.taskStrip, tasksForThread(m, thId));
   drawInput(f, m, g, agent);
+}
+
+/** Compact 1-line parallel task strip safe at 80×24: `Tasks: [#1 ⠋ …] [#2 ◌ …] (t inspect)`. */
+export function drawTaskStrip(f: Frame, m: Model, r: Rect, tasks: ChatTask[]) {
+  if (!tasks.length || r.w < 12) return;
+  const t = m.theme;
+  const A = ascii(m);
+  const active = tasks.filter((x) => isActiveTaskStatus(x.status)).sort((a, b) => a.taskNumber - b.taskNumber);
+  const recent = tasks
+    .filter((x) => !isActiveTaskStatus(x.status))
+    .sort((a, b) => (b.finishedAt ?? b.updatedAt) - (a.finishedAt ?? a.updatedAt))
+    .slice(0, active.length ? 1 : 2);
+  const shown = [...active, ...recent];
+  const prefix = 'Tasks: ';
+  const suffix = r.w >= 48 ? ' (t inspect)' : ' (t)';
+  const budget = Math.max(8, r.w - width(prefix) - width(suffix));
+  const glyph = (tk: ChatTask): { icon: string; color: string | undefined } => {
+    if (tk.awaitingHuman === 'approval') return { icon: A ? '!' : '⚠', color: t.warn };
+    if (tk.awaitingHuman === 'secret') return { icon: A ? '*' : '🔑', color: t.warn };
+    switch (tk.status) {
+      case 'running': return { icon: (A ? SPINNER_ASCII : SPINNER)[m.frame % (A ? 4 : 10)], color: t.running };
+      case 'queued': return { icon: A ? '.' : '◌', color: t.dim };
+      case 'done': return { icon: A ? 'v' : '✓', color: t.ok };
+      case 'error': return { icon: A ? 'x' : '✕', color: t.err };
+      case 'cancelled': return { icon: A ? '-' : '⊘', color: t.dim };
+      case 'interrupted': return { icon: A ? '||' : '⏸', color: t.warn };
+    }
+  };
+  const line: Line = [{ text: prefix, style: { fg: C(t.dim), bold: true } }];
+  let used = 0;
+  let rendered = 0;
+  const maxTitle = shown.length === 1 ? Math.max(8, budget - 10) : shown.length === 2 ? Math.max(6, Math.floor(budget / 2) - 9) : Math.max(4, Math.floor(budget / 3) - 9);
+  for (let i = 0; i < shown.length; i++) {
+    const tk = shown[i];
+    const g = glyph(tk);
+    const title = truncate(tk.title.replace(/\s+/g, ' '), Math.min(20, maxTitle));
+    const pillText = `[#${tk.taskNumber} ${g.icon} ${title}]`;
+    const gap = rendered > 0 ? 1 : 0;
+    const moreReserve = i < shown.length - 1 ? 5 : 0;
+    if (used + gap + width(pillText) + moreReserve > budget) {
+      const shortPill = `[#${tk.taskNumber} ${g.icon}]`;
+      if (used + gap + width(shortPill) + moreReserve <= budget) {
+        if (gap) line.push({ text: ' ' });
+        line.push({ text: `[#${tk.taskNumber} `, style: { fg: C(t.dim) } }, { text: g.icon, style: { fg: C(g.color ?? t.fg) } }, { text: ']', style: { fg: C(t.dim) } });
+        used += gap + width(shortPill);
+        rendered++;
+        continue;
+      }
+      break;
+    }
+    if (gap) line.push({ text: ' ' });
+    line.push(
+      { text: `[#${tk.taskNumber} `, style: { fg: C(t.strong), bold: isActiveTaskStatus(tk.status) } },
+      { text: `${g.icon} `, style: { fg: C(g.color ?? t.fg) } },
+      { text: title, style: { fg: C(isActiveTaskStatus(tk.status) ? t.fg : t.dim) } },
+      { text: ']', style: { fg: C(t.dim) } },
+    );
+    used += gap + width(pillText);
+    rendered++;
+  }
+  const hidden = shown.length - rendered;
+  if (hidden > 0) line.push({ text: ` +${hidden}`, style: { fg: C(t.dim) } });
+  line.push({ text: suffix, style: { fg: C(t.faint) } });
+  f.fill(r, { bg: C(t.bg) });
+  f.line(r.x, r.y, clipLine(line, r.w), r.w);
 }
 
 function drawInput(f: Frame, m: Model, g: ChatGeom, agent: Agent) {
@@ -435,8 +538,14 @@ function drawInput(f: Frame, m: Model, g: ChatGeom, agent: Agent) {
   if (pending) {
     const st = { fg: C(t.warn) };
     const lvl = policyLine(m, pending.agentId);
+    const shortLvl = lvl ? lvl.replace(/\s*\(.*\)$/, '') : null;
     const keys = m.features.approvalPolicy ? (pending.kinds?.length ? 'y once · n deny · esc later' : 'y once · A always (bot) · g always (all) · n deny · esc later') : 'y approve · n deny · esc later';
-    f.box(g.input, st, { ascii: ascii(m), title: [{ text: `${ascii(m) ? '!' : '⚠'} Approval needed`, style: { fg: C(t.warn), bold: true } }], ...(lvl ? { titleRight: [{ text: truncate(lvl, Math.max(10, g.input.w - 30)), style: { fg: C(t.dim) } }] } : {}), footerRight: [{ text: keys, style: { fg: C(t.dim) } }] });
+    const ctxParts = cardContextParts({ chatTitle: pending.chatTitle, taskNumber: pending.taskNumber, taskId: pending.taskId, routineRunId: pending.routineRunId }, '');
+    const titleLabel = ctxParts.length ? `${ascii(m) ? '!' : '⚠'} Approval needed · ${ctxParts.join(' · ')}` : `${ascii(m) ? '!' : '⚠'} Approval needed`;
+    const rightReserve = shortLvl ? width(shortLvl) + 6 : 0;
+    const titleMax = Math.max(18, g.input.w - 6 - rightReserve);
+    const showRight = !!shortLvl && g.input.w - 6 - width(truncate(titleLabel, titleMax)) >= width(shortLvl) + 4;
+    f.box(g.input, st, { ascii: ascii(m), title: [{ text: truncate(titleLabel, titleMax), style: { fg: C(t.warn), bold: true } }], ...(showRight ? { titleRight: [{ text: shortLvl, style: { fg: C(t.dim) } }] } : {}), footerRight: [{ text: keys, style: { fg: C(t.dim) } }] });
     const summary = `${pending.tool}: ${summaryOf(pending)}`;
     f.text(g.input.x + 2, g.input.y + 1, truncate(summary, g.input.w - 4), { fg: C(t.strong), bold: true });
     const viaTxt = pending.via ? `via ${viaLabel(pending)} · ` : '';
@@ -447,21 +556,29 @@ function drawInput(f: Frame, m: Model, g: ChatGeom, agent: Agent) {
   const sec = pendingSecretForOpen(m);
   if (sec) {
     const st = { fg: C(t.warn) };
-    f.box(g.input, st, { ascii: ascii(m), title: [{ text: `${ascii(m) ? '*' : '🔑'} ${sec.agentName || 'A bot'} needs a secret`, style: { fg: C(t.warn), bold: true } }], footerRight: [{ text: 'enter type it (masked) · x decline · esc later', style: { fg: C(t.dim) } }] });
+    const secCtx = cardContextParts({ chatTitle: sec.chatTitle, taskNumber: sec.taskNumber, taskId: sec.taskId }, '');
+    const secTitle = secCtx.length
+      ? `${ascii(m) ? '*' : '🔑'} ${sec.agentName || 'A bot'} needs a secret · ${secCtx.join(' · ')}`
+      : `${ascii(m) ? '*' : '🔑'} ${sec.agentName || 'A bot'} needs a secret`;
+    f.box(g.input, st, { ascii: ascii(m), title: [{ text: truncate(secTitle, Math.max(18, g.input.w - 6)), style: { fg: C(t.warn), bold: true } }], footerRight: [{ text: 'enter type it (masked) · x decline · esc later', style: { fg: C(t.dim) } }] });
     f.text(g.input.x + 2, g.input.y + 1, truncate(`${sec.label || sec.name}${sec.origin ? ` · for ${sec.origin}` : ''}`, g.input.w - 4), { fg: C(t.strong), bold: true });
-    f.text(g.input.x + 2, g.input.y + 2, truncate(sec.reason || 'The bot is paused until you answer. It only gets a reference, never the value.', g.input.w - 4), { fg: C(t.dim) });
+    const secVia = sec.via ? `via ${viaLabel(sec)} · ` : '';
+    const secWhy = secVia + (sec.reason || 'The bot is paused until you answer. It only gets a reference, never the value.');
+    f.text(g.input.x + 2, g.input.y + 2, truncate(secWhy, g.input.w - 4), { fg: isOutsideEvent(sec) ? C(t.warn) : C(t.dim) });
     return;
   }
   const tk = takeoverForOpen(m);
   if (tk) { drawTakeoverCard(f, m, g.input, tk); return; }
   const border = focused ? t.accent : t.frame;
-  const running = m.running.has(thread(agent.id));
+  const thId = activeThread(m, agent.id) ?? thread(agent.id);
+  const running = m.running.has(thId);
   const att = m.attachments.length ? [{ text: `${ascii(m) ? '+' : '📎'} ${m.attachments.length} image${m.attachments.length > 1 ? 's' : ''}`, style: { fg: C(t.accent2) } }] : undefined;
+  const runningLabel = m.features.parallelTasks ? 'replying · type anytime · ^c stop' : 'working · ^c stop';
   f.box(g.input, { fg: C(border) }, {
     ascii: ascii(m),
     footerRight: [{ text: 'enter send · ^j new line', style: { fg: C(t.dim) } }],
     ...(att ? { title: att } : {}),
-    ...(running ? { titleRight: [{ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} working · ^c stop`, style: { fg: C(t.running) } }] } : {}),
+    ...(running ? { titleRight: [{ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} ${runningLabel}`, style: { fg: C(t.running) } }] } : {}),
   });
   g.inputLines.forEach((l, i) => f.line(g.input.x + 2, g.input.y + 1 + i, l, g.input.w - 4));
   if (g.inputCursor && !m.overlays.length) f.cursor = g.inputCursor;
@@ -482,8 +599,9 @@ function drawAttach(f: Frame, m: Model, r: Rect) {
   f.text(x + w - 2, y, '^g', { fg: C(t.faint) });
   y += 2;
   const agentId = m.openId;
-  const msgs = agentId ? m.threads[agentId]?.messages ?? [] : [];
-  const cs = agentId ? m.chat[agentId] : undefined;
+  const thId = activeThread(m);
+  const msgs = thId ? m.threads[thId]?.messages ?? [] : [];
+  const cs = thId ? m.chat[thId] : undefined;
   let tool = msgs.slice().reverse().find((x) => x.role === 'tool');
   if (agentId && cs?.sel != null) {
     const tr = transcriptOf(m, agentId, Math.max(10, chatGeom(m, { ...r, w: 60 }).body.w));

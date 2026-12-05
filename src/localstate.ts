@@ -12,6 +12,8 @@ export interface ServerLocal {
   lastRead: Record<string, number>;
   history: string[];
   lastOpen: string | null;
+  /** agentId → selected chatId ('main' or 12-char chat id). */
+  selectedChat: Record<string, string>;
   /** First-run provider onboarding done (or skipped) for this server. */
   onboarded?: boolean;
 }
@@ -20,7 +22,7 @@ export interface LocalFile { version: 1; servers: Record<string, ServerLocal>; u
 export const DEFAULT_SECTION = 'Agents';
 export const HISTORY_MAX = 200;
 
-export const emptyLocal = (): ServerLocal => ({ pins: [], primary: null, sections: {}, sectionOrder: [], lastRead: {}, history: [], lastOpen: null });
+export const emptyLocal = (): ServerLocal => ({ pins: [], primary: null, sections: {}, sectionOrder: [], lastRead: {}, history: [], lastOpen: null, selectedChat: {} });
 
 export function serverKey(url: string) { return url.replace(/\/+$/, '').toLowerCase(); }
 
@@ -32,7 +34,11 @@ export class LocalStore {
       const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (raw && typeof raw === 'object' && raw.servers && typeof raw.servers === 'object') {
         this.data = { ...raw, version: 1 };
-        for (const [k, v] of Object.entries(this.data.servers)) this.data.servers[k] = { ...emptyLocal(), ...(v as object) };
+        for (const [k, v] of Object.entries(this.data.servers)) {
+          const merged = { ...emptyLocal(), ...(v as object) };
+          if (!merged.selectedChat || typeof merged.selectedChat !== 'object') merged.selectedChat = {};
+          this.data.servers[k] = merged;
+        }
       }
     } catch { /* first run or corrupt: start empty (corrupt file is kept as .bad) */
       if (fs.existsSync(file)) try { fs.renameSync(file, `${file}.bad`); } catch { /* ignore */ }

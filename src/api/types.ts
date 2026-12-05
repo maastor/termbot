@@ -16,7 +16,7 @@ export const MEMORY_TYPES = ['fact', 'preference', 'workstream', 'journal'] as c
 export type MemoryType = (typeof MEMORY_TYPES)[number];
 /** `type` and `source` exist on servers with bot identity (docs/IDENTITY.md); older servers omit them. */
 export interface Memory { id: string; agentId: string | null; content: string; createdAt: number; type?: MemoryType; source?: 'user' | 'agent' | 'import'; updatedAt?: number }
-export interface Routine { id: string; agentId: string; name: string; cron: string; prompt: string; enabled: boolean; lastRunAt: number | null; nextRunAt: number | null; createdAt: number; running?: boolean }
+export interface Routine { id: string; agentId: string; name: string; cron: string; prompt: string; enabled: boolean; chatId?: string | null; lastRunAt: number | null; nextRunAt: number | null; createdAt: number; running?: boolean }
 export interface Task { id: string; agentId: string; parentThreadId: string | null; title: string; prompt: string; status: string; result: string; createdAt: number; finishedAt: number | null }
 /** `scope`/`enabled`/`overridden` come from GET /api/agents/:id/skills (bot identity); the shared list omits them. */
 export interface Skill { name: string; description: string; body: string; scope?: 'bot' | 'shared'; enabled?: boolean; overridden?: boolean }
@@ -35,6 +35,7 @@ export interface IdentityView {
 export interface Template { id: string; name: string; title: string; description: string; avatar: string; color?: string; summary?: string; skills?: unknown[]; routines?: number }
 export interface Approval {
   id: string; agentId: string; threadId: string; taskId?: string | null; routineRunId?: string | null;
+  taskNumber?: number; taskTitle?: string; parentThreadId?: string; chatId?: string; chatTitle?: string;
   tool: string; args: Record<string, unknown>; reason: string; createdAt: number; expiresAt: number;
   via?: { kind: 'agent_message' | 'agent_reply' | 'external_event' | (string & {}); fromAgentId?: string; fromAgentName?: string; agentMessageId?: string };
   /** From the policy engine (newer servers): risk class, always-ask kinds, what "Always allow" would match. */
@@ -138,14 +139,135 @@ export type AppEvent =
   | { type: 'agent_message.created'; agentMessage: AgentMessage }
   | { type: 'agent_message.updated'; agentMessage: AgentMessage }
   | { type: 'agents_changed' }
+  | { type: 'chats_changed'; agentId: string; chatId?: string }
+  | { type: 'chat_task.created'; task: ChatTask }
+  | { type: 'chat_task.updated'; task: ChatTask }
+  | { type: 'chat_task.steered'; task: ChatTask; steer?: TaskSteer }
+  | { type: 'chat_task.completed'; task: ChatTask }
+  | { type: 'chat_task.failed'; task: ChatTask }
+  | { type: 'chat_task.cancelled'; task: ChatTask }
+  | { type: 'chat_task.interrupted'; task: ChatTask }
+  | { type: 'chat_route'; threadId: string; messageId: string; route: RouteSummary }
   | { type: 'approval_digest'; count: number; byAgent?: Record<string, number>; byTool?: Record<string, number>; ids?: string[] };
 
-export interface Hello { bootId: string; lastEventId: string; running: string[]; approvals: Approval[]; replay: 'none' | 'exact' | 'catchup'; takeovers?: Takeover[] }
+export interface Hello { bootId: string; lastEventId: string; running: string[]; approvals: Approval[]; replay: 'none' | 'exact' | 'catchup'; takeovers?: Takeover[]; activeTasks?: ChatTask[] }
 
 export const agentThread = (id: string) => `agent:${id}`;
 
 /** Secret requests (Maestro docs/SECRETS.md): a bot is blocked until the value (or a decline) arrives. Values are never returned. */
-export interface SecretRequest { id: string; agentId: string; agentName: string; threadId?: string; toolMessageId?: string; name: string; label: string; origin: string; reason?: string; createdAt: number; expiresAt: number }
+export interface SecretRequest {
+  id: string; agentId: string; agentName: string; threadId?: string; toolMessageId?: string;
+  parentThreadId?: string; chatId?: string; chatTitle?: string;
+  taskId?: string; taskNumber?: number; taskTitle?: string;
+  via?: Approval['via'];
+  name: string; label: string; origin: string; reason?: string; createdAt: number; expiresAt: number;
+}
+
+/** Multiple Chats (#11) & Smart Parallel Requests (Phase 1). */
+export interface ChatSummary {
+  id: string;
+  agentId: string;
+  threadId: string;
+  title: string;
+  main: boolean;
+  archived: boolean;
+  createdAt: number;
+  updatedAt: number;
+  lastMessageAt: number | null;
+  preview: string;
+  messageCount: number;
+  running: boolean;
+}
+export type ArchivedFilter = 'no' | 'yes' | 'only';
+
+export type ChatTaskStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled' | 'interrupted';
+export type AwaitingHumanState = 'none' | 'approval' | 'secret';
+export type SteerMode = 'steer' | 'redirect';
+
+export interface ChatTask {
+  id: string;
+  agentId: string;
+  parentThreadId: string;
+  taskNumber: number;
+  threadId: string;
+  originMessageId: string;
+  title: string;
+  prompt: string;
+  status: ChatTaskStatus;
+  workspaceDir: string;
+  summary: string;
+  result: string;
+  error: string | null;
+  depth: number;
+  resumeAttempts: number;
+  maxResumes: number;
+  hadExternalSideEffect: boolean;
+  awaitingHuman: AwaitingHumanState;
+  wakeStatus: 'none' | 'pending' | 'sending' | 'sent';
+  wakeMessageId: string | null;
+  createdAt: number;
+  startedAt: number | null;
+  updatedAt: number;
+  finishedAt: number | null;
+}
+
+export interface TaskSteer {
+  id: string;
+  taskId: string;
+  userMessageId: string;
+  mode: SteerMode;
+  content: string;
+  appliedAt: number | null;
+  createdAt: number;
+}
+
+export interface TaskFileEntry {
+  name: string;
+  size: number;
+  dir: boolean;
+}
+
+export interface ChatTaskDetail {
+  task: ChatTask;
+  messages: Message[];
+  steers: TaskSteer[];
+  files: TaskFileEntry[];
+}
+
+export interface OrchestratorLimits {
+  maxGlobal: number;
+  maxPerBot: number;
+  maxResumes: number;
+  parallelRouterModel?: string;
+}
+
+export interface RouteSummary {
+  action: 'quick_answer' | 'new_task' | 'steer' | 'cancel' | 'clarify' | (string & {});
+  stage: string;
+  reason: string;
+  taskId?: string;
+  taskNumber?: number;
+  taskNumbers?: number[];
+  mode?: SteerMode;
+  title?: string;
+  prompt?: string;
+}
+
+export interface ReplyToMeta {
+  messageId: string;
+  preview?: string;
+  taskId?: string;
+  taskNumber?: number;
+  taskTitle?: string;
+  status?: ChatTaskStatus | (string & {});
+}
+
+export interface SendMessageResponse {
+  ok: true;
+  threadId: string;
+  messageId?: string;
+  route?: RouteSummary;
+}
 
 /** Group chats (docs/GROUP-CHATS.md). */
 export interface Room { id: string; name: string; leadAgentId: string | null; maxHops: number; memberIds: string[]; createdAt: number; updatedAt: number }

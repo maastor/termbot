@@ -1,4 +1,4 @@
-import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, Memory, MemoryType, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView } from './types.js';
+import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, Memory, MemoryType, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse } from './types.js';
 
 /**
  * The server's CSRF marker. Maestro reads `x-maestro`; servers from before the rename only know `x-grokbot`, so both
@@ -65,12 +65,48 @@ export class Api {
   createAgent = (a: Partial<Agent> & { name: string }) => this.post<Agent>('/api/agents', a);
   updateAgent = (id: string, a: Partial<Agent>) => this.patch<Agent>(`/api/agents/${enc(id)}`, a);
   deleteAgent = (id: string) => this.del<{ ok: true }>(`/api/agents/${enc(id)}`);
-  page = (id: string, o: { before?: string; limit?: number } = {}) =>
-    this.get<Page>(`/api/agents/${enc(id)}/messages/page?${new URLSearchParams({ ...(o.before ? { before: o.before } : {}), ...(o.limit ? { limit: String(o.limit) } : {}) })}`);
-  send = (id: string, content: string, attachments?: { type: 'image'; name?: string; dataUrl: string }[]) =>
-    this.post<{ ok: true; threadId: string }>(`/api/agents/${enc(id)}/messages`, { content, ...(attachments?.length ? { attachments } : {}) });
-  stop = (id: string) => this.post<{ stopped: boolean }>(`/api/agents/${enc(id)}/stop`);
-  clear = (id: string) => this.del<{ ok: true }>(`/api/agents/${enc(id)}/messages`);
+  page = (id: string, o: { before?: string; limit?: number } = {}, chatId?: string) => {
+    const qs = new URLSearchParams({ ...(o.before ? { before: o.before } : {}), ...(o.limit ? { limit: String(o.limit) } : {}) });
+    const p = chatId && chatId !== 'main' ? `/api/agents/${enc(id)}/chats/${enc(chatId)}/messages/page` : `/api/agents/${enc(id)}/messages/page`;
+    return this.get<Page>(`${p}?${qs}`);
+  };
+  send = (id: string, content: string, attachments?: { type: 'image'; name?: string; dataUrl: string }[], chatId?: string) => {
+    const p = chatId && chatId !== 'main' ? `/api/agents/${enc(id)}/chats/${enc(chatId)}/messages` : `/api/agents/${enc(id)}/messages`;
+    return this.post<SendMessageResponse>(p, { content, ...(attachments?.length ? { attachments } : {}) });
+  };
+  stop = (id: string, chatId?: string) => {
+    const p = chatId && chatId !== 'main' ? `/api/agents/${enc(id)}/chats/${enc(chatId)}/stop` : `/api/agents/${enc(id)}/stop`;
+    return this.post<{ stopped: boolean }>(p);
+  };
+  clear = (id: string, chatId?: string) => {
+    const p = chatId && chatId !== 'main' ? `/api/agents/${enc(id)}/chats/${enc(chatId)}/messages` : `/api/agents/${enc(id)}/messages`;
+    return this.del<{ ok: true }>(p);
+  };
+
+  // ---- multiple chats (#11) & parallel chat tasks (Phase 1) ----
+  allChats = (archived: ArchivedFilter = 'no') => this.get<Record<string, ChatSummary[]>>(`/api/chats?archived=${archived}`);
+  agentChats = (agentId: string, archived: ArchivedFilter = 'no') => this.get<ChatSummary[]>(`/api/agents/${enc(agentId)}/chats?archived=${archived}`);
+  createChat = (agentId: string, title?: string) => this.post<ChatSummary>(`/api/agents/${enc(agentId)}/chats`, title ? { title } : {});
+  updateChat = (agentId: string, chatId: string, patch: { title?: string; archived?: boolean }) => this.patch<ChatSummary>(`/api/agents/${enc(agentId)}/chats/${enc(chatId)}`, patch);
+  deleteChat = (agentId: string, chatId: string) => this.del<{ ok: boolean }>(`/api/agents/${enc(agentId)}/chats/${enc(chatId)}`);
+
+  chatTasks = (agentId: string, chatId = 'main') => this.get<ChatTask[]>(`/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/tasks`);
+  agentChatTasks = (agentId: string, all = false) => this.get<ChatTask[]>(`/api/agents/${enc(agentId)}/tasks?all=${all ? '1' : '0'}`);
+  chatTaskDetail = (agentId: string, chatId: string, taskId: string) =>
+    this.get<ChatTaskDetail>(`/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/tasks/${enc(taskId)}`);
+  chatTaskById = (taskId: string) => this.get<ChatTaskDetail>(`/api/chat-tasks/${enc(taskId)}`);
+  steerChatTask = (agentId: string, chatId: string, taskId: string, content: string, mode?: SteerMode) =>
+    this.post<{ ok: boolean; task: ChatTask; steer: TaskSteer }>(
+      `/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/tasks/${enc(taskId)}/steer`,
+      { content, ...(mode ? { mode } : {}) },
+    );
+  cancelChatTask = (agentId: string, chatId: string, taskId: string, reason?: string) =>
+    this.post<{ ok: boolean; task: ChatTask }>(
+      `/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/tasks/${enc(taskId)}/cancel`,
+      reason ? { reason } : {},
+    );
+  orchestratorSettings = () => this.get<OrchestratorLimits>('/api/orchestrator/settings');
+  putOrchestratorSettings = (patch: Partial<OrchestratorLimits>) => this.put<OrchestratorLimits>('/api/orchestrator/settings', patch);
   approvals = () => this.get<Approval[]>('/api/approvals');
   /** Optional: newer servers list features here when /api/health doesn't. 404 on older ones. */
   capabilities = () => this.get<Record<string, unknown>>('/api/capabilities', { timeoutMs: 4000 });
@@ -97,8 +133,8 @@ export class Api {
   createTask = (agentId: string, prompt: string, title?: string) => this.post<{ id: string }>('/api/tasks', { agentId, prompt, ...(title ? { title } : {}) });
   cancelTask = (id: string) => this.post<{ ok: boolean }>(`/api/tasks/${enc(id)}/cancel`);
   routines = (agentId?: string) => this.get<Routine[]>(`/api/routines${agentId ? `?agentId=${enc(agentId)}` : ''}`);
-  createRoutine = (r: { agentId: string; name: string; cron: string; prompt: string; enabled?: boolean }) => this.post<Routine>('/api/routines', r);
-  updateRoutine = (id: string, r: Partial<Pick<Routine, 'name' | 'cron' | 'prompt' | 'enabled'>>) => this.patch<Routine>(`/api/routines/${enc(id)}`, r);
+  createRoutine = (r: { agentId: string; name: string; cron: string; prompt: string; enabled?: boolean; chatId?: string | null }) => this.post<Routine>('/api/routines', r);
+  updateRoutine = (id: string, r: Partial<Pick<Routine, 'name' | 'cron' | 'prompt' | 'enabled' | 'chatId'>>) => this.patch<Routine>(`/api/routines/${enc(id)}`, r);
   deleteRoutine = (id: string) => this.del<{ ok: true }>(`/api/routines/${enc(id)}`);
   runRoutine = (id: string) => this.post<unknown>(`/api/routines/${enc(id)}/run`);
   memory = (agentId?: string) => this.get<Memory[]>(`/api/memory${agentId ? `?agentId=${enc(agentId)}` : ''}`);
