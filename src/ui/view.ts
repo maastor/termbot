@@ -1,5 +1,5 @@
 import { viaLabel, isOutsideEvent } from './badges.js';
-import type { Agent, Approval, ChatTask } from '../api/types.js';
+import type { Agent, Approval, ChatTask, Message } from '../api/types.js';
 import { Frame, type Rect } from '../term/frame.js';
 import type { Line, Style } from '../term/style.js';
 import { sanitizeInline, truncate, width } from '../term/width.js';
@@ -7,7 +7,7 @@ import { hints, type KeyCtx } from '../state/keymap.js';
 import { activeThread, DEFAULT_CHAT, thread, VIEWS, type Model, type View } from '../state/model.js';
 import { activeChatTitle, activeTasksForThread, agentActiveTaskCount, agentHasRunningWork, cardContextParts, compareActiveTasks, isActiveTaskStatus, tasksForThread } from '../state/chats.js';
 import { avatarLines } from './avatar.js';
-import { shortWhen, SPINNER, SPINNER_ASCII } from './format.js';
+import { shortWhen, SPINNER, SPINNER_ASCII, startOfDay } from './format.js';
 import { runLabel } from '../state/runsettings.js';
 import { botsLayout, layout, MIN_COLS, MIN_ROWS, ROW_H, type Layout } from './layout.js';
 import { drawOverlay } from './overlays.js';
@@ -18,7 +18,7 @@ import { peerLabel } from '../state/botmsg.js';
 import { kindsText, policyLine } from '../state/approvals.js';
 import { CARD_H, drawTakeoverCard, drawViewer } from './browser.js';
 import { takeoverForOpen } from '../state/takeover.js';
-import { buildTranscript, type Transcript } from './transcript.js';
+import { buildTranscript, prependTranscript, visible, type Transcript } from './transcript.js';
 import { clipLine, lineWidth, wrap } from './wrap.js';
 import type { Theme } from './theme.js';
 
@@ -108,26 +108,44 @@ export function transcriptOf(m: Model, agentId: string, w: number): Transcript {
   // Whole-transcript memo. Building is O(messages) even with every message cached, and a frame may ask
   // several times (render, scroll reconcile, block selection), so 10k-message chats would cost ~0.5 s a
   // frame. The signature is a cheap pass over what can change a rendered message.
-  const sig = signature(m, thId, messages, w);
+  const hasRoutes = Object.keys(m.routes).length > 0;
+  const msgHash = hashMessages(messages, 0, messages.length, m.routes, hasRoutes);
+  const envSig = envSignature(m, thId, w);
+  const sig = `${msgHash}|${messages.length}|${envSig}`;
   const hit = memo.get(thId);
   if (hit && hit.sig === sig && (!hit.tr.live || hit.frame === m.frame)) return hit.tr;
-  const tr = buildTranscript(messages, {
+  const opts = {
     theme: m.theme, width: w, agent, agentsById: new Map(m.agents.map((a) => [a.id, a])), sentBy: new Map(m.agentMessages.filter((r) => r.senderMessageId).map((r) => [r.senderMessageId!, r])), routes: m.routes, expanded: m.chat[thId]?.expanded ?? {},
     running: m.running.has(thId), frame: m.frame, now: m.now, ascii: ascii(m), spriteMode: spriteMode(m),
-  });
-  memo.set(thId, { sig, frame: m.frame, tr });
+  };
+  let tr: Transcript | null = null;
+  if (hit && !hit.tr.live && hit.envSig === envSig && hit.firstVis && messages !== hit.messages && messages.length > hit.messages.length && hit.messages.length > 0) {
+    const delta = messages.length - hit.messages.length;
+    if (messages[delta] === hit.messages[0] && messages[messages.length - 1] === hit.messages[hit.messages.length - 1]) {
+      let sameSuffix = true;
+      for (let i = 1; i < hit.messages.length - 1; i++) {
+        if (messages[delta + i] !== hit.messages[i]) { sameSuffix = false; break; }
+      }
+      if (sameSuffix && hashMessages(messages, delta, messages.length, m.routes, hasRoutes) === hit.msgHash) {
+        tr = prependTranscript(messages.slice(0, delta), hit.tr, hit.firstVis, opts, true);
+      }
+    }
+  }
+  if (!tr) tr = buildTranscript(messages, opts);
+  const firstVis = messages.find(visible) ?? null;
+  memo.set(thId, { sig, envSig, msgHash, messages, firstVis, frame: m.frame, tr });
   if (memo.size > 50) memo.delete(memo.keys().next().value!);
   return tr;
 }
 
-const memo = new Map<string, { sig: string; frame: number; tr: Transcript }>();
+const memo = new Map<string, { sig: string; envSig: string; msgHash: number; messages: Message[]; firstVis: Message | null; frame: number; tr: Transcript }>();
 
-function signature(m: Model, thId: string, messages: Model['threads'][string]['messages'], w: number): string {
+function hashMessages(messages: Message[], start: number, end: number, routes: Model['routes'], hasRoutes: boolean): number {
   let h = 0;
   const mix = (n: number) => { h = (Math.imul(h, 31) + n) | 0; };
   const str = (s: string) => { for (let i = 0; i < s.length; i++) mix(s.charCodeAt(i)); };
-  const hasRoutes = Object.keys(m.routes).length > 0;
-  for (const x of messages) {
+  for (let i = start; i < end; i++) {
+    const x = messages[i];
     str(x.id); mix(x.content.length); mix(x.createdAt % 1_000_003);
     const meta = x.meta;
     if (meta) {
@@ -138,15 +156,26 @@ function signature(m: Model, thId: string, messages: Model['threads'][string]['m
       if (meta.replyTo) { str(String(meta.replyTo.messageId ?? '')); mix(Number(meta.replyTo.taskNumber ?? 0)); }
     }
     if (hasRoutes) {
-      const rt = m.routes[x.id];
+      const rt = routes[x.id];
       if (rt) { str(String(rt.action ?? '')); mix(Number(rt.taskNumber ?? 0)); }
     }
   }
-  for (const r of m.agentMessages) { str(r.id); str(r.status); mix(r.updatedAt % 1_000_003); }
-  const ex = m.chat[thId]?.expanded ?? {};
-  for (const k of Object.keys(ex)) if (ex[k]) str(k);
-  const day = new Date(m.now).toDateString();
-  return `${h}|${messages.length}|${w}|${m.theme.name}|${ascii(m)}|${spriteMode(m)}|${m.running.has(thId)}|${day}|${m.agents.length}|${m.agents.map((a) => a.name).join(',').length}`;
+  return h;
+}
+
+function envSignature(m: Model, thId: string, w: number): string {
+  let h = 0;
+  const mix = (n: number) => { h = (Math.imul(h, 31) + n) | 0; };
+  const str = (s: string) => { for (let i = 0; i < s.length; i++) mix(s.charCodeAt(i)); };
+  for (let i = 0; i < m.agentMessages.length; i++) {
+    const r = m.agentMessages[i];
+    str(r.id); str(r.status); mix(r.updatedAt % 1_000_003);
+  }
+  const ex = m.chat[thId]?.expanded;
+  if (ex) for (const k of Object.keys(ex)) if (ex[k]) str(k);
+  let nameLen = 0;
+  for (let i = 0; i < m.agents.length; i++) nameLen += m.agents[i].name.length;
+  return `${h}|${w}|${m.theme.name}|${ascii(m)}|${spriteMode(m)}|${m.running.has(thId)}|${startOfDay(m.now)}|${m.agents.length}|${nameLen}`;
 }
 
 // ---- the whole screen --------------------------------------------------------------------------------
@@ -550,10 +579,20 @@ function drawInput(f: Frame, m: Model, g: ChatGeom, agent: Agent) {
       : 'y approve · n deny · esc later';
     const ctxParts = cardContextParts({ chatTitle: pending.chatTitle, taskNumber: pending.taskNumber, taskTitle: pending.taskTitle, taskId: pending.taskId, routineRunId: pending.routineRunId }, '');
     const titleLabel = ctxParts.length ? `${ascii(m) ? '!' : '⚠'} Approval needed · ${ctxParts.join(' · ')}` : `${ascii(m) ? '!' : '⚠'} Approval needed`;
-    const rightReserve = shortLvl ? width(shortLvl) + 6 : 0;
+    let rightLvl: string | null = null;
+    if (lvl) {
+      const fullLvl = truncate(lvl, Math.max(10, g.input.w - 30));
+      if (g.input.w - 6 - width(titleLabel) >= width(fullLvl) + 4) {
+        rightLvl = fullLvl;
+      } else if (shortLvl) {
+        const shortMax = Math.max(18, g.input.w - 6 - width(shortLvl) - 6);
+        if (g.input.w - 6 - width(truncate(titleLabel, shortMax)) >= width(shortLvl) + 4) rightLvl = shortLvl;
+      }
+    }
+    const rightReserve = rightLvl ? width(rightLvl) + 6 : 0;
     const titleMax = Math.max(18, g.input.w - 6 - rightReserve);
-    const showRight = !!shortLvl && g.input.w - 6 - width(truncate(titleLabel, titleMax)) >= width(shortLvl) + 4;
-    f.box(g.input, st, { ascii: ascii(m), title: [{ text: truncate(titleLabel, titleMax), style: { fg: C(t.warn), bold: true } }], ...(showRight ? { titleRight: [{ text: shortLvl, style: { fg: C(t.dim) } }] } : {}), footerRight: [{ text: keys, style: { fg: C(t.dim) } }] });
+    const showRight = !!rightLvl && g.input.w - 6 - width(truncate(titleLabel, titleMax)) >= width(rightLvl) + 4;
+    f.box(g.input, st, { ascii: ascii(m), title: [{ text: truncate(titleLabel, titleMax), style: { fg: C(t.warn), bold: true } }], ...(showRight && rightLvl ? { titleRight: [{ text: rightLvl, style: { fg: C(t.dim) } }] } : {}), footerRight: [{ text: keys, style: { fg: C(t.dim) } }] });
     const summary = `${pending.tool}: ${summaryOf(pending)}`;
     f.text(g.input.x + 2, g.input.y + 1, truncate(summary, g.input.w - 4), { fg: C(t.strong), bold: true });
     const viaTxt = pending.via ? `via ${viaLabel(pending)} · ` : '';

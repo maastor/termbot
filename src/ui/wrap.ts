@@ -3,12 +3,29 @@ import { graphemes, gwidth, width } from '../term/width.js';
 
 interface Piece { text: string; style?: Style; w: number; space: boolean }
 
+function isSpaceCode(c: number): boolean {
+  return c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d || c === 0x0c || c === 0x0b || c === 0xa0;
+}
+
 function pieces(line: Line): Piece[] {
   const out: Piece[] = [];
-  for (const sp of line) {
-    for (const part of sp.text.split(/(\s+)/)) {
-      if (!part) continue;
-      out.push({ text: part, style: sp.style, w: width(part), space: /^\s+$/.test(part) });
+  for (let li = 0; li < line.length; li++) {
+    const sp = line[li];
+    const s = sp.text;
+    const len = s.length;
+    let i = 0;
+    while (i < len) {
+      const spc = isSpaceCode(s.charCodeAt(i));
+      const start = i;
+      let ascii = true;
+      while (i < len) {
+        const c = s.charCodeAt(i);
+        if (isSpaceCode(c) !== spc) break;
+        if (c < 0x20 || c >= 0x7f) ascii = false;
+        i++;
+      }
+      const part = start === 0 && i === len ? s : s.slice(start, i);
+      out.push({ text: part, style: sp.style, w: ascii ? i - start : width(part), space: spc });
     }
   }
   return out;
@@ -26,6 +43,31 @@ function push(l: Line, text: string, style?: Style) {
  * in span text start new lines.
  */
 export function wrap(line: Line, w: number, first: Line = [], rest: Line = first.length ? [{ text: ' '.repeat(lineWidth(first)) }] : []): Line[] {
+  // Fast path: single-line content with no hard newlines and no leading/trailing spaces that already fits.
+  let hasNl = false;
+  let totalW = 0;
+  let firstCh = -1;
+  let lastCh = -1;
+  for (let i = 0; i < line.length; i++) {
+    const t = line[i].text;
+    if (!t) continue;
+    if (t.includes('\n')) { hasNl = true; break; }
+    if (firstCh === -1) firstCh = t.charCodeAt(0);
+    lastCh = t.charCodeAt(t.length - 1);
+    totalW += width(t);
+  }
+  if (!hasNl && totalW > 0 && firstCh > 0x20 && firstCh < 0x7f && lastCh > 0x20 && lastCh < 0x7f) {
+    const avail0 = Math.max(1, w - lineWidth(first));
+    if (totalW <= avail0) {
+      const merged: Line = [...first];
+      for (let i = 0; i < line.length; i++) {
+        const sp = line[i];
+        if (sp.text) push(merged, sp.text, sp.style);
+      }
+      return [merged];
+    }
+  }
+
   const out: Line[] = [];
   // Split on hard newlines first.
   const paras: Line[] = [[]];

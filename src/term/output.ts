@@ -1,6 +1,6 @@
 import type { Caps, ColorDepth } from './caps.js';
 import type { Frame } from './frame.js';
-import { hexToRgb, styleKey, type Style } from './style.js';
+import { hexToRgb, type Style } from './style.js';
 
 const ESC = '\x1b[';
 
@@ -29,12 +29,49 @@ function to256(r: number, g: number, b: number): number {
   return 16 + 36 * q(r) + 6 * q(g) + q(b);
 }
 
+const colorCache = new Map<string, string>();
 export function colorSgr(hex: string, depth: ColorDepth, bg: boolean): string {
+  const key = `${hex}|${depth}|${bg ? 1 : 0}`;
+  let cached = colorCache.get(key);
+  if (cached !== undefined) return cached;
   const [r, g, b] = hexToRgb(hex);
-  if (depth === 24) return `${bg ? 48 : 38};2;${r};${g};${b}`;
-  if (depth === 256) return `${bg ? 48 : 38};5;${to256(r, g, b)}`;
-  const n = nearest16(r, g, b);
-  return String((bg ? 40 : 30) + (n < 8 ? n : n - 8 + 60));
+  if (depth === 24) cached = `${bg ? 48 : 38};2;${r};${g};${b}`;
+  else if (depth === 256) cached = `${bg ? 48 : 38};5;${to256(r, g, b)}`;
+  else {
+    const n = nearest16(r, g, b);
+    cached = String((bg ? 40 : 30) + (n < 8 ? n : n - 8 + 60));
+  }
+  if (colorCache.size > 1024) colorCache.clear();
+  colorCache.set(key, cached);
+  return cached;
+}
+
+function sameSgr(a: Style | null, b: Style): boolean {
+  if (!a) return false;
+  if (a === b) return true;
+  return (a.fg ?? '') === (b.fg ?? '')
+    && (a.bg ?? '') === (b.bg ?? '')
+    && !!a.bold === !!b.bold
+    && !!a.dim === !!b.dim
+    && !!a.italic === !!b.italic
+    && !!a.underline === !!b.underline
+    && !!a.inverse === !!b.inverse
+    && !!a.strike === !!b.strike;
+}
+
+function sameCell(a: Frame['cells'][number] | undefined, b: Frame['cells'][number]): boolean {
+  if (!a || a.ch !== b.ch || !!a.cont !== !!b.cont) return false;
+  const sa = a.style, sb = b.style;
+  if (sa === sb) return true;
+  return (sa.fg ?? '') === (sb.fg ?? '')
+    && (sa.bg ?? '') === (sb.bg ?? '')
+    && !!sa.bold === !!sb.bold
+    && !!sa.dim === !!sb.dim
+    && !!sa.italic === !!sb.italic
+    && !!sa.underline === !!sb.underline
+    && !!sa.inverse === !!sb.inverse
+    && !!sa.strike === !!sb.strike
+    && (sa.link ?? '') === (sb.link ?? '');
 }
 
 export function sgr(s: Style, depth: ColorDepth): string {
@@ -71,9 +108,8 @@ export class Output {
     let out = '';
     this.lastFull = !prev;
     if (!prev) out += `${ESC}0m${ESC}2J`;
-    let curStyle = '';
+    let curStyle: Style | null = null;
     let curLink = '';
-    const same = (a: Frame['cells'][number] | undefined, b: Frame['cells'][number]) => !!a && a.ch === b.ch && !!a.cont === !!b.cont && styleKey(a.style) === styleKey(b.style);
     for (let y = 0; y < f.rows; y++) {
       const row = y * f.cols;
       // Redraw one contiguous span per row: from the first to the last changed cell, widened so it never
@@ -81,9 +117,9 @@ export class Output {
       // terminals blank the other half, which is how glyphs next to emoji used to vanish.
       let lo = 0, hi = f.cols - 1;
       if (prev) {
-        while (lo < f.cols && same(prev.cells[row + lo], f.cells[row + lo])) lo++;
+        while (lo < f.cols && sameCell(prev.cells[row + lo], f.cells[row + lo])) lo++;
         if (lo === f.cols) continue;
-        while (hi > lo && same(prev.cells[row + hi], f.cells[row + hi])) hi--;
+        while (hi > lo && sameCell(prev.cells[row + hi], f.cells[row + hi])) hi--;
         while (lo > 0 && (f.cells[row + lo].cont || prev.cells[row + lo].cont)) lo--;
         while (hi + 1 < f.cols && (f.cells[row + hi + 1].cont || prev.cells[row + hi + 1].cont)) hi++;
       }
@@ -91,9 +127,8 @@ export class Output {
       let x = lo;
       while (x <= hi) {
         const c = f.cells[row + x];
-        if (c.cont) { out += sgr({}, depth); curStyle = ''; out += ' '; x++; continue; }
-        const k = styleKey({ ...c.style, link: undefined });
-        if (k !== curStyle) { out += sgr(c.style, depth); curStyle = k; }
+        if (c.cont) { out += sgr({}, depth); curStyle = null; out += ' '; x++; continue; }
+        if (!sameSgr(curStyle, c.style)) { out += sgr(c.style, depth); curStyle = c.style; }
         const rawLink = this.caps.links ? c.style.link ?? '' : '';
         const link = rawLink ? rawLink.replace(/[\x00-\x1f\x7f-\x9f]/g, '') : '';
         if (link !== curLink) { out += `\x1b]8;;${link}\x1b\\`; curLink = link; }

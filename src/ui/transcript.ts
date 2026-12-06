@@ -54,30 +54,27 @@ export function isAgentMessage(m: Message): boolean {
 
 export function toolStatus(m: Message): string { return m.meta?.status ?? 'ok'; }
 
-/**
- * Render a thread to lines + selectable blocks. Settled messages are cached per
- * (id, content length, status, width, expanded, theme); only live ones re-render each frame.
- */
-export function buildTranscript(messages: Message[], o: TranscriptOpts): Transcript {
+function renderVisible(vis: Message[], o: TranscriptOpts): { lines: Line[]; blocks: Block[]; live: boolean; sawAssistant: boolean } {
   const t = o.theme;
   const lines: Line[] = [];
   const blocks: Block[] = [];
-  const vis = messages.filter(visible);
   let prev: Message | null = null;
   let sawAssistant = false;
   let anyLive = false;
   for (let i = 0; i < vis.length; i++) {
     const m = vis[i];
-    if (!prev || !sameDay(prev.createdAt, m.createdAt)) {
+    const newDay = !prev || !sameDay(prev.createdAt, m.createdAt);
+    if (newDay) {
       if (lines.length) lines.push([]);
       const label = ` ${dayLabel(m.createdAt, o.now)} `;
-      const side = Math.max(2, Math.floor((o.width - width(label)) / 2));
-      lines.push([{ text: (o.ascii ? '-' : '─').repeat(side), style: { fg: t.rule || undefined } }, { text: label, style: { fg: t.dim || undefined } }, { text: (o.ascii ? '-' : '─').repeat(Math.max(0, o.width - side - width(label))), style: { fg: t.rule || undefined } }]);
+      const lw = width(label);
+      const side = Math.max(2, Math.floor((o.width - lw) / 2));
+      lines.push([{ text: (o.ascii ? '-' : '─').repeat(side), style: { fg: t.rule || undefined } }, { text: label, style: { fg: t.dim || undefined } }, { text: (o.ascii ? '-' : '─').repeat(Math.max(0, o.width - side - lw)), style: { fg: t.rule || undefined } }]);
       lines.push([]);
     }
     // An assistant header opens each reply: the first assistant message since the last user turn
     // (tool cards in between don't count), or after a long pause.
-    const header = isAgentMessage(m) ? false : m.role === 'user' || m.role === 'tool' ? m.role === 'user' : !sawAssistant || !prev || m.createdAt - prev.createdAt > 10 * 60_000 || !sameDay(prev.createdAt, m.createdAt);
+    const header = isAgentMessage(m) ? false : m.role === 'user' || m.role === 'tool' ? m.role === 'user' : !sawAssistant || !prev || m.createdAt - prev.createdAt > 10 * 60_000 || newDay;
     if (m.role === 'user' || isAgentMessage(m)) sawAssistant = false; else if (m.role === 'assistant' && (m.content || m.meta?.streaming)) sawAssistant = true;
     const rec = m.role === 'tool' && m.name === 'send_to_agent' ? o.sentBy?.get(m.id) : undefined;
     const live = (m.role === 'assistant' && !!m.meta?.streaming && o.running) || (m.role === 'tool' && toolStatus(m) === 'running' && !rec) || (!!rec && (rec.status === 'queued' || rec.status === 'running'));
@@ -92,19 +89,86 @@ export function buildTranscript(messages: Message[], o: TranscriptOpts): Transcr
       piece = rec ? outgoingCard(m, rec, o) : renderMessage(m, header, o);
       if (!live) { if (cache.size > 60_000) cache.clear(); cache.set(key, piece); }
     }
-    const base = lines.length;
     if (prev && (m.role !== prev.role || header || isAgentMessage(m))) lines.push([]);
     const off = lines.length;
-    lines.push(...piece.lines);
-    for (const b of piece.blocks) blocks.push({ ...b, start: b.start + off, end: b.end + off });
-    void base;
+    const pl = piece.lines;
+    for (let j = 0; j < pl.length; j++) lines.push(pl[j]);
+    const pb = piece.blocks;
+    for (let j = 0; j < pb.length; j++) {
+      const b = pb[j];
+      blocks.push({ ...b, start: b.start + off, end: b.end + off });
+    }
     prev = m;
   }
+  return { lines, blocks, live: anyLive, sawAssistant };
+}
+
+/**
+ * Render a thread to lines + selectable blocks. Settled messages are cached per
+ * (id, content length, status, width, expanded, theme); only live ones re-render each frame.
+ */
+export function buildTranscript(messages: Message[], o: TranscriptOpts): Transcript {
+  const vis = messages.filter(visible);
+  const { lines, blocks, live } = renderVisible(vis, o);
   if (o.running && (!vis.length || vis[vis.length - 1].role === 'user' || (vis[vis.length - 1].role === 'tool' && toolStatus(vis[vis.length - 1]) !== 'awaiting_approval'))) {
     lines.push([]);
     lines.push(thinking(o));
   }
-  return { lines, blocks, live: anyLive || !!o.running };
+  return { lines, blocks, live: live || !!o.running };
+}
+
+/**
+ * Incrementally prepend `older` messages onto an already-built `prevTr` (whose first visible message
+ * is `firstPrev`), producing output identical to `buildTranscript([...older, ...prev], o)` without
+ * re-walking the cached tail. Returns `null` when the join boundary changes `firstPrev`'s header or
+ * grouping state, letting callers fall back to a full `buildTranscript`.
+ */
+export function prependTranscript(older: Message[], prevTr: Transcript, firstPrev: Message, o: TranscriptOpts, mutatePrev = false): Transcript | null {
+  if (prevTr.lines.length < 2) return null;
+  const olderVis = older.filter(visible);
+  if (!olderVis.length) return prevTr;
+  if (firstPrev.role === 'tool' && !isAgentMessage(firstPrev)) return null;
+  const part = renderVisible(olderVis, o);
+  const lastOlder = olderVis[olderVis.length - 1];
+  const sameDayJoin = sameDay(lastOlder.createdAt, firstPrev.createdAt);
+  const firstPrevHeader = !isAgentMessage(firstPrev);
+  if (firstPrev.role === 'assistant' && !isAgentMessage(firstPrev)) {
+    const newHeader = !part.sawAssistant || firstPrev.createdAt - lastOlder.createdAt > 10 * 60_000 || !sameDayJoin;
+    if (!newHeader) return null;
+    if (!(firstPrev.content || firstPrev.meta?.streaming) && part.sawAssistant) return null;
+  }
+  const prefixLines = part.lines;
+  const needsSep = firstPrev.role !== lastOlder.role || firstPrevHeader || isAgentMessage(firstPrev);
+  if (sameDayJoin) {
+    if (needsSep) prefixLines.push([]);
+  } else {
+    prefixLines.push([], prevTr.lines[0], prevTr.lines[1]);
+    if (needsSep) prefixLines.push([]);
+  }
+  const lineDelta = prefixLines.length - 2;
+  const tailLines = prevTr.lines;
+  const lines = new Array<Line>(prefixLines.length + tailLines.length - 2);
+  for (let i = 0; i < prefixLines.length; i++) lines[i] = prefixLines[i];
+  for (let i = 2; i < tailLines.length; i++) lines[i + lineDelta] = tailLines[i];
+
+  const prefixBlocks = part.blocks;
+  const tailBlocks = prevTr.blocks;
+  const blocks = new Array<Block>(prefixBlocks.length + tailBlocks.length);
+  for (let i = 0; i < prefixBlocks.length; i++) blocks[i] = prefixBlocks[i];
+  if (mutatePrev) {
+    for (let i = 0; i < tailBlocks.length; i++) {
+      const b = tailBlocks[i];
+      b.start += lineDelta;
+      b.end += lineDelta;
+      blocks[prefixBlocks.length + i] = b;
+    }
+  } else {
+    for (let i = 0; i < tailBlocks.length; i++) {
+      const b = tailBlocks[i];
+      blocks[prefixBlocks.length + i] = { ...b, start: b.start + lineDelta, end: b.end + lineDelta };
+    }
+  }
+  return { lines, blocks, live: part.live || prevTr.live || !!o.running };
 }
 
 function thinking(o: TranscriptOpts): Line {

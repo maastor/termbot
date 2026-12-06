@@ -8,13 +8,17 @@ import { Frame } from '../../src/term/frame.js';
 import { key, printable, type Key } from '../../src/term/input.js';
 import { Output } from '../../src/term/output.js';
 import { osc9 } from '../../src/term/terminal.js';
+import { sanitize, width } from '../../src/term/width.js';
 import { loadPolicy } from '../../src/state/approvals.js';
 import { agentHasRunningWork, loadTaskDetail, sortedTasksForThread, switchChat } from '../../src/state/chats.js';
 import { hints } from '../../src/state/keymap.js';
 import { activeThread, type Model } from '../../src/state/model.js';
 import { answerFirstSecret, pendingSecretForOpen } from '../../src/state/secrets.js';
 import { loadRun, loadThread, onEvent, openAgent, update, type Ctx } from '../../src/state/update.js';
-import { view } from '../../src/ui/view.js';
+import { sameDay } from '../../src/ui/format.js';
+import { THEMES } from '../../src/ui/theme.js';
+import { buildTranscript, prependTranscript } from '../../src/ui/transcript.js';
+import { transcriptOf, view } from '../../src/ui/view.js';
 import { agent, fakeCtx, msg, NOW, onlineModel, settle } from '../helpers/fixtures.js';
 
 const A = agent('Ana', { title: 'Research assistant' });
@@ -609,5 +613,134 @@ describe('Slice 5b Change Reviewer bug fixes (#1–#7)', () => {
     await settle(s.ctx);
     expect(s.m.chats[B.id]).toBeUndefined();
     expect(s.m.chatTasks[`agent:${B.id}`]).toBeUndefined();
+  });
+});
+
+describe('Slice 6 QA regression fixes (approval provenance + 10k transcript perf)', () => {
+  it('Approval card preserves full policy provenance when space allows and falls back to short label on narrow task cards', () => {
+    // 1. No chat/task context (legacy maestro-v2 shape): full provenance shown at 120x36 and 80x24
+    for (const [cols, rows] of [[120, 36], [80, 24]] as const) {
+      const s = setup({ cols, rows });
+      s.m.policy[A.id] = 'Balanced (set for this bot)';
+      s.m.approvals = [{
+        id: 'ap-prov',
+        agentId: A.id,
+        threadId: `agent:${A.id}`,
+        tool: 'run_shell',
+        args: { command: 'npm test' },
+        reason: 'run the tests',
+        createdAt: NOW,
+        expiresAt: NOW + 60_000,
+      }];
+      const scr = s.screen();
+      expect(scr).toContain('Balanced (set for this bot)');
+      expect(scr).toContain('run the tests');
+    }
+
+    // 2. Short chat context at 120x36 still keeps full provenance alongside chat title
+    const sWide = setup({ cols: 120, rows: 36 });
+    sWide.m.policy[A.id] = 'Balanced (set for this bot)';
+    sWide.m.approvals = [{
+      id: 'ap-wide',
+      agentId: A.id,
+      threadId: `agent:${A.id}`,
+      parentThreadId: `agent:${A.id}`,
+      chatId: 'main',
+      chatTitle: 'Main chat',
+      tool: 'shell',
+      args: { command: 'ls' },
+      reason: 'outside workspace (Balanced)',
+      createdAt: NOW,
+      expiresAt: NOW + 60_000,
+    }];
+    const wideScr = sWide.screen();
+    expect(wideScr).toContain('Main chat');
+    expect(wideScr).toContain('Balanced (set for this bot)');
+    expect(wideScr).not.toContain('(Balanced)');
+
+    // 3. Task context at 120x24 falls back from full provenance to short policy label so Task #2: Audit deps stays intact
+    const sNarrow = setup({ cols: 120, rows: 24 });
+    sNarrow.m.policy[A.id] = 'Balanced (set for this bot)';
+    sNarrow.m.approvals = [{
+      id: 'ap-narrow',
+      agentId: A.id,
+      threadId: 'ptask:tk0000000002',
+      parentThreadId: `agent:${A.id}`,
+      chatId: 'main',
+      chatTitle: 'Release',
+      taskId: 'tk0000000002',
+      taskNumber: 2,
+      taskTitle: 'Audit deps',
+      via: { kind: 'agent_message', fromAgentId: B.id, fromAgentName: 'Bo', agentMessageId: 'am-1' },
+      tool: 'shell',
+      args: { command: '\x1b[31mnpm audit\x1b[0m' },
+      reason: 'network access (Balanced)',
+      createdAt: NOW,
+      expiresAt: NOW + 60_000,
+    }];
+    const narrowScr = sNarrow.screen();
+    expect(narrowScr).toContain('Task #2: Audit deps');
+    expect(narrowScr).toContain('Balanced');
+    expect(narrowScr).not.toContain('set for this bot');
+    expect(narrowScr).toContain('via a message from Bo');
+    expect(narrowScr).toContain('npm audit');
+    expect(narrowScr).not.toContain('\x1b');
+    expect(narrowScr).not.toContain('(Balanced)');
+  });
+
+  it('sanitize() fast path preserves clean multiline text and still strips ANSI/OSC/C1 escapes', () => {
+    const clean = 'Line one\nLine two with **markdown** and emoji 🚀';
+    expect(sanitize(clean)).toBe(clean);
+    expect(sanitize('a\tb\x1b[31mred\x1b[0m\x1b]0;title\x07\x9b2J\x00end')).toBe('a    bredend');
+    expect(width(' • ')).toBe(3);
+    expect(width('•')).toBe(1);
+    expect(sameDay(NOW, NOW - 1000)).toBe(true);
+    expect(sameDay(NOW, NOW - 2 * 86_400_000)).toBe(false);
+  });
+
+  it('prependTranscript matches full buildTranscript bit-for-bit across same-day and multi-day joins and respects mutations', () => {
+    const t0 = NOW - 600 * 10 * 60_000; // spans ~4 days (same-day and cross-day boundaries)
+    const all = Array.from({ length: 600 }, (_, i) => msg(
+      A,
+      i % 2 ? 'assistant' : 'user',
+      i % 2 ? `Reply **${i}** with a [link](https://example.com/${i}) and wrapping copy.\n\n- item one\n- item two` : `Question ${i}?`,
+      { id: `p-${i}`, createdAt: t0 + i * 10 * 60_000 },
+    ));
+    const opts = {
+      theme: Object.values(THEMES)[0],
+      width: 80,
+      agent: A,
+      agentsById: new Map([[A.id, A]]),
+      expanded: {},
+      running: false,
+      frame: 0,
+      now: NOW,
+      ascii: false,
+      spriteMode: 'color' as const,
+    };
+
+    // Build via 3x200 incremental prepends
+    let tr = buildTranscript(all.slice(400), opts);
+    tr = prependTranscript(all.slice(200, 400), tr, all[400], opts)!;
+    expect(tr).not.toBeNull();
+    tr = prependTranscript(all.slice(0, 200), tr, all[200], opts)!;
+    expect(tr).not.toBeNull();
+
+    const full = buildTranscript(all, opts);
+    expect(tr.lines).toEqual(full.lines);
+    expect(tr.blocks).toEqual(full.blocks);
+
+    // transcriptOf() uses incremental prepend on new prepended array AND still catches in-place mutation
+    const s = setup({ cols: 120, rows: 36 });
+    const thId = `agent:${A.id}`;
+    s.m.threads[thId] = { messages: all.slice(400), hasMore: true, oldestId: all[400].id, loaded: true, loading: false, loadingOlder: false };
+    transcriptOf(s.m, A.id, 80);
+    s.m.threads[thId].messages = [...all.slice(200, 400), ...s.m.threads[thId].messages];
+    const inc = transcriptOf(s.m, A.id, 80);
+    expect(inc.blocks.length).toBe(400);
+    // Mutate a suffix message in-place and verify transcriptOf() reflects it
+    s.m.threads[thId].messages[399] = { ...s.m.threads[thId].messages[399], content: 'MUTATED_TAIL' };
+    const afterMut = transcriptOf(s.m, A.id, 80);
+    expect(afterMut.blocks.at(-1)?.text).toBe('MUTATED_TAIL');
   });
 });

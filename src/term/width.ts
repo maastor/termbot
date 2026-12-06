@@ -2,11 +2,30 @@ import stringWidth from 'string-width';
 
 const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 const cache = new Map<string, number>();
+const widthCache = new Map<string, number>();
+const graphemeCache = new Map<string, string[]>();
+
+function isPrintableAscii(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x20 || c >= 0x7f) return false;
+  }
+  return true;
+}
 
 /** Grapheme clusters of a string (emoji with modifiers/ZWJ stay one unit). */
 export function graphemes(s: string): string[] {
   // Fast path: plain ASCII.
-  if (/^[\x20-\x7e]*$/.test(s)) return s.split('');
+  if (isPrintableAscii(s)) return s.split('');
+  if (s.length <= 64) {
+    let hit = graphemeCache.get(s);
+    if (hit === undefined) {
+      hit = Array.from(seg.segment(s), (x) => x.segment);
+      if (graphemeCache.size > 4096) graphemeCache.clear();
+      graphemeCache.set(s, hit);
+    }
+    return hit;
+  }
   return Array.from(seg.segment(s), (x) => x.segment);
 }
 
@@ -26,14 +45,28 @@ export function gwidth(g: string): number {
 }
 
 export function width(s: string): number {
-  if (/^[\x20-\x7e]*$/.test(s)) return s.length;
+  const len = s.length;
+  if (len === 0) return 0;
+  if (len === 1) return gwidth(s);
+  if (isPrintableAscii(s)) return len;
+  if (len <= 64) {
+    const hit = widthCache.get(s);
+    if (hit !== undefined) return hit;
+  }
   let w = 0;
   for (const g of graphemes(s)) w += gwidth(g);
+  if (len <= 64) {
+    if (widthCache.size > 4096) widthCache.clear();
+    widthCache.set(s, w);
+  }
   return w;
 }
 
+const HAS_SANITIZE_CTRL = /[\x00-\x09\x0b-\x1f\x7f-\x9f]/;
+
 /** Remove C0/C1 control characters and escape sequences: server text must never drive the terminal. */
 export function sanitize(s: string): string {
+  if (!HAS_SANITIZE_CTRL.test(s)) return s;
   return s
     .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
     .replace(/\x9b[0-9;?]*[ -/]*[@-~]/g, '')

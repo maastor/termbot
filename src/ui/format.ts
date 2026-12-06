@@ -3,9 +3,45 @@ const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short' });
 const dateFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 const longDayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
 
-const startOfDay = (t: number) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+const dayRanges: { start: number; end: number }[] = [];
+let lastDayStart = NaN;
+let lastDayEnd = NaN;
 
-export const clock = (t: number) => timeFmt.format(t);
+export function startOfDay(t: number): number {
+  if (t >= lastDayStart && t < lastDayEnd) return lastDayStart;
+  for (let i = 0; i < dayRanges.length; i++) {
+    const r = dayRanges[i];
+    if (t >= r.start && t < r.end) {
+      lastDayStart = r.start;
+      lastDayEnd = r.end;
+      return r.start;
+    }
+  }
+  const d = new Date(t);
+  d.setHours(0, 0, 0, 0);
+  const start = d.getTime();
+  const next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+  if (Number.isFinite(start) && next > start) {
+    lastDayStart = start;
+    lastDayEnd = next;
+    dayRanges.push({ start, end: next });
+    if (dayRanges.length > 64) dayRanges.shift();
+  }
+  return start;
+}
+
+const clockCache = new Map<number, string>();
+export const clock = (t: number) => {
+  const min = Math.floor(t / 60_000);
+  if (!Number.isFinite(min)) return timeFmt.format(t);
+  let s = clockCache.get(min);
+  if (s === undefined) {
+    s = timeFmt.format(t);
+    if (clockCache.size > 4096) clockCache.clear();
+    clockCache.set(min, s);
+  }
+  return s;
+};
 
 /** List-row time like the mockup: "9:47 AM" today, "Wed" this week, "Oct 25" older. */
 export function shortWhen(t: number, now: number): string {

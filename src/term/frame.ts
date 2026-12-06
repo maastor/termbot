@@ -42,18 +42,58 @@ export class Frame {
    * style has none. Returns the columns written.
    */
   text(x: number, y: number, s: string, style: Style = EMPTY, maxW = this.cols - x): number {
+    if (!s || maxW <= 0 || y < 0 || y >= this.rows) return 0;
+    const cols = this.cols;
+    const row = y * cols;
+    const cells = this.cells;
+    const hasBg = !!style.bg;
+    let lastBg: string | undefined;
+    let lastSt: Style = style;
+    const resolveStyle = (underBg: string | undefined): Style => {
+      if (hasBg || !underBg) return style;
+      if (underBg === lastBg) return lastSt;
+      lastBg = underBg;
+      lastSt = { ...style, bg: underBg };
+      return lastSt;
+    };
+
+    // Fast path: plain printable ASCII (no control chars, no wide glyphs, no grapheme clusters).
+    let asciiOnly = true;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c < 0x20 || c >= 0x7f) { asciiOnly = false; break; }
+    }
+    if (asciiOnly) {
+      const lim = Math.min(s.length, maxW);
+      let col = 0;
+      for (let i = 0; i < lim; i++) {
+        const cx = x + col;
+        if (cx >= 0 && cx < cols) {
+          const idx = row + cx;
+          const old = cells[idx];
+          const st = resolveStyle(old.style.bg);
+          if (old.cont && cx > 0) cells[idx - 1] = { ch: ' ', style: cells[idx - 1].style };
+          else if (!old.cont && old.ch.length > 0 && (old.ch.charCodeAt(0) >= 0x7f || old.ch.length > 1) && gwidth(old.ch) === 2 && cx + 1 < cols) {
+            cells[idx + 1] = { ch: ' ', style: cells[idx + 1].style };
+          }
+          cells[idx] = { ch: s[i], style: st };
+        }
+        col++;
+      }
+      return col;
+    }
+
     let col = 0;
     for (const g of graphemes(sanitizeInline(s))) {
       const w = gwidth(g);
       if (w === 0) continue;
       if (col + w > maxW) break;
       const cx = x + col;
-      const under = this.get(cx, y);
-      const st = style.bg || !under ? style : { ...style, bg: under.style.bg };
+      const under = cx >= 0 && cx < cols ? cells[row + cx] : undefined;
+      const st = under ? resolveStyle(under.style.bg) : style;
       this.set(cx, y, g, st);
-      if (w === 2) {
-        const i = y * this.cols + cx + 1;
-        if (cx + 1 < this.cols && y < this.rows && y >= 0) this.cells[i] = { ch: '', style: st, cont: true };
+      if (w === 2 && cx >= 0 && cx + 1 < cols) {
+        cells[row + cx + 1] = { ch: '', style: st, cont: true };
       }
       col += w;
     }
@@ -76,10 +116,23 @@ export class Frame {
       : opts.rounded === false ? { tl: '┌', tr: '┐', bl: '└', br: '┘', h: '─', v: '│' }
         : { tl: '╭', tr: '╮', bl: '╰', br: '╯', h: '─', v: '│' };
     const x2 = r.x + r.w - 1, y2 = r.y + r.h - 1;
-    for (let x = r.x + 1; x < x2; x++) { this.text(x, r.y, ch.h, style); this.text(x, y2, ch.h, style); }
-    for (let y = r.y + 1; y < y2; y++) { this.text(r.x, y, ch.v, style); this.text(x2, y, ch.v, style); }
-    this.text(r.x, r.y, ch.tl, style); this.text(x2, r.y, ch.tr, style);
-    this.text(r.x, y2, ch.bl, style); this.text(x2, y2, ch.br, style);
+    const hasBg = !!style.bg;
+    let lastBg: string | undefined;
+    let lastSt: Style = style;
+    const put = (cx: number, cy: number, glyph: string) => {
+      const under = this.get(cx, cy);
+      if (!under) return;
+      let st = style;
+      if (!hasBg && under.style.bg) {
+        if (under.style.bg !== lastBg) { lastBg = under.style.bg; lastSt = { ...style, bg: lastBg }; }
+        st = lastSt;
+      }
+      this.set(cx, cy, glyph, st);
+    };
+    for (let x = r.x + 1; x < x2; x++) { put(x, r.y, ch.h); put(x, y2, ch.h); }
+    for (let y = r.y + 1; y < y2; y++) { put(r.x, y, ch.v); put(x2, y, ch.v); }
+    put(r.x, r.y, ch.tl); put(x2, r.y, ch.tr);
+    put(r.x, y2, ch.bl); put(x2, y2, ch.br);
     const label = (l: Line | undefined, y: number, right: boolean) => {
       if (!l) return;
       const w = l.reduce((a, s) => a + [...s.text].length, 0) + 2;
