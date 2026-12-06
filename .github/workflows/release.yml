@@ -2,7 +2,7 @@ name: Release
 
 # Self-contained termBot + Maestro binaries (Bun --compile; no Node needed) for 5 platforms.
 # Run by hand only (Actions → Release → Run workflow): Actions minutes are limited, so tags don't trigger it.
-# Needs the SERVER_REPO_TOKEN secret (read access to maastor/maestro).
+# Needs the SERVER_REPO_TOKEN secret (read access to maastor/maestro) and the RELEASE_SIGNING_KEY secret (Ed25519 PEM for manifest.json.sig).
 
 on:
   workflow_dispatch:
@@ -27,6 +27,11 @@ jobs:
           HAS: ${{ secrets.SERVER_REPO_TOKEN != '' }}
         run: |
           if [ "$HAS" != true ]; then echo "::error::Add the SERVER_REPO_TOKEN secret to bundle the server."; exit 1; fi
+      - name: Require RELEASE_SIGNING_KEY
+        env:
+          HAS: ${{ secrets.RELEASE_SIGNING_KEY != '' }}
+        run: |
+          if [ "$HAS" != true ]; then echo "::error::Add the RELEASE_SIGNING_KEY secret to sign the release manifest."; exit 1; fi
       - uses: actions/checkout@v4
         with: { path: termbot }
       - name: Server commit to bundle (server.pin)
@@ -50,6 +55,17 @@ jobs:
       - name: Compile binaries
         working-directory: termbot
         run: bun scripts/build-binaries.ts --server ../maestro --out ../release
+      - name: Sign and verify release manifest
+        working-directory: termbot
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/v*) VERSION="${GITHUB_REF_NAME#v}" ;;
+            *) VERSION="$(node -p "require('./package.json').version")" ;;
+          esac
+          node scripts/release/sign.mjs --dir ../release --product termbot --version "$VERSION" --commit "$GITHUB_SHA"
+          node scripts/release/verify.mjs --dir ../release --product termbot --version "$VERSION"
       - uses: actions/upload-artifact@v4
         with:
           name: release
@@ -75,7 +91,7 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME"
-          sh install.sh --from "release/termbot-${{ matrix.target }}.tar.gz"
+          TERMBOT_REQUIRE_SIGNATURE=1 sh install.sh --from "release/termbot-${{ matrix.target }}.tar.gz"
           B="$HOME/.termbot/bin/termbot"
           "$B" --version
           TERMBOT_SERVER_PORT=7799 "$B" server start
@@ -89,6 +105,7 @@ jobs:
         shell: pwsh
         run: |
           $env:TERMBOT_ROOT = Join-Path $env:RUNNER_TEMP 'tb'
+          $env:TERMBOT_REQUIRE_SIGNATURE = '1'
           ./install.ps1 -From "release/termbot-windows-x64.zip"
           $b = Join-Path $env:TERMBOT_ROOT 'bin\termbot.cmd'
           & $b --version
@@ -111,5 +128,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          test -f release/manifest.json
+          test -f release/manifest.json.sig
           gh release create "$GITHUB_REF_NAME" --title "termBot $GITHUB_REF_NAME" --generate-notes \
-            release/termbot-*.tar.gz release/termbot-*.zip release/SHA256SUMS install.sh install.ps1
+            release/termbot-*.tar.gz release/termbot-*.zip release/SHA256SUMS release/manifest.json release/manifest.json.sig install.sh install.ps1
