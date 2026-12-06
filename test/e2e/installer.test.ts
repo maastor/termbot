@@ -3,6 +3,7 @@
  * start termbot, which auto-starts the bundled server and connects, server commands, then uninstall.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -84,6 +85,7 @@ run('installer (install.sh) in a clean HOME', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-home-')); tmps.push(home);
     const i = spawnSync('sh', [path.join(ROOT, 'install.sh'), '--from', archive], { env: cleanEnv(home), encoding: 'utf8' });
     expect(i.status, i.stderr + i.stdout).toBe(0);
+    expect(i.stdout).toContain('Verified');
     expect(i.stdout).toContain('installed (binary)');
     const { root, pid } = await exercise(home, 'binary');
     // no Node.js used: the shim runs the compiled binary
@@ -94,6 +96,29 @@ run('installer (install.sh) in a clean HOME', () => {
     let alive = true; try { process.kill(pid, 0); } catch { alive = false; }
     expect(alive, 'upgrade stops the old server').toBe(false);
     expect(fs.existsSync(path.join(root, 'data'))).toBe(true);
+
+    // Signed release folder: install.sh --from <dir> verifies Ed25519 signature, then termbot update --from + --rollback
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const pubB64 = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    const signedV2 = fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-rel-v2-')); tmps.push(signedV2);
+    fs.copyFileSync(archive, path.join(signedV2, path.basename(archive)));
+    execFileSync(process.execPath, [path.join(ROOT, 'scripts/release/sign.mjs'), '--dir', signedV2, '--product', 'termbot', '--version', '9.9.9'], {
+      env: { ...process.env, RELEASE_SIGNING_KEY: privPem }, stdio: 'pipe',
+    });
+    const upd = spawnSync(path.join(root, 'bin', 'termbot'), ['update', '--from', signedV2], {
+      env: cleanEnv(home, { TERMBOT_UPDATE_TRUSTED_KEYS: pubB64 }), encoding: 'utf8',
+    });
+    expect(upd.status, upd.stderr + upd.stdout).toBe(0);
+    expect(upd.stdout).toContain('Updated termBot to 9.9.9');
+    expect(JSON.parse(fs.readFileSync(path.join(root, 'install.json'), 'utf8')).version).toBe('9.9.9');
+
+    const rb = spawnSync(path.join(root, 'bin', 'termbot'), ['update', '--rollback'], {
+      env: cleanEnv(home), encoding: 'utf8',
+    });
+    expect(rb.status, rb.stderr + rb.stdout).toBe(0);
+    expect(rb.stdout).toContain('Rolled back termBot');
+
     uninstall(home, root, pid);
   }, 300_000);
 

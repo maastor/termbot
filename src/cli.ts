@@ -11,6 +11,8 @@ import { migrateLegacyDirs, paths } from './paths.js';
 import { detectCaps, type Caps } from './term/caps.js';
 import { VERSION } from './version.js';
 import { bundledInstalled, serverPaths, start as startServer, status as serverStatus, stop as stopServer, tail } from './server.js';
+import { isChannel, UpdateError, type Channel } from './update/core.js';
+import { runUpdate } from './update/service.js';
 
 export const HELP = `termBot ${VERSION} — terminal client for Maestro
 
@@ -19,6 +21,7 @@ Usage
   termbot doctor [options]       check the install, terminal, config and server; exit 1 on problems
   termbot server start|stop|status|logs
                                  manage the bundled Maestro (installed by the installer)
+  termbot update [options]       verify and install a signed release (or --check / --rollback)
   termbot --help | --version
 
 Options
@@ -46,6 +49,10 @@ Environment
   TERMBOT_SERVER_PORT    port for the bundled server (default: first free of 7777–7787)
   TERMBOT_NO_AUTOSTART=1 same as --no-autostart
   TERMBOT_NO_UPDATE_CHECK=1, CI   disable the update check
+  TERMBOT_UPDATE_REPO    GitHub repo for updates (default maastor/termbot)
+  TERMBOT_UPDATE_URL     static mirror URL instead of GitHub Releases
+  TERMBOT_UPDATE_CHANNEL default update channel: stable (default) or latest
+  TERMBOT_UPDATE_TOKEN   GitHub token for private release feeds (also GH_TOKEN / GITHUB_TOKEN)
   VISUAL / EDITOR, PAGER used by ^o
 
 Files
@@ -58,9 +65,95 @@ Keys (press ? in the app for all)
   ^g attach pane · ^r run code · ^o editor/pager · y copy · ^c stop, twice to quit
 `;
 
-interface Parsed { cfg: Config; configFile: string; caps: Caps; url: string | null; firstRun: boolean; warnings: string[]; cmd: 'run' | 'doctor' | 'help' | 'version' | 'server'; sub?: string; follow?: boolean; autostart: boolean; logLevel: Config['logLevel'] }
+export const UPDATE_HELP = `termBot ${VERSION} update — verify and install signed releases
+
+Usage
+  termbot update [options]
+
+Options
+      --check                  check for a newer release without installing
+      --channel <name>         stable (default) or latest (includes prereleases)
+      --version <tag>          install a specific release version/tag
+      --force                  allow reinstalling or downgrading
+      --rollback               restore the previous installed version
+      --from <dir>             install from a local signed release folder
+      --json                   print machine-readable JSON output
+  -h, --help                   show this help
+`;
+
+export interface UpdateCliOpts {
+  checkOnly: boolean;
+  channel?: Channel;
+  version?: string;
+  force: boolean;
+  rollback: boolean;
+  from?: string;
+  json: boolean;
+}
+
+interface Parsed {
+  cfg: Config;
+  configFile: string;
+  caps: Caps;
+  url: string | null;
+  firstRun: boolean;
+  warnings: string[];
+  cmd: 'run' | 'doctor' | 'help' | 'version' | 'server' | 'update' | 'update-help';
+  sub?: string;
+  follow?: boolean;
+  autostart: boolean;
+  logLevel: Config['logLevel'];
+  updateOpts?: UpdateCliOpts;
+}
 
 export function parse(argv: string[], env: NodeJS.ProcessEnv = process.env): Parsed {
+  if (argv[0] === 'update') {
+    const { values, positionals } = parseArgs({
+      args: argv.slice(1),
+      allowPositionals: true,
+      strict: true,
+      options: {
+        check: { type: 'boolean' },
+        channel: { type: 'string' },
+        version: { type: 'string' },
+        force: { type: 'boolean' },
+        rollback: { type: 'boolean' },
+        from: { type: 'string' },
+        json: { type: 'boolean' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    });
+    if (positionals.length) throw new UsageError(`termbot update does not take positional arguments ("${positionals[0]}").`);
+    if (values.channel !== undefined && !isChannel(values.channel)) {
+      throw new UsageError(`--channel must be stable or latest (got "${values.channel}").`);
+    }
+    if (values.rollback && (values.from || values.version || values.check)) {
+      throw new UsageError('--rollback cannot be combined with --from, --version, or --check.');
+    }
+    const p = paths(env);
+    const caps = detectCaps(env);
+    return {
+      cfg: { ...DEFAULT_CONFIG },
+      configFile: p.config,
+      caps,
+      url: null,
+      firstRun: false,
+      warnings: [],
+      cmd: values.help ? 'update-help' : 'update',
+      autostart: false,
+      logLevel: DEFAULT_CONFIG.logLevel,
+      updateOpts: {
+        checkOnly: !!values.check,
+        channel: values.channel,
+        version: values.version,
+        force: !!values.force,
+        rollback: !!values.rollback,
+        from: values.from,
+        json: !!values.json,
+      },
+    };
+  }
+
   const { values, positionals } = parseArgs({
     args: argv, allowPositionals: true, strict: true,
     options: {
@@ -218,6 +311,36 @@ export async function serverCmd(sub: string, follow = false, out: (s: string) =>
   return 0;
 }
 
+export async function updateCmd(
+  opts: UpdateCliOpts,
+  env: NodeJS.ProcessEnv = process.env,
+  out: (s: string) => void = (s) => process.stdout.write(s + '\n'),
+  errOut: (s: string) => void = (s) => process.stderr.write(s + '\n'),
+): Promise<number> {
+  try {
+    const res = await runUpdate({
+      env,
+      checkOnly: opts.checkOnly,
+      channel: opts.channel,
+      version: opts.version,
+      force: opts.force,
+      rollback: opts.rollback,
+      from: opts.from,
+      say: opts.json ? undefined : out,
+    });
+    if (opts.json) out(JSON.stringify(res, null, 2));
+    else out(res.message);
+    return 0;
+  } catch (e) {
+    if (e instanceof UpdateError) {
+      if (opts.json) out(JSON.stringify({ error: e.message, code: e.code }, null, 2));
+      else errOut(`termbot update: ${e.message}`);
+      return 1;
+    }
+    throw e;
+  }
+}
+
 export async function main(argv = process.argv.slice(2)): Promise<number> {
   let p: Parsed;
   try { p = parse(argv); }
@@ -226,9 +349,11 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     throw e;
   }
   if (p.cmd === 'help') { process.stdout.write(HELP); return 0; }
+  if (p.cmd === 'update-help') { process.stdout.write(UPDATE_HELP); return 0; }
   if (p.cmd === 'version') { process.stdout.write(`${VERSION}\n`); return 0; }
   if (p.cmd === 'doctor') return doctor(p);
   if (p.cmd === 'server') return serverCmd(p.sub!, p.follow);
+  if (p.cmd === 'update') return updateCmd(p.updateOpts!);
   if (!process.stdin.isTTY || !process.stdout.isTTY) { process.stderr.write('termbot needs an interactive terminal. Try `termbot doctor` to check the setup.\n'); return 2; }
   const pp = paths();
   const log = new Logger(pp.log, p.logLevel);

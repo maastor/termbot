@@ -67,8 +67,22 @@ settings stay on the server, so termBot and the web UI can be used side by side.
 
 ## Quick start
 
+One-line install on macOS and Linux (with `gh auth login`):
+
+```sh
+gh api repos/maastor/termbot/contents/install.sh -H 'Accept: application/vnd.github.raw' | sh && ~/.termbot/bin/termbot
+```
+
+Or with `curl` and a GitHub token (`GITHUB_TOKEN` / `GH_TOKEN`):
+
 ```sh
 curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" https://raw.githubusercontent.com/maastor/termbot/main/install.sh | sh && ~/.termbot/bin/termbot
+```
+
+On Windows (PowerShell):
+
+```powershell
+$h=@{Authorization="Bearer $env:GITHUB_TOKEN"}; irm -Headers $h https://raw.githubusercontent.com/maastor/termbot/main/install.ps1 | iex
 ```
 
 That installs termBot and the Maestro server into `~/.termbot`, puts `termbot` on your PATH and opens
@@ -76,26 +90,34 @@ it. termBot starts the server in the background, connects, and on first run offe
 finds (Claude Code, Cursor, Gemini, Codex, Grok, agy) as your bots' brain, with an offline mock as the
 fallback. The server keeps running for the web UI (`termbot server status` prints its URL).
 
-The installer builds the Maestro commit in [`server.pin`](server.pin), the one this termBot was tested
+The installer builds or downloads the Maestro commit in [`server.pin`](server.pin), the one this termBot was tested
 against (CI and the release use it too). `TERMBOT_SERVER_REF=main` installs the newest server instead.
 After the server suites pass on a newer commit, `npm run pin -- ../maestro <commit>` moves the pin.
 
-The repositories are private, hence the token header; with the GitHub CLI signed in, use
-`gh api repos/maastor/termbot/contents/install.sh -H 'Accept: application/vnd.github.raw' | sh` instead (the
-installer then uses `gh auth token` for the downloads). On Windows (PowerShell):
+## Updating
 
-```powershell
-$h=@{Authorization="Bearer $env:GITHUB_TOKEN"}; irm -Headers $h https://raw.githubusercontent.com/maastor/termbot/main/install.ps1 | iex
+Binary installs verify Ed25519-signed releases and update in place while keeping `~/.termbot/data` intact:
+
+```sh
+termbot update --check          # check whether a newer signed release is available
+termbot update                  # verify signature + SHA-256, swap binaries, restart server if running
+termbot update --channel latest # follow prereleases (default: stable)
+termbot update --version 0.2.0  # install a specific version (add --force to downgrade)
+termbot update --rollback       # restore the previous version from ~/.termbot/previous
 ```
+
+Every prebuilt release is verified against the built-in Ed25519 release signing key before unpacking, and on macOS
+the installer and updater strip `com.apple.quarantine` and refresh the ad-hoc signature automatically.
 
 ## Install
 
 **What the installer does.** It downloads the prebuilt binaries for your platform from the latest GitHub
 release (termBot and the server compiled into single files with the runtime included, so no Node.js is
-needed). If there is no release for your platform it falls back to installing from source: it uses Node.js
-22.13+ if you have it, otherwise it downloads a private Node into `~/.termbot/node` (checksum-verified),
-then builds termBot and the server. Re-running it upgrades in place and keeps your data
-(`~/.termbot/data`). It only sends the token to GitHub and never prints or stores it.
+needed), verifies `SHA256SUMS` and the Ed25519-signed `manifest.json` before extracting, and on macOS removes
+`com.apple.quarantine` and refreshes the ad-hoc code signature. If there is no release for your platform it falls
+back to installing from source: it uses Node.js 22.13+ if you have it, otherwise it downloads a private Node into
+`~/.termbot/node` (checksum-verified), then builds termBot and the server. Re-running it upgrades in place and keeps
+your data (`~/.termbot/data`). It only sends the token to GitHub and never prints or stores it.
 
 | Option (`install.sh` / `install.ps1`) | Environment | Meaning |
 |---|---|---|

@@ -25,10 +25,13 @@ $ServerRepo = if ($env:TERMBOT_SERVER_REPO) { $env:TERMBOT_SERVER_REPO } else { 
 # The Maestro commit this termBot is verified against (server.pin; `npm run pin` updates it). TERMBOT_SERVER_REF=main takes the newest.
 $PinnedServerRef = '35a2d71f14d69b59d94dfe2ce8b37175867a297a'
 $ServerRef = if ($env:TERMBOT_SERVER_REF) { $env:TERMBOT_SERVER_REF } else { $PinnedServerRef }
+# Trusted release keys (base64 SPKI, comma separated). scripts/release/keygen.mjs --install keeps this in step with src/update/keys.ts.
+$ReleasePubkeys = "MCowBQYDK2VwAyEADKByr4qleMgprr2Ca0LTWVZH6nYIM3kMUbyu8Vkk7Ow="
 $Root = if ($env:TERMBOT_ROOT) { $env:TERMBOT_ROOT } else { Join-Path $HOME '.termbot' }
 $Bin = Join-Path $Root 'bin'
 
 function Say($m) { Write-Host "==> $m" }
+function Warn($m) { Write-Host "warning: $m" -ForegroundColor Yellow }
 function Die($m) { Write-Host "error: $m" -ForegroundColor Red; exit 1 }
 
 function Stop-TermbotServer {
@@ -76,6 +79,65 @@ function Get-GH($url, $out, $accept = 'application/vnd.github+json') {
   Invoke-WebRequest -UseBasicParsing -Uri $url -Headers $h -OutFile $out
 }
 
+function Verify-BinaryArchive([string]$archivePath, [string]$assetName, [string]$metaDir) {
+  $allKeys = $ReleasePubkeys
+  if ($env:TERMBOT_UPDATE_TRUSTED_KEYS) {
+    $allKeys = if ($allKeys) { "$allKeys,$($env:TERMBOT_UPDATE_TRUSTED_KEYS)" } else { $env:TERMBOT_UPDATE_TRUSTED_KEYS }
+  }
+  $gotHash = (Get-FileHash $archivePath -Algorithm SHA256).Hash.ToLower()
+
+  if ($metaDir -and (Test-Path (Join-Path $metaDir 'SHA256SUMS'))) {
+    $sumLine = Get-Content (Join-Path $metaDir 'SHA256SUMS') | Where-Object { $_ -match "^\s*([0-9a-fA-F]{64})\s+$([regex]::Escape($assetName))\s*$" } | Select-Object -First 1
+    if ($sumLine) {
+      $expected = ($sumLine.Trim() -split '\s+')[0].ToLower()
+      if ($gotHash -ne $expected) { Die "Checksum mismatch for $assetName (expected $expected, got $gotHash)." }
+      Say "Verified $assetName checksum (SHA256SUMS)"
+    }
+  }
+
+  $mf = if ($metaDir) { Join-Path $metaDir 'manifest.json' } else { '' }
+  $sf = if ($metaDir) { Join-Path $metaDir 'manifest.json.sig' } else { '' }
+  if ($metaDir -and (Test-Path $mf) -and (Test-Path $sf)) {
+    $js = Get-Command node -ErrorAction SilentlyContinue
+    if (-not $js) { $js = Get-Command bun -ErrorAction SilentlyContinue }
+    if ($js) {
+      $verifier = @'
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const [mfPath, sfPath, archivePath, assetName, keysCsv] = process.argv.slice(1);
+const keys = keysCsv.split(',').map((k) => k.trim()).filter(Boolean);
+const fail = (m) => { console.error(m); process.exit(1); };
+if (!keys.length) fail('no trusted release public keys configured');
+const bytes = fs.readFileSync(mfPath);
+const sig = JSON.parse(fs.readFileSync(sfPath, 'utf8'));
+if (!sig || sig.alg !== 'ed25519' || typeof sig.keyId !== 'string' || typeof sig.sig !== 'string') fail('manifest.json.sig has an unknown format');
+const key = keys.find((k) => crypto.createHash('sha256').update(Buffer.from(k, 'base64')).digest('hex').slice(0, 16) === sig.keyId);
+if (!key) fail(`release is signed with an unknown key (${sig.keyId})`);
+const ok = crypto.verify(null, bytes, crypto.createPublicKey({ key: Buffer.from(key, 'base64'), format: 'der', type: 'spki' }), Buffer.from(sig.sig, 'base64'));
+if (!ok) fail('Ed25519 signature does not match manifest.json');
+const m = JSON.parse(bytes.toString('utf8'));
+if (m.schema !== 1 || m.product !== 'termbot' || !Array.isArray(m.assets)) fail(`manifest is invalid or for product ${m && m.product}`);
+const a = m.assets.find((x) => x && x.name === assetName);
+if (!a) fail(`${assetName} is not listed in the signed manifest`);
+const buf = fs.readFileSync(archivePath);
+if (buf.length !== a.size || crypto.createHash('sha256').update(buf).digest('hex') !== a.sha256) fail(`${assetName} does not match the signed manifest`);
+process.stdout.write(sig.keyId);
+'@
+      $vfile = Join-Path $Tmp 'verify-manifest.cjs'
+      Set-Content -Path $vfile -Value $verifier -Encoding UTF8
+      $kid = & $js.Source $vfile $mf $sf $archivePath $assetName $allKeys
+      if ($LASTEXITCODE) { Die 'Release signature verification failed.' }
+      Say "Verified $assetName Ed25519 signature (key $kid)"
+    } else {
+      $m = Get-Content $mf -Raw | ConvertFrom-Json
+      $a = $m.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1
+      if (-not $a -or $a.sha256.ToLower() -ne $gotHash) { Die "$assetName does not match manifest.json." }
+      if ($env:TERMBOT_REQUIRE_SIGNATURE -eq '1') { Die 'Ed25519 signature verification required (TERMBOT_REQUIRE_SIGNATURE=1) but node or bun is not installed.' }
+      Warn "Verified SHA-256 checksum for $assetName, but neither node nor bun is available to verify manifest.json.sig."
+    }
+  }
+}
+
 function Expand-Any($src, $dest) {
   if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
   New-Item -ItemType Directory -Path $dest | Out-Null
@@ -111,22 +173,45 @@ function Resolve-Src($s, $repo, $ref, $name) {
 $Kind = ''; $Installed = ''
 Stop-TermbotServer
 $asset = "termbot-windows-$arch.zip"
+$FromBinary = ''
+$MetaDir = ''
+if ($From -and (Test-Path $From -PathType Container) -and (Test-Path (Join-Path $From $asset))) {
+  $FromBinary = Join-Path (Resolve-Path $From).Path $asset
+  $MetaDir = (Resolve-Path $From).Path
+} elseif ($From -like '*-windows-*.zip') {
+  $FromBinary = $From
+}
 
 # 1. prebuilt binaries (no Node needed)
-if (-not $Source -and (-not $From -or $From -like '*-windows-*.zip')) {
+if (-not $Source -and ($FromBinary -or -not $From)) {
   $archive = $null
-  if ($From) { $archive = Resolve-Src $From '' '' 'bin' }
+  if ($FromBinary) {
+    $archive = Resolve-Src $FromBinary '' '' 'bin'
+    if (-not $MetaDir -and -not ($FromBinary -match '^https?://')) { $MetaDir = Split-Path -Parent $archive }
+  }
   else {
     Say "Looking for the termBot $Version release for windows-$arch"
     $rel = if ($Version -eq 'latest') { "https://api.github.com/repos/$Repo/releases/latest" } else { "https://api.github.com/repos/$Repo/releases/tags/$Version" }
     try {
       $j = Join-Path $Tmp 'release.json'; Get-GH $rel $j
-      $a = (Get-Content $j -Raw | ConvertFrom-Json).assets | Where-Object { $_.name -eq $asset } | Select-Object -First 1
-      if ($a) { Say "Downloading $asset"; $archive = Join-Path $Tmp $asset; Get-GH "https://api.github.com/repos/$Repo/releases/assets/$($a.id)" $archive 'application/octet-stream' }
+      $assets = (Get-Content $j -Raw | ConvertFrom-Json).assets
+      $a = $assets | Where-Object { $_.name -eq $asset } | Select-Object -First 1
+      if ($a) {
+        $relDir = Join-Path $Tmp 'rel'; New-Item -ItemType Directory -Force -Path $relDir | Out-Null
+        $MetaDir = $relDir
+        Say "Downloading $asset"
+        $archive = Join-Path $relDir $asset
+        Get-GH "https://api.github.com/repos/$Repo/releases/assets/$($a.id)" $archive 'application/octet-stream'
+        foreach ($meta in 'SHA256SUMS', 'manifest.json', 'manifest.json.sig') {
+          $ma = $assets | Where-Object { $_.name -eq $meta } | Select-Object -First 1
+          if ($ma) { try { Get-GH "https://api.github.com/repos/$Repo/releases/assets/$($ma.id)" (Join-Path $relDir $meta) 'application/octet-stream' } catch {} }
+        }
+      }
     } catch {}
     if (-not $archive) { Write-Host "No prebuilt $asset found; installing from source (needs Node.js 22.13+)." -ForegroundColor Yellow }
   }
   if ($archive) {
+    Verify-BinaryArchive $archive $asset $MetaDir
     $new = Join-Path $Tmp 'bin-new'; Expand-Any $archive $new
     if (-not (Test-Path (Join-Path $new 'bin\termbot.exe'))) { Die "$archive is not a termBot release archive." }
     $server = Join-Path $new 'server'
@@ -191,4 +276,4 @@ $sv = ''; try { $sv = (Get-Content (Join-Path $Root 'server\package.json') -Raw 
 @{ version = $Installed; kind = $Kind; installedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); os = 'windows'; arch = $arch; server = @{ version = $sv; ref = $(if ($Kind -eq 'binary') { "release $asset" } else { "$ServerRepo@$ServerRef" }) } } | ConvertTo-Json | Set-Content (Join-Path $Root 'install.json') -Encoding UTF8
 Remove-Item $Tmp -Recurse -Force -ErrorAction SilentlyContinue
 Say "termBot $Installed installed ($Kind) in $Root"
-Write-Host 'Open a new terminal and run: termbot'
+Write-Host 'Open a new terminal and run: termbot (update later with: termbot update)'

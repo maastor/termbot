@@ -2,6 +2,7 @@
 # termBot installer for macOS and Linux. Installs termBot and the Maestro server into ~/.termbot
 # and puts `termbot` on your PATH. Safe to re-run: it upgrades in place and keeps your data.
 #
+#   gh api repos/maastor/termbot/contents/install.sh -H 'Accept: application/vnd.github.raw' | sh
 #   curl -fsSL https://raw.githubusercontent.com/maastor/termbot/main/install.sh | sh
 #   sh install.sh --uninstall [--keep-data]
 #
@@ -11,9 +12,8 @@
 # Options (flags or environment):
 #   --uninstall              remove termBot (stops the server, removes ~/.termbot and the PATH line)
 #   --keep-data              with --uninstall: keep ~/.termbot/data (your bots and chats)
-#   --from <file|dir|url>    TERMBOT_SOURCE: a release archive (termbot-<os>-<arch>.tar.gz), an npm pack
-#                            tarball (termbot-x.y.z.tgz), a source zip/tarball (e.g. the handoff termbot.zip)
-#                            or a checkout
+#   --from <file|dir|url>    TERMBOT_SOURCE: a signed release folder, release archive (termbot-<os>-<arch>.tar.gz),
+#                            an npm pack tarball (termbot-x.y.z.tgz), a source zip/tarball, or a checkout
 #   --server-from <...>      TERMBOT_SERVER_SOURCE: Maestro source zip/tarball/checkout
 #   --version <tag>          TERMBOT_VERSION: release tag (default: latest)
 #   --source                 TERMBOT_FROM_SOURCE=1: skip the prebuilt binaries
@@ -28,6 +28,8 @@ SERVER_REPO="${TERMBOT_SERVER_REPO:-maastor/maestro}"
 # The Maestro commit this termBot is verified against (server.pin; `npm run pin` updates it). TERMBOT_SERVER_REF=main takes the newest.
 PINNED_SERVER_REF="35a2d71f14d69b59d94dfe2ce8b37175867a297a"
 SERVER_REF="${TERMBOT_SERVER_REF:-$PINNED_SERVER_REF}"
+# Trusted release keys (base64 SPKI, comma separated). scripts/release/keygen.mjs --install keeps this in step with src/update/keys.ts.
+RELEASE_PUBKEYS="MCowBQYDK2VwAyEADKByr4qleMgprr2Ca0LTWVZH6nYIM3kMUbyu8Vkk7Ow="
 ROOT="${TERMBOT_ROOT:-$HOME/.termbot}"
 SOURCE="${TERMBOT_SOURCE:-}"
 SERVER_SOURCE="${TERMBOT_SERVER_SOURCE:-}"
@@ -124,6 +126,135 @@ fetch() { # url dest [accept]
 }
 fetch_public() { if have curl; then curl -fsSL -o "$2" "$1"; else wget -q -O "$2" "$1"; fi; }
 
+gh_asset_id() { # release.json asset_name
+  tr ',' '\n' < "$1" | sed '/^[[:space:]]*$/d' | grep -B4 "\"name\": *\"$2\"" | sed -n 's/.*"id": *\([0-9]*\).*/\1/p' | tail -1
+}
+
+sha256_file() { # file -> hex digest
+  if have sha256sum; then sha256sum "$1" | awk '{print $1}'
+  elif have shasum; then shasum -a 256 "$1" | awk '{print $1}'
+  elif have openssl; then openssl dgst -sha256 "$1" | awk '{print $NF}'
+  else die "sha256sum, shasum, or openssl is required to verify checksums."; fi
+}
+
+verify_manifest_js() { # runtime manifest.json manifest.json.sig archive asset_name keys_csv
+  "$1" -e '
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const [mfPath, sfPath, archivePath, assetName, keysCsv] = process.argv.slice(1);
+const keys = keysCsv.split(",").map((k) => k.trim()).filter(Boolean);
+const fail = (m) => { console.error(m); process.exit(1); };
+if (!keys.length) fail("no trusted release public keys configured");
+const bytes = fs.readFileSync(mfPath);
+let sig;
+try { sig = JSON.parse(fs.readFileSync(sfPath, "utf8")); } catch { fail("manifest.json.sig is not valid JSON"); }
+if (!sig || sig.alg !== "ed25519" || typeof sig.keyId !== "string" || typeof sig.sig !== "string") {
+  fail("manifest.json.sig has an unknown format");
+}
+const key = keys.find((k) => crypto.createHash("sha256").update(Buffer.from(k, "base64")).digest("hex").slice(0, 16) === sig.keyId);
+if (!key) fail(`release is signed with an unknown key (${sig.keyId})`);
+let ok = false;
+try {
+  ok = crypto.verify(null, bytes, crypto.createPublicKey({ key: Buffer.from(key, "base64"), format: "der", type: "spki" }), Buffer.from(sig.sig, "base64"));
+} catch { ok = false; }
+if (!ok) fail("Ed25519 signature does not match manifest.json");
+let m;
+try { m = JSON.parse(bytes.toString("utf8")); } catch { fail("manifest.json is not valid JSON"); }
+if (m.schema !== 1 || m.product !== "termbot" || !Array.isArray(m.assets)) fail(`manifest is invalid or for product ${m && m.product}`);
+const a = m.assets.find((x) => x && x.name === assetName);
+if (!a) fail(`${assetName} is not listed in the signed manifest`);
+const buf = fs.readFileSync(archivePath);
+const gotHash = crypto.createHash("sha256").update(buf).digest("hex");
+if (buf.length !== a.size || gotHash !== a.sha256) fail(`${assetName} does not match the signed manifest`);
+process.stdout.write(sig.keyId);
+' "$2" "$3" "$4" "$5" "$6"
+}
+
+verify_manifest_openssl() { # manifest.json manifest.json.sig archive asset_name keys_csv
+  have openssl || return 2
+  have base64 || return 2
+  mf="$1"; sf="$2"; archive="$3"; aname="$4"; keys_csv="$5"
+  # Check OpenSSL supports Ed25519 rawin verification (GNU/Linux OpenSSL 1.1.1+ / 3.x; LibreSSL returns non-zero)
+  openssl pkeyutl -help 2>&1 | grep -q -- '-rawin' || return 2
+  sig_key_id=$(sed -n 's/.*"keyId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$sf" | head -1)
+  sig_b64=$(sed -n 's/.*"sig"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$sf" | head -1)
+  [ -n "$sig_key_id" ] && [ -n "$sig_b64" ] || die "manifest.json.sig has an unknown format."
+  matched_key=""
+  old_ifs=$IFS; IFS=','
+  for k in $keys_csv; do
+    k=$(printf '%s' "$k" | tr -d ' \t\r\n')
+    [ -n "$k" ] || continue
+    printf '%s' "$k" | openssl base64 -d -A > "$TMP/pub.der" 2>/dev/null || continue
+    kid=$(sha256_file "$TMP/pub.der" | cut -c1-16)
+    if [ "$kid" = "$sig_key_id" ]; then matched_key="$k"; break; fi
+  done
+  IFS=$old_ifs
+  [ -n "$matched_key" ] || die "Release is signed with an unknown key ($sig_key_id)."
+  {
+    echo "-----BEGIN PUBLIC KEY-----"
+    printf '%s\n' "$matched_key" | fold -w 64
+    echo "-----END PUBLIC KEY-----"
+  } > "$TMP/pub.pem"
+  printf '%s' "$sig_b64" | openssl base64 -d -A > "$TMP/manifest.sig.bin" 2>/dev/null || die "Invalid base64 in manifest.json.sig."
+  openssl pkeyutl -verify -pubin -inkey "$TMP/pub.pem" -rawin -in "$mf" -sigfile "$TMP/manifest.sig.bin" >/dev/null 2>&1 \
+    || die "Ed25519 signature does not match manifest.json."
+  grep -q '"product"[[:space:]]*:[[:space:]]*"termbot"' "$mf" || die "Signed manifest is not for termbot."
+  got_hash=$(sha256_file "$archive")
+  grep -q "\"name\"[[:space:]]*:[[:space:]]*\"$aname\"" "$mf" || die "$aname is not listed in the signed manifest."
+  grep -q "\"sha256\"[[:space:]]*:[[:space:]]*\"$got_hash\"" "$mf" || die "$aname SHA-256 does not match the signed manifest."
+  printf '%s' "$sig_key_id"
+  return 0
+}
+
+verify_binary_archive() { # archive_path asset_name meta_dir
+  arch_p="$1"; aname="$2"; mdir="$3"
+  all_keys="$RELEASE_PUBKEYS"
+  if [ -n "${TERMBOT_UPDATE_TRUSTED_KEYS:-}" ]; then
+    all_keys="${all_keys:+${all_keys},}${TERMBOT_UPDATE_TRUSTED_KEYS}"
+  fi
+
+  # 1. Verify SHA256SUMS unconditionally when present.
+  if [ -n "$mdir" ] && [ -f "$mdir/SHA256SUMS" ]; then
+    expected=$(awk -v f="$aname" '$2 == f { print $1; exit }' "$mdir/SHA256SUMS")
+    if [ -n "$expected" ]; then
+      got=$(sha256_file "$arch_p")
+      [ "$got" = "$expected" ] || die "Checksum mismatch for $aname (expected $expected, got $got)."
+      say "Verified $aname checksum (SHA256SUMS)"
+    fi
+  fi
+
+  # 2. Verify signed manifest.json + manifest.json.sig when present (never execute an unverified binary).
+  if [ -n "$mdir" ] && [ -f "$mdir/manifest.json" ] && [ -f "$mdir/manifest.json.sig" ]; then
+    sig_kid=""
+    if have node; then
+      sig_kid=$(verify_manifest_js node "$mdir/manifest.json" "$mdir/manifest.json.sig" "$arch_p" "$aname" "$all_keys") \
+        || die "Release signature verification failed."
+      say "Verified $aname Ed25519 signature (key $sig_kid)"
+    elif have bun; then
+      sig_kid=$(verify_manifest_js bun "$mdir/manifest.json" "$mdir/manifest.json.sig" "$arch_p" "$aname" "$all_keys") \
+        || die "Release signature verification failed."
+      say "Verified $aname Ed25519 signature (key $sig_kid)"
+    else
+      rc=0
+      sig_kid=$(verify_manifest_openssl "$mdir/manifest.json" "$mdir/manifest.json.sig" "$arch_p" "$aname" "$all_keys") || rc=$?
+      if [ "$rc" -eq 0 ]; then
+        say "Verified $aname Ed25519 signature (key $sig_kid)"
+      elif [ "$rc" -eq 2 ]; then
+        # No Ed25519 tool installed (e.g., macOS without Node/Bun): still verify archive hash against manifest.json.
+        got=$(sha256_file "$arch_p")
+        grep -q "\"sha256\"[[:space:]]*:[[:space:]]*\"$got\"" "$mdir/manifest.json" \
+          || die "$aname SHA-256 does not match manifest.json."
+        if [ "${TERMBOT_REQUIRE_SIGNATURE:-}" = "1" ]; then
+          die "Ed25519 signature verification required (TERMBOT_REQUIRE_SIGNATURE=1) but node, bun, or OpenSSL with Ed25519 is not available."
+        fi
+        warn "Verified SHA-256 checksum for $aname, but no Ed25519 verifier (node, bun, or OpenSSL 1.1.1+) was found to check manifest.json.sig."
+      else
+        die "Release signature verification failed."
+      fi
+    fi
+  fi
+}
+
 # extract <archive|dir> <dest>: dest gets the archive's single top folder (or the dir) contents
 extract() {
   src="$1"; dest="$2"; rm -rf "$dest"; mkdir -p "$dest"
@@ -160,34 +291,72 @@ write_shim() { # command...
   chmod 755 "$ROOT/bin/termbot.new"; mv "$ROOT/bin/termbot.new" "$ROOT/bin/termbot"
 }
 
+macos_sign_installed() {
+  [ "$OS" = darwin ] || return 0
+  if have xattr; then
+    xattr -dr com.apple.quarantine "$ROOT/app" 2>/dev/null || true
+    [ -d "$ROOT/server" ] && xattr -dr com.apple.quarantine "$ROOT/server" 2>/dev/null || true
+  fi
+  if have codesign; then
+    codesign --force --sign - --identifier dev.maastor.termbot "$ROOT/app/bin/termbot" >/dev/null 2>&1 \
+      || warn "codesign failed for $ROOT/app/bin/termbot"
+    if [ -x "$ROOT/server/maestro" ]; then
+      codesign --force --sign - --identifier dev.maastor.maestro "$ROOT/server/maestro" >/dev/null 2>&1 \
+        || warn "codesign failed for $ROOT/server/maestro"
+    fi
+  fi
+}
+
 INSTALLED=""
 KIND=""
 stop_server
 
 # ---- 1. prebuilt binaries (no Node needed) ----
 asset="termbot-$OS-$ARCH.tar.gz"
-case "$SOURCE" in *-"$OS"-"$ARCH".tar.gz) FROM_BINARY="$SOURCE" ;; *) FROM_BINARY="" ;; esac
+FROM_BINARY=""
+META_DIR=""
+if [ -n "$SOURCE" ] && [ -d "$SOURCE" ] && [ -f "$SOURCE/$asset" ]; then
+  FROM_BINARY="$SOURCE/$asset"
+  META_DIR=$(cd "$SOURCE" && pwd)
+else
+  case "$SOURCE" in *-"$OS"-"$ARCH".tar.gz) FROM_BINARY="$SOURCE" ;; esac
+fi
+
 if [ -z "$FROM_SOURCE" ] && { [ -n "$FROM_BINARY" ] || [ -z "$SOURCE" ]; }; then
   arch_file=""
-  if [ -n "$FROM_BINARY" ]; then arch_file=$(local_or_download "$FROM_BINARY" "" "" bin)
+  if [ -n "$FROM_BINARY" ]; then
+    arch_file=$(local_or_download "$FROM_BINARY" "" "" bin)
+    if [ -z "$META_DIR" ] && [ -f "$arch_file" ]; then
+      case "$FROM_BINARY" in http://*|https://*) ;; *) META_DIR=$(dirname "$arch_file") ;; esac
+    fi
   else
     say "Looking for the termBot $VERSION release for $OS-$ARCH"
     if [ "$VERSION" = latest ]; then rel="https://api.github.com/repos/$REPO/releases/latest"; else rel="https://api.github.com/repos/$REPO/releases/tags/$VERSION"; fi
     if fetch "$rel" "$TMP/release.json" 2>/dev/null; then
-      id=$(tr ',' '\n' < "$TMP/release.json" | sed '/^[[:space:]]*$/d' | grep -B4 "\"name\": *\"$asset\"" | sed -n 's/.*"id": *\([0-9]*\).*/\1/p' | tail -1)
+      id=$(gh_asset_id "$TMP/release.json" "$asset")
       if [ -n "$id" ]; then
+        mkdir -p "$TMP/rel"
+        META_DIR="$TMP/rel"
         say "Downloading $asset"
-        fetch "https://api.github.com/repos/$REPO/releases/assets/$id" "$TMP/$asset" application/octet-stream && arch_file="$TMP/$asset"
+        fetch "https://api.github.com/repos/$REPO/releases/assets/$id" "$TMP/rel/$asset" application/octet-stream && arch_file="$TMP/rel/$asset"
+        for meta in SHA256SUMS manifest.json manifest.json.sig; do
+          mid=$(gh_asset_id "$TMP/release.json" "$meta")
+          if [ -n "$mid" ]; then
+            fetch "https://api.github.com/repos/$REPO/releases/assets/$mid" "$TMP/rel/$meta" application/octet-stream 2>/dev/null || true
+          fi
+        done
       fi
     fi
     [ -n "$arch_file" ] || warn "No prebuilt $asset found; installing from source instead (needs Node.js 22.13+ or downloads it)."
   fi
   if [ -n "$arch_file" ]; then
+    verify_binary_archive "$arch_file" "$asset" "$META_DIR"
     extract "$arch_file" "$TMP/bin-new"
     [ -x "$TMP/bin-new/bin/termbot" ] || die "$arch_file is not a termBot release archive."
     mkdir -p "$TMP/app-new"; cp -R "$TMP/bin-new/." "$TMP/app-new/"; rm -rf "$TMP/app-new/server"
     swap_in "$TMP/app-new" "$ROOT/app"
     if [ -d "$TMP/bin-new/server" ] && [ -z "$NO_SERVER" ]; then swap_in "$TMP/bin-new/server" "$ROOT/server"; fi
+    macos_sign_installed
     write_shim "\"$ROOT/app/bin/termbot\""
     INSTALLED=$("$ROOT/app/bin/termbot" --version)
     KIND=binary
@@ -210,7 +379,7 @@ if [ -z "$INSTALLED" ]; then
     file=$(grep " node-v[0-9.]*-$OS-$ARCH.tar.gz\$" "$TMP/SHASUMS256.txt" | awk '{print $2}')
     sum=$(grep " $file\$" "$TMP/SHASUMS256.txt" | awk '{print $1}')
     fetch_public "$base/$file" "$TMP/$file"
-    if have sha256sum; then got=$(sha256sum "$TMP/$file" | awk '{print $1}'); else got=$(shasum -a 256 "$TMP/$file" | awk '{print $1}'); fi
+    got=$(sha256_file "$TMP/$file")
     [ "$got" = "$sum" ] || die "Node.js download failed its checksum."
     extract "$TMP/$file" "$TMP/node-new"; swap_in "$TMP/node-new" "$ROOT/node"
     NODE="$ROOT/node/bin/node"
@@ -270,4 +439,4 @@ JSON
 say "termBot $INSTALLED installed ($KIND) in $ROOT"
 if [ -n "$ON_PATH" ]; then echo "Run: termbot"
 else echo "Open a new terminal and run: termbot    (or now: export PATH=\"$ROOT/bin:\$PATH\" && termbot)"; fi
-echo "It starts the server in the background when needed; 'termbot server stop' stops it. Web UI: termbot server status."
+echo "It starts the server in the background when needed; 'termbot server stop' stops it. Update later with: termbot update."

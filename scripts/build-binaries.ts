@@ -13,6 +13,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { signMachOFile, verifyMachOAdhoc } from './lib/macho-adhoc-sign.ts';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const arg = (n: string, d?: string) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : d; };
@@ -30,15 +31,30 @@ const made: string[] = [];
 for (const t of targets) {
   if (!ALL.includes(t)) throw new Error(`Unknown target ${t} (${ALL.join(', ')})`);
   const win = t.startsWith('windows');
+  const darwin = t.startsWith('darwin');
   const exe = win ? '.exe' : '';
   const stage = path.join(out, `stage-${t}`, 'termbot');
   fs.rmSync(path.dirname(stage), { recursive: true, force: true });
   fs.mkdirSync(path.join(stage, 'bin'), { recursive: true });
-  run('bun', ['build', '--compile', `--target=bun-${t}`, '--minify', `--define`, `__TERMBOT_VERSION__=${JSON.stringify(version)}`, 'bin/termbot.js', '--outfile', path.join(stage, 'bin', `termbot${exe}`)]);
+  const termbotBin = path.join(stage, 'bin', `termbot${exe}`);
+  run('bun', ['build', '--compile', `--target=bun-${t}`, '--minify', `--define`, `__TERMBOT_VERSION__=${JSON.stringify(version)}`, 'bin/termbot.js', '--outfile', termbotBin]);
+  if (darwin) {
+    const res = signMachOFile(termbotBin, 'dev.maastor.termbot');
+    const check = verifyMachOAdhoc(fs.readFileSync(termbotBin));
+    if (!check.ok) throw new Error(`Mach-O verification failed for ${t} termbot: ${check.error}`);
+    console.log(`signed ${t} termbot (${res.ident}, ${res.pages} pages, ${res.mismatches} mismatches)`);
+  }
   if (serverDir) {
     const sdir = path.join(stage, 'server');
     fs.mkdirSync(sdir, { recursive: true });
-    run('bun', ['build', '--compile', `--target=bun-${t}`, 'server/index.ts', '--outfile', path.join(sdir, `maestro${exe}`)], serverDir);
+    const maestroBin = path.join(sdir, `maestro${exe}`);
+    run('bun', ['build', '--compile', `--target=bun-${t}`, 'server/index.ts', '--outfile', maestroBin], serverDir);
+    if (darwin) {
+      const res = signMachOFile(maestroBin, 'dev.maastor.maestro');
+      const check = verifyMachOAdhoc(fs.readFileSync(maestroBin));
+      if (!check.ok) throw new Error(`Mach-O verification failed for ${t} maestro: ${check.error}`);
+      console.log(`signed ${t} maestro (${res.ident}, ${res.pages} pages, ${res.mismatches} mismatches)`);
+    }
     fs.writeFileSync(path.join(sdir, 'package.json'), JSON.stringify({ name: 'maestro', version: serverPkg.version, private: true }, null, 2) + '\n');
     for (const d of ['dist/web', 'skills']) if (fs.existsSync(path.join(serverDir, d))) fs.cpSync(path.join(serverDir, d), path.join(sdir, d), { recursive: true });
     for (const f of ['LICENSE', 'README.md']) if (fs.existsSync(path.join(serverDir, f))) fs.copyFileSync(path.join(serverDir, f), path.join(sdir, f));
