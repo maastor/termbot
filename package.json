@@ -1,6 +1,6 @@
 {
   "name": "termbot",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "termBot: a terminal client for Maestro — pixel-avatar bots, streaming chat, approvals and bot-to-bot messages",
   "type": "module",

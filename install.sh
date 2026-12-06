@@ -2,12 +2,11 @@
 # termBot installer for macOS and Linux. Installs termBot and the Maestro server into ~/.termbot
 # and puts `termbot` on your PATH. Safe to re-run: it upgrades in place and keeps your data.
 #
-#   gh api repos/maastor/termbot/contents/install.sh -H 'Accept: application/vnd.github.raw' | sh
 #   curl -fsSL https://raw.githubusercontent.com/maastor/termbot/main/install.sh | sh
 #   sh install.sh --uninstall [--keep-data]
 #
-# Private repos: set GITHUB_TOKEN (or TERMBOT_GITHUB_TOKEN / GH_TOKEN), or sign in with `gh auth login`.
-# The token is only sent to api.github.com / github.com and is never printed or saved.
+# Private forks: set GITHUB_TOKEN (or TERMBOT_GITHUB_TOKEN / GH_TOKEN), or sign in with `gh auth login`.
+# Tokens are only sent to api.github.com / github.com and are never printed or saved.
 #
 # Options (flags or environment):
 #   --uninstall              remove termBot (stops the server, removes ~/.termbot and the PATH line)
@@ -56,7 +55,7 @@ while [ $# -gt 0 ]; do
     --source) FROM_SOURCE=1 ;;
     --no-server) NO_SERVER=1 ;;
     --allow-unsigned) ALLOW_UNSIGNED=1 ;;
-    -h|--help) sed -n '2,29p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,24p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "termbot installer: unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -120,19 +119,36 @@ cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
 
 # ---- GitHub auth (never printed, only in 0600 temp files) ----
+# Explicit env token only upfront; `gh auth token` is only consulted if public download fails (e.g., private fork).
 TOKEN="${TERMBOT_GITHUB_TOKEN:-${GITHUB_TOKEN:-${GH_TOKEN:-}}}"
-if [ -z "$TOKEN" ] && have gh; then TOKEN=$(gh auth token 2>/dev/null || true); fi
 HDR="$TMP/auth.hdr"
 WGETRC="$TMP/wget.cfg"
-(
-  umask 077
-  : > "$HDR"
-  : > "$WGETRC"
-  if [ -n "$TOKEN" ]; then
-    printf 'Authorization: Bearer %s\n' "$TOKEN" > "$HDR"
-    printf 'header = Authorization: Bearer %s\n' "$TOKEN" > "$WGETRC"
-  fi
-)
+write_auth_files() {
+  (
+    umask 077
+    : > "$HDR"
+    : > "$WGETRC"
+    if [ -n "$TOKEN" ]; then
+      printf 'Authorization: Bearer %s\n' "$TOKEN" > "$HDR"
+      printf 'header = Authorization: Bearer %s\n' "$TOKEN" > "$WGETRC"
+    fi
+  )
+}
+write_auth_files
+enable_gh_token() {
+  [ -z "$TOKEN" ] || return 0
+  have gh || return 1
+  TOKEN=$(gh auth token 2>/dev/null || true)
+  [ -n "$TOKEN" ] || return 1
+  write_auth_files
+  return 0
+}
+
+GH_WEB_BASE="https://github.com"
+case "${TERMBOT_GITHUB_WEB_BASE:-}" in
+  http://127.0.0.1:*|http://localhost:*) GH_WEB_BASE="${TERMBOT_GITHUB_WEB_BASE%/}" ;;
+esac
+
 fetch_public() {
   if have curl; then
     case "$1" in
@@ -141,6 +157,66 @@ fetch_public() {
     esac
   elif have wget; then wget -q -O "$2" "$1"
   else die "curl or wget is required."; fi
+}
+fetch_public_optional() { # url dest -> 0 downloaded, 4 not found (404), 1 error
+  rm -f "$2"
+  if have curl; then
+    case "$1" in
+      https://*) code=$(curl -sSL --proto =https --proto-redir =https -w '%{http_code}' -o "$2" "$1") || { rm -f "$2"; return 1; } ;;
+      *) code=$(curl -sSL -w '%{http_code}' -o "$2" "$1") || { rm -f "$2"; return 1; } ;;
+    esac
+    case "$code" in
+      200) return 0 ;;
+      404) rm -f "$2"; return 4 ;;
+      *) rm -f "$2"; return 1 ;;
+    esac
+  elif have wget; then
+    wlog="$TMP/wget-opt.hdr"
+    rm -f "$wlog"
+    if wget -q --server-response -O "$2" "$1" 2>"$wlog"; then
+      rm -f "$wlog"
+      return 0
+    fi
+    rm -f "$2"
+    if grep -q 'HTTP/[0-9.]* 404' "$wlog" 2>/dev/null; then rm -f "$wlog"; return 4; fi
+    rm -f "$wlog"
+    return 1
+  else
+    die "curl or wget is required."
+  fi
+}
+resolve_public_tag() { # repo version -> prints pinned release tag or returns 1
+  if [ "$2" != latest ]; then
+    printf '%s' "$2"
+    return 0
+  fi
+  url="$GH_WEB_BASE/$1/releases/latest"
+  hdr="$TMP/pub-latest.hdr"
+  rm -f "$hdr"
+  if have curl; then
+    case "$url" in
+      https://*) curl -sSI --proto =https --proto-redir =https --max-redirs 0 -D "$hdr" -o /dev/null "$url" 2>/dev/null || true ;;
+      *) curl -sSI --max-redirs 0 -D "$hdr" -o /dev/null "$url" 2>/dev/null || true ;;
+    esac
+  elif have wget; then
+    wget -q --spider --max-redirect=0 --server-response "$url" 2>"$hdr" || true
+  else
+    die "curl or wget is required."
+  fi
+  loc=$(awk 'tolower($0) ~ /^[[:space:]]*location:[[:space:]]*/ { sub(/^[[:space:]]*[Ll][Oo][Cc][Aa][Tt][Ii][Oo][Nn]:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }' "$hdr" 2>/dev/null || true)
+  rm -f "$hdr"
+  loc="${loc%%\?*}"
+  loc="${loc%%#*}"
+  loc="${loc%/}"
+  case "$loc" in
+    */releases/tag/*)
+      tag="${loc##*/releases/tag/}"
+      case "$tag" in ""|*/*|*[[:space:]]*) return 1 ;; esac
+      printf '%s' "$tag"
+      return 0
+      ;;
+    *) return 1 ;;
+  esac
 }
 fetch() { # url dest [accept]
   case "$1" in
@@ -361,11 +437,51 @@ sys.exit(1)
   }' "$mf"
 }
 
+HOMEBREW_PREFIXES="${TERMBOT_HOMEBREW_PREFIX:-/opt/homebrew:/usr/local}"
+
+find_js_verifier() {
+  if have node; then command -v node; return 0; fi
+  old_ifs=$IFS; IFS=':'
+  for p in $HOMEBREW_PREFIXES; do
+    if [ -n "$p" ] && [ -x "$p/bin/node" ]; then IFS=$old_ifs; printf '%s' "$p/bin/node"; return 0; fi
+  done
+  IFS=$old_ifs
+  if have bun; then command -v bun; return 0; fi
+  if [ -x "$HOME/.bun/bin/bun" ]; then printf '%s' "$HOME/.bun/bin/bun"; return 0; fi
+  old_ifs=$IFS; IFS=':'
+  for p in $HOMEBREW_PREFIXES; do
+    if [ -n "$p" ] && [ -x "$p/bin/bun" ]; then IFS=$old_ifs; printf '%s' "$p/bin/bun"; return 0; fi
+  done
+  IFS=$old_ifs
+  return 1
+}
+
+find_openssl_ed25519() {
+  if have openssl; then
+    cand=$(command -v openssl)
+    if "$cand" pkeyutl -help 2>&1 | grep -q -- '-rawin'; then
+      printf '%s' "$cand"
+      return 0
+    fi
+  fi
+  old_ifs=$IFS; IFS=':'
+  for p in $HOMEBREW_PREFIXES; do
+    [ -n "$p" ] || continue
+    for cand in "$p/opt/openssl@3/bin/openssl" "$p/bin/openssl"; do
+      if [ -x "$cand" ] && "$cand" pkeyutl -help 2>&1 | grep -q -- '-rawin'; then
+        IFS=$old_ifs
+        printf '%s' "$cand"
+        return 0
+      fi
+    done
+  done
+  IFS=$old_ifs
+  return 1
+}
+
 verify_manifest_openssl() { # manifest.json manifest.json.sig archive asset_name keys_csv expected_version
-  have openssl || return 2
+  ossl=$(find_openssl_ed25519) || return 2
   mf="$1"; sf="$2"; archive="$3"; aname="$4"; keys_csv="$5"; expected_ver="$6"
-  # Check OpenSSL supports Ed25519 rawin verification (GNU/Linux OpenSSL 1.1.1+ / 3.x; LibreSSL returns non-zero)
-  openssl pkeyutl -help 2>&1 | grep -q -- '-rawin' || return 2
   sig_alg=$(sed -n 's/.*"alg"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$sf" | head -1)
   sig_key_id=$(sed -n 's/.*"keyId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$sf" | head -1)
   sig_b64=$(sed -n 's/.*"sig"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$sf" | head -1)
@@ -376,7 +492,7 @@ verify_manifest_openssl() { # manifest.json manifest.json.sig archive asset_name
   for k in $keys_csv; do
     k=$(printf '%s' "$k" | tr -d ' \t\r\n')
     [ -n "$k" ] || continue
-    printf '%s' "$k" | openssl base64 -d -A > "$TMP/pub.der" 2>/dev/null || continue
+    printf '%s' "$k" | "$ossl" base64 -d -A > "$TMP/pub.der" 2>/dev/null || continue
     kid=$(sha256_file "$TMP/pub.der" | cut -c1-16)
     if [ "$kid" = "$sig_key_id" ]; then matched_key="$k"; break; fi
   done
@@ -387,8 +503,8 @@ verify_manifest_openssl() { # manifest.json manifest.json.sig archive asset_name
     printf '%s\n' "$matched_key" | fold -w 64
     echo "-----END PUBLIC KEY-----"
   } > "$TMP/pub.pem"
-  printf '%s' "$sig_b64" | openssl base64 -d -A > "$TMP/manifest.sig.bin" 2>/dev/null || die "Invalid base64 in manifest.json.sig."
-  openssl pkeyutl -verify -pubin -inkey "$TMP/pub.pem" -rawin -in "$mf" -sigfile "$TMP/manifest.sig.bin" >/dev/null 2>&1 \
+  printf '%s' "$sig_b64" | "$ossl" base64 -d -A > "$TMP/manifest.sig.bin" 2>/dev/null || die "Invalid base64 in manifest.json.sig."
+  "$ossl" pkeyutl -verify -pubin -inkey "$TMP/pub.pem" -rawin -in "$mf" -sigfile "$TMP/manifest.sig.bin" >/dev/null 2>&1 \
     || die "Ed25519 signature does not match manifest.json."
   verify_manifest_fields "$mf" "$archive" "$aname" "$expected_ver" \
     || die "Signed manifest verification failed for $aname."
@@ -432,12 +548,9 @@ verify_binary_archive() { # archive_path asset_name meta_dir
 
   # manifest.json + manifest.json.sig exist: verify Ed25519 signature (never execute an unverified binary).
   sig_kid=""
-  if have node; then
-    sig_kid=$(verify_manifest_js node "$mdir/manifest.json" "$mdir/manifest.json.sig" "$arch_p" "$aname" "$all_keys" "$VERSION") \
-      || die "Release signature verification failed."
-    say "Verified $aname Ed25519 signature (key $sig_kid)"
-  elif have bun; then
-    sig_kid=$(verify_manifest_js bun "$mdir/manifest.json" "$mdir/manifest.json.sig" "$arch_p" "$aname" "$all_keys" "$VERSION") \
+  js_bin=$(find_js_verifier 2>/dev/null || true)
+  if [ -n "$js_bin" ]; then
+    sig_kid=$(verify_manifest_js "$js_bin" "$mdir/manifest.json" "$mdir/manifest.json.sig" "$arch_p" "$aname" "$all_keys" "$VERSION") \
       || die "Release signature verification failed."
     say "Verified $aname Ed25519 signature (key $sig_kid)"
   else
@@ -456,7 +569,10 @@ verify_binary_archive() { # archive_path asset_name meta_dir
         warn "Verified SHA-256 checksum for $aname, but no Ed25519 verifier (node, bun, or OpenSSL 1.1.1+) was found to check manifest.json.sig (--allow-unsigned)."
         return 0
       fi
-      die "Cannot verify Ed25519 release signature for $aname: no verifier (node, bun, or OpenSSL with -rawin) is available. Install Node.js or OpenSSL 3, or re-run with --allow-unsigned (TERMBOT_ALLOW_UNSIGNED=1) for SHA-256-only verification."
+      if [ "$OS" = darwin ]; then
+        die "Cannot verify Ed25519 release signature for $aname: no verifier (node, bun, or OpenSSL 3) was found. Install one (e.g. 'brew install openssl@3') and re-run, or run SHA-256-only verification with: curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | sh -s -- --allow-unsigned"
+      fi
+      die "Cannot verify Ed25519 release signature for $aname: no verifier (node, bun, or OpenSSL 1.1.1+) was found. Install Node.js or OpenSSL 3 and re-run, or run SHA-256-only verification with: curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | sh -s -- --allow-unsigned"
     else
       die "Release signature verification failed."
     fi
@@ -488,7 +604,7 @@ local_or_download() { # source repo ref name -> path to a file or dir
       f="$TMP/$4.$(echo "$s" | sed 's/.*\.\(zip\|tgz\|tar\.gz\)$/\1/;t;s/.*/tar.gz/')"
       case "$s" in
         https://api.github.com/*|https://github.com/*)
-          fetch_public "$s" "$f" || fetch "$s" "$f" application/octet-stream || die "Couldn't download $s."
+          fetch_public "$s" "$f" || { enable_gh_token || true; fetch "$s" "$f" application/octet-stream; } || die "Couldn't download $s."
           ;;
         *)
           fetch_public "$s" "$f" || die "Couldn't download $s."
@@ -496,7 +612,7 @@ local_or_download() { # source repo ref name -> path to a file or dir
       esac
       echo "$f"
       ;;
-    "") f="$TMP/$4.tar.gz"; fetch "https://api.github.com/repos/$2/tarball/$3" "$f" || die "Couldn't download $2@$3. It is private: set GITHUB_TOKEN or run 'gh auth login'."; echo "$f" ;;
+    "") f="$TMP/$4.tar.gz"; enable_gh_token || true; fetch "https://api.github.com/repos/$2/tarball/$3" "$f" || die "Couldn't download $2@$3. If it is private, set GITHUB_TOKEN or run 'gh auth login'."; echo "$f" ;;
     *) [ -e "$s" ] || die "Not found: $s"; (cd "$(dirname "$s")" && echo "$(pwd)/$(basename "$s")") ;;
   esac
 }
@@ -574,25 +690,54 @@ if [ -z "$FROM_SOURCE" ]; then
     die "No prebuilt $asset found in $SOURCE. Pass a signed release folder/archive containing $asset, or re-run with --source to explicitly build from unsigned source."
   else
     say "Looking for the termBot $VERSION release for $OS-$ARCH"
-    if [ "$VERSION" = latest ]; then rel="https://api.github.com/repos/$REPO/releases/latest"; else rel="https://api.github.com/repos/$REPO/releases/tags/$VERSION"; fi
-    fetch "$rel" "$TMP/release.json" \
-      || die "Couldn't fetch release metadata for $REPO ($VERSION). Re-run with --source to explicitly build from unsigned source (requires Node.js 22.13+)."
-    id=$(gh_asset_id "$TMP/release.json" "$asset")
-    [ -n "$id" ] \
-      || die "No prebuilt $asset found in release $VERSION of $REPO. Re-run with --source to explicitly build from unsigned source (requires Node.js 22.13+)."
-    mkdir -p "$TMP/rel"
-    META_DIR="$TMP/rel"
-    say "Downloading $asset"
-    fetch "https://api.github.com/repos/$REPO/releases/assets/$id" "$TMP/rel/$asset" application/octet-stream \
-      || die "Failed to download $asset."
-    arch_file="$TMP/rel/$asset"
-    for meta in SHA256SUMS manifest.json manifest.json.sig; do
-      mid=$(gh_asset_id "$TMP/release.json" "$meta")
-      if [ -n "$mid" ]; then
-        fetch "https://api.github.com/repos/$REPO/releases/assets/$mid" "$TMP/rel/$meta" application/octet-stream \
-          || die "Failed to download release metadata $meta."
+    if [ -z "$TOKEN" ]; then
+      # Public-first: un-rate-limited direct release URLs over HTTPS (no token, no api.github.com).
+      pub_tag=$(resolve_public_tag "$REPO" "$VERSION" || true)
+      if [ -n "$pub_tag" ]; then
+        mkdir -p "$TMP/rel"
+        META_DIR="$TMP/rel"
+        say "Downloading $asset ($pub_tag)"
+        if fetch_public "$GH_WEB_BASE/$REPO/releases/download/$pub_tag/$asset" "$TMP/rel/$asset" 2>/dev/null; then
+          arch_file="$TMP/rel/$asset"
+          VERSION="$pub_tag"
+          for meta in SHA256SUMS manifest.json manifest.json.sig; do
+            rc=0
+            fetch_public_optional "$GH_WEB_BASE/$REPO/releases/download/$pub_tag/$meta" "$TMP/rel/$meta" || rc=$?
+            if [ "$rc" -ne 0 ] && [ "$rc" -ne 4 ]; then
+              die "Failed to download release metadata $meta from $pub_tag."
+            fi
+          done
+        else
+          rm -rf "$TMP/rel"
+          META_DIR=""
+        fi
       fi
-    done
+      if [ -z "$arch_file" ]; then
+        # Public release lookup failed (e.g. private fork): try `gh auth token` before failing.
+        enable_gh_token || die "Couldn't download prebuilt $asset for $REPO ($VERSION). If this is a private fork, set GITHUB_TOKEN or run 'gh auth login'; or re-run with --source to build from unsigned source."
+      fi
+    fi
+    if [ -z "$arch_file" ]; then
+      if [ "$VERSION" = latest ]; then rel="https://api.github.com/repos/$REPO/releases/latest"; else rel="https://api.github.com/repos/$REPO/releases/tags/$VERSION"; fi
+      fetch "$rel" "$TMP/release.json" \
+        || die "Couldn't fetch release metadata for $REPO ($VERSION). Re-run with --source to explicitly build from unsigned source (requires Node.js 22.13+)."
+      id=$(gh_asset_id "$TMP/release.json" "$asset")
+      [ -n "$id" ] \
+        || die "No prebuilt $asset found in release $VERSION of $REPO. Re-run with --source to explicitly build from unsigned source (requires Node.js 22.13+)."
+      mkdir -p "$TMP/rel"
+      META_DIR="$TMP/rel"
+      say "Downloading $asset"
+      fetch "https://api.github.com/repos/$REPO/releases/assets/$id" "$TMP/rel/$asset" application/octet-stream \
+        || die "Failed to download $asset."
+      arch_file="$TMP/rel/$asset"
+      for meta in SHA256SUMS manifest.json manifest.json.sig; do
+        mid=$(gh_asset_id "$TMP/release.json" "$meta")
+        if [ -n "$mid" ]; then
+          fetch "https://api.github.com/repos/$REPO/releases/assets/$mid" "$TMP/rel/$meta" application/octet-stream \
+            || die "Failed to download release metadata $meta."
+        fi
+      done
+    fi
   fi
   [ -n "$arch_file" ] || die "Failed to obtain prebuilt $asset. Re-run with --source to explicitly build from unsigned source."
   verify_binary_archive "$arch_file" "$asset" "$META_DIR"
@@ -672,9 +817,15 @@ fi
 case ":$PATH:" in *":$ROOT/bin:"*) ON_PATH=1 ;; *) ON_PATH="" ;; esac
 if [ -z "${TERMBOT_NO_MODIFY_PATH:-}" ]; then
   line="export PATH=\"$ROOT/bin:\$PATH\" $MARK"
+  want_zshrc=""
+  case "$OS:${SHELL:-}" in darwin:*|*:*/zsh) want_zshrc=1 ;; esac
   touched=""
   for f in $PROFILES; do
-    case "$f" in */.profile) ;; *) [ -f "$f" ] || continue ;; esac
+    case "$f" in
+      */.profile) ;;
+      */.zshrc) [ -f "$f" ] || [ -n "$want_zshrc" ] || continue ;;
+      *) [ -f "$f" ] || continue ;;
+    esac
     grep -q "$MARK" "$f" 2>/dev/null && { touched=1; continue; }
     printf '\n%s\n' "$line" >> "$f"; touched=1
   done
@@ -690,5 +841,5 @@ JSON
 
 say "termBot $INSTALLED installed ($KIND) in $ROOT"
 if [ -n "$ON_PATH" ]; then echo "Run: termbot"
-else echo "Open a new terminal and run: termbot    (or now: export PATH=\"$ROOT/bin:\$PATH\" && termbot)"; fi
-echo "It starts the server in the background when needed; 'termbot server stop' stops it. Update later with: termbot update."
+else echo "Open a new terminal and run: termbot"; fi
+echo "Update later with: termbot update"

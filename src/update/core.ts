@@ -189,7 +189,10 @@ export class GitHubFeed implements Feed {
     if (res?.ok) return ((await res.json()) as any[]).map(toRelease).filter((r): r is Release => !!r);
     if (res && res.status !== 404 && res.status !== 401 && res.status !== 403) throw new UpdateError(`GitHub answered ${res.status} for the release list.`, 'feed');
     if (await this.useGh()) return ((await ghJson(['api', `repos/${this.o.repo}/releases?per_page=40`])) as any[]).map(toRelease).filter((r): r is Release => !!r);
-    throw new UpdateError(`Can't read the releases of ${this.o.repo} (${res?.status ?? 'no answer'}). It is private: sign in with \`gh auth login\` or set a token with read access.`, 'auth');
+    if (res?.status === 403 && res.headers.get('x-ratelimit-remaining') === '0') {
+      throw new UpdateError(`GitHub API rate limit exceeded for ${this.o.repo}. Try again later, sign in with \`gh auth login\`, or set a GitHub token.`, 'feed');
+    }
+    throw new UpdateError(`Can't read the releases of ${this.o.repo} (${res?.status ?? 'no answer'}). If it is private, sign in with \`gh auth login\` or set a token with read access.`, 'auth');
   }
   async download(release: Release, name: string, dest: string, opts: { maxBytes?: number; onProgress?: (got: number, total: number) => void } = {}) {
     const a = release.assets.find((x) => x.name === name);

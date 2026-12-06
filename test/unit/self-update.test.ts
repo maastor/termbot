@@ -1088,5 +1088,118 @@ describe('security & reliability hardening (review fixes)', () => {
     const localFeed = new GitHubFeed({ repo: 'maastor/termbot', apiBase: 'http://127.0.0.1:9999', token: 'ghp_test', useGh: false, fetchImpl: mockFetch });
     await expect(localFeed.list()).resolves.toEqual([]);
     expect(calls).toBe(1);
+
+    const rateLimitedFeed = new GitHubFeed({
+      repo: 'maastor/termbot',
+      useGh: false,
+      fetchImpl: async () => new Response('rate limited', { status: 403, headers: { 'x-ratelimit-remaining': '0' } }),
+    });
+    await expect(rateLimitedFeed.list()).rejects.toMatchObject({ code: 'feed', message: expect.stringContaining('rate limit') });
+  });
+
+  it('install.sh auto-creates missing ~/.zshrc on zsh, discovers Homebrew keg-only OpenSSL 3, and installs via public redirect without gh or tokens', async () => {
+    const key = makeKeyPair();
+    const osName = process.platform === 'darwin' ? 'darwin' : 'linux';
+    const archName = process.arch === 'arm64' ? 'arm64' : 'x64';
+    const assetName = `termbot-${osName}-${archName}.tar.gz`;
+    const signedRel = makeSignedReleaseDir({ version: '0.1.1', assetName, key, useSignScript: true });
+    const installSh = path.join(REPO_ROOT, 'install.sh');
+
+    // 1. Auto-creates ~/.zshrc when SHELL=/bin/zsh and ~/.zshrc does not yet exist
+    const zshHome = mkTmp('home-zshrc-');
+    expect(fs.existsSync(path.join(zshHome, '.zshrc'))).toBe(false);
+    const rZsh = spawnSync('sh', [installSh, '--from', signedRel.dir, '--no-server'], {
+      env: { HOME: zshHome, SHELL: '/bin/zsh', PATH: process.env.PATH, TERMBOT_UPDATE_TRUSTED_KEYS: key.pubSpkiB64 },
+      encoding: 'utf8',
+    });
+    expect(rZsh.status, rZsh.stderr + rZsh.stdout).toBe(0);
+    expect(fs.existsSync(path.join(zshHome, '.zshrc'))).toBe(true);
+    expect(fs.readFileSync(path.join(zshHome, '.zshrc'), 'utf8')).toContain(`${zshHome}/.termbot/bin`);
+
+    // 2. Homebrew keg-only OpenSSL 3 discovery when `openssl` on PATH is a LibreSSL-like stub lacking -rawin
+    const librePath = mkTmp('libressl-path-');
+    for (const tool of ['sh', 'tar', 'gzip', 'mkdir', 'rm', 'mv', 'cp', 'chmod', 'cat', 'sed', 'awk', 'grep', 'cut', 'tr', 'head', 'tail', 'wc', 'uname', 'dirname', 'basename', 'find', 'mktemp', 'date', 'fold', 'sha256sum', 'shasum', 'base64']) {
+      const found = spawnSync('which', [tool], { encoding: 'utf8' }).stdout.trim();
+      if (found && fs.existsSync(found)) fs.symlinkSync(found, path.join(librePath, tool));
+    }
+    // LibreSSL-like stub on PATH: pkeyutl -help does NOT advertise -rawin
+    fs.writeFileSync(path.join(librePath, 'openssl'), '#!/bin/sh\nif [ "$1" = "pkeyutl" ]; then echo "usage: pkeyutl -verify"; exit 1; fi\nexit 1\n', { mode: 0o755 });
+    const realOpenssl = spawnSync('which', ['openssl'], { encoding: 'utf8' }).stdout.trim();
+    const fakeBrew = mkTmp('fake-brew-');
+    fs.mkdirSync(path.join(fakeBrew, 'opt', 'openssl@3', 'bin'), { recursive: true });
+    fs.symlinkSync(realOpenssl, path.join(fakeBrew, 'opt', 'openssl@3', 'bin', 'openssl'));
+
+    const brewHome = mkTmp('home-brew-ossl-');
+    const rBrew = spawnSync('sh', [installSh, '--from', signedRel.dir, '--no-server'], {
+      env: {
+        HOME: brewHome,
+        PATH: librePath,
+        TERMBOT_HOMEBREW_PREFIX: fakeBrew,
+        TERMBOT_NO_MODIFY_PATH: '1',
+        TERMBOT_UPDATE_TRUSTED_KEYS: key.pubSpkiB64,
+      },
+      encoding: 'utf8',
+    });
+    expect(rBrew.status, rBrew.stderr + rBrew.stdout).toBe(0);
+    expect(rBrew.stdout).toContain(`Verified ${assetName} Ed25519 signature (key ${key.keyId})`);
+
+    // 3. Public direct-download tag resolution + download with NO token and NO gh invocation
+    const requests: Array<{ method?: string; url?: string; auth?: string }> = [];
+    const pubSrv = http.createServer((req, res) => {
+      requests.push({ method: req.method, url: req.url, auth: req.headers.authorization });
+      if (req.url === '/maastor/termbot/releases/latest') {
+        res.writeHead(302, { Location: '/maastor/termbot/releases/tag/v0.1.1' });
+        res.end();
+        return;
+      }
+      const prefix = '/maastor/termbot/releases/download/v0.1.1/';
+      if (req.url && req.url.startsWith(prefix)) {
+        const fname = req.url.slice(prefix.length);
+        const filePath = path.join(signedRel.dir, fname);
+        if (fs.existsSync(filePath)) {
+          res.writeHead(200);
+          res.end(fs.readFileSync(filePath));
+          return;
+        }
+      }
+      res.writeHead(404);
+      res.end('not found');
+    });
+    await new Promise<void>((resolve) => pubSrv.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const { port } = pubSrv.address() as { port: number };
+      const pubHome = mkTmp('home-public-');
+      const ghTrapDir = mkTmp('gh-trap-');
+      const ghCalledFile = path.join(ghTrapDir, 'gh-was-called');
+      fs.writeFileSync(path.join(ghTrapDir, 'gh'), `#!/bin/sh\ntouch "${ghCalledFile}"\necho "expired-bad-token"\n`, { mode: 0o755 });
+
+      const rPub = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+        const child = spawn('sh', [installSh, '--no-server'], {
+          env: {
+            HOME: pubHome,
+            PATH: `${ghTrapDir}:${process.env.PATH ?? ''}`,
+            TERMBOT_GITHUB_WEB_BASE: `http://127.0.0.1:${port}`,
+            TERMBOT_NO_MODIFY_PATH: '1',
+            TERMBOT_UPDATE_TRUSTED_KEYS: key.pubSpkiB64,
+          },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (d) => { stdout += d; });
+        child.stderr.on('data', (d) => { stderr += d; });
+        child.on('error', reject);
+        child.on('close', (status) => resolve({ status, stdout, stderr }));
+      });
+      expect(rPub.status, rPub.stderr + rPub.stdout).toBe(0);
+      expect(rPub.stdout).toContain(`Downloading ${assetName} (v0.1.1)`);
+      expect(rPub.stdout).toContain(`Verified ${assetName} Ed25519 signature (key ${key.keyId})`);
+      expect(fs.existsSync(ghCalledFile)).toBe(false);
+      expect(requests.some((r) => r.url === '/maastor/termbot/releases/latest')).toBe(true);
+      expect(requests.some((r) => r.url === `/maastor/termbot/releases/download/v0.1.1/${assetName}`)).toBe(true);
+      expect(requests.every((r) => r.auth === undefined)).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => pubSrv.close(() => resolve()));
+    }
   });
 });

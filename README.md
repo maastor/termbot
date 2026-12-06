@@ -67,28 +67,19 @@ settings stay on the server, so termBot and the web UI can be used side by side.
 
 ## Quick start
 
-One-line install on macOS and Linux (with `gh auth login`):
+macOS / Linux:
 
 ```sh
-gh api repos/maastor/termbot/contents/install.sh -H 'Accept: application/vnd.github.raw' | sh && ~/.termbot/bin/termbot
+curl -fsSL https://raw.githubusercontent.com/maastor/termbot/main/install.sh | sh
 ```
 
-Or with `curl` and a GitHub token (`GITHUB_TOKEN` / `GH_TOKEN`):
-
-```sh
-curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" https://raw.githubusercontent.com/maastor/termbot/main/install.sh | sh && ~/.termbot/bin/termbot
-```
-
-On Windows (PowerShell):
+Windows (PowerShell):
 
 ```powershell
-$h=@{Authorization="Bearer $env:GITHUB_TOKEN"}; irm -Headers $h https://raw.githubusercontent.com/maastor/termbot/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/maastor/termbot/main/install.ps1 | iex
 ```
 
-That installs termBot and the Maestro server into `~/.termbot`, puts `termbot` on your PATH and opens
-it. termBot starts the server in the background, connects, and on first run offers the coding-agent CLIs it
-finds (Claude Code, Cursor, Gemini, Codex, Grok, agy) as your bots' brain, with an offline mock as the
-fallback. The server keeps running for the web UI (`termbot server status` prints its URL).
+That installs self-contained `termbot` and the bundled Maestro server into `~/.termbot` and puts `termbot` on your PATH — no Node.js, no `gh`, and no GitHub token needed. Open a new terminal and run `termbot`: it starts the server in the background, connects, and on first run offers the coding-agent CLIs it finds (Claude Code, Cursor, Gemini, Codex, Grok, agy) as your bots' brain, with an offline mock as the fallback. The server keeps running for the web UI (`termbot server status` prints its URL).
 
 The installer builds or downloads the Maestro commit in [`server.pin`](server.pin), the one this termBot was tested
 against (CI and the release use it too). `TERMBOT_SERVER_REF=main` installs the newest server instead.
@@ -111,25 +102,29 @@ the installer and updater strip `com.apple.quarantine` and refresh the ad-hoc si
 
 ## Install
 
-**What the installer does.** It downloads the prebuilt binaries for your platform from the latest GitHub
-release (termBot and the server compiled into single files with the runtime included, so no Node.js is
-needed), verifies `SHA256SUMS` and the Ed25519-signed `manifest.json` before extracting, and on macOS removes
-`com.apple.quarantine` and refreshes the ad-hoc code signature. If there is no release for your platform it falls
-back to installing from source: it uses Node.js 22.13+ if you have it, otherwise it downloads a private Node into
-`~/.termbot/node` (checksum-verified), then builds termBot and the server. Re-running it upgrades in place and keeps
-your data (`~/.termbot/data`). It only sends the token to GitHub and never prints or stores it.
+**What the installer does.** It downloads the prebuilt binaries for your platform directly from the latest public
+GitHub release over HTTPS (termBot and the server compiled into single files with the runtime included, so no
+Node.js, `gh`, or GitHub token is needed), verifies `SHA256SUMS` and the Ed25519-signed `manifest.json` before
+extracting, and on macOS removes `com.apple.quarantine` and refreshes the ad-hoc code signature. Binary installs
+fail closed on missing signatures or missing release assets — pass `--source` (or `-Source` on Windows) to opt
+into building from unsigned source (uses Node.js 22.13+ or downloads a checksum-verified private Node into
+`~/.termbot/node`). Re-running upgrades in place and keeps your data (`~/.termbot/data`). For private forks, set
+`GITHUB_TOKEN` / `GH_TOKEN` or sign in with `gh auth login`; tokens are only sent to GitHub and never printed or
+stored.
 
 | Option (`install.sh` / `install.ps1`) | Environment | Meaning |
 |---|---|---|
-| `--from FILE` / `-From` | `TERMBOT_SOURCE` | Install from a release archive, an `npm pack` tarball, a source zip (e.g. the handoff `termbot.zip`) or a checkout |
-| `--server-from FILE` / `-ServerFrom` | `TERMBOT_SERVER_SOURCE` | Maestro source zip, tarball or checkout (e.g. `maestro.zip`) |
+| `--from FILE` / `-From` | `TERMBOT_SOURCE` | Install from a signed release folder/archive, an `npm pack` tarball, a source zip, or a checkout |
+| `--server-from FILE` / `-ServerFrom` | `TERMBOT_SERVER_SOURCE` | Maestro source zip, tarball or checkout (with `--source`) |
 | `--version TAG` / `-Version` | `TERMBOT_VERSION` | Release to install (default: latest) |
-| `--source` / `-Source` | `TERMBOT_FROM_SOURCE=1` | Skip the prebuilt binaries |
+| `--source` / `-Source` | `TERMBOT_FROM_SOURCE=1` | Explicitly opt into building from unsigned source |
+| `--allow-unsigned` / `-AllowUnsigned` | `TERMBOT_ALLOW_UNSIGNED=1` | Allow SHA-256-only install when Ed25519 verification is unavailable |
 | `--no-server` / `-NoServer` | `TERMBOT_NO_SERVER=1` | Client only |
 | `--uninstall [--keep-data]` / `-Uninstall [-KeepData]` | | Stop the server, remove `~/.termbot` and the PATH entry |
 | | `TERMBOT_ROOT` | Install folder (default `~/.termbot`) |
-| | `GITHUB_TOKEN`, `TERMBOT_GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth login` | Access to the private repos |
+| | `GITHUB_TOKEN`, `TERMBOT_GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth login` | Optional: private forks only (public installs need none) |
 | | `TERMBOT_NO_MODIFY_PATH=1` | Don't edit shell profiles / the user PATH |
+| | `TERMBOT_REQUIRE_SIGNATURE=1` | Require a verified Ed25519 signature (overrides `--allow-unsigned`) |
 
 Offline, from the handoff files:
 

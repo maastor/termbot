@@ -4,8 +4,8 @@
 #   irm https://raw.githubusercontent.com/maastor/termbot/main/install.ps1 | iex
 #   & ([scriptblock]::Create((irm <url>/install.ps1))) -Uninstall
 #
-# Private repos: set $env:GITHUB_TOKEN (or TERMBOT_GITHUB_TOKEN / GH_TOKEN) or sign in with `gh auth login`.
-# The token is only sent to api.github.com and is never printed or saved.
+# Private forks: set $env:GITHUB_TOKEN (or TERMBOT_GITHUB_TOKEN / GH_TOKEN) or sign in with `gh auth login`.
+# Tokens are only sent to api.github.com / github.com and are never printed or saved.
 [CmdletBinding()]
 param(
   [switch]$Uninstall,
@@ -72,8 +72,86 @@ foreach ($d in 'bin', 'logs', 'run', 'data') { New-Item -ItemType Directory -For
 $Tmp = Join-Path ([IO.Path]::GetTempPath()) ("termbot-install-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $Tmp | Out-Null
 
+# Explicit env token only upfront; `gh auth token` is only consulted if public download fails (e.g., private fork).
 $Token = @($env:TERMBOT_GITHUB_TOKEN, $env:GITHUB_TOKEN, $env:GH_TOKEN) | Where-Object { $_ } | Select-Object -First 1
-if (-not $Token -and (Get-Command gh -ErrorAction SilentlyContinue)) { try { $Token = (& gh auth token 2>$null) } catch {} }
+function Enable-GhToken {
+  if ($script:Token) { return $true }
+  if (Get-Command gh -ErrorAction SilentlyContinue) {
+    try { $t = (& gh auth token 2>$null); if ($t) { $script:Token = $t.Trim(); return $true } } catch {}
+  }
+  return $false
+}
+function Resolve-PublicTag($repo, $ver) {
+  if ($ver -ne 'latest') { return $ver }
+  $uri = [Uri]"https://github.com/$repo/releases/latest"
+  $req = [System.Net.HttpWebRequest]::Create($uri)
+  $req.Method = 'HEAD'
+  $req.AllowAutoRedirect = $false
+  $req.UserAgent = 'termbot-installer'
+  $resp = $null
+  try {
+    $resp = [System.Net.HttpWebResponse]$req.GetResponse()
+  } catch [System.Net.WebException] {
+    if ($_.Exception.Response) { $resp = [System.Net.HttpWebResponse]$_.Exception.Response } else { return $null }
+  }
+  try {
+    $code = [int]$resp.StatusCode
+    if ($code -ge 300 -and $code -lt 400) {
+      $loc = $resp.Headers['Location']
+      if (-not $loc) { return $null }
+      $locUri = [Uri]::new($uri, $loc)
+      if ($locUri.Scheme -ne 'https') { return $null }
+      if ($locUri.AbsolutePath -match '/releases/tag/([^/?#\s]+)$') { return $Matches[1] }
+    }
+    return $null
+  } finally {
+    if ($resp) { $resp.Dispose() }
+  }
+}
+function Get-PublicFile($url, $out, [switch]$Optional) {
+  $uri = [Uri]$url
+  if ($uri.Scheme -ne 'https') { Die "Refusing non-HTTPS public download URL: $url" }
+  $req = [System.Net.HttpWebRequest]::Create($uri)
+  $req.AllowAutoRedirect = $false
+  $req.UserAgent = 'termbot-installer'
+  $resp = $null
+  try {
+    $resp = [System.Net.HttpWebResponse]$req.GetResponse()
+  } catch [System.Net.WebException] {
+    if ($_.Exception.Response) { $resp = [System.Net.HttpWebResponse]$_.Exception.Response } else { throw }
+  }
+  try {
+    $code = [int]$resp.StatusCode
+    if ($code -ge 300 -and $code -lt 400) {
+      $loc = $resp.Headers['Location']
+      if (-not $loc) { throw "Redirect without Location header from $url" }
+      $locUri = [Uri]::new($uri, $loc)
+      if ($locUri.Scheme -ne 'https') { Die "Refusing non-HTTPS redirect: $locUri" }
+      $resp.Dispose(); $resp = $null
+      try {
+        Invoke-WebRequest -UseBasicParsing -Uri $locUri.AbsoluteUri -OutFile $out
+        return $true
+      } catch {
+        if ($Optional -and $_.Exception.Response -and ([int]$_.Exception.Response.StatusCode -eq 404)) {
+          Remove-Item $out -Force -ErrorAction SilentlyContinue
+          return $false
+        }
+        throw
+      }
+    }
+    if ($code -eq 404 -and $Optional) {
+      Remove-Item $out -Force -ErrorAction SilentlyContinue
+      return $false
+    }
+    if ($code -lt 200 -or $code -ge 300) { throw "HTTP $code from $url" }
+    $inStream = $resp.GetResponseStream()
+    $fs = [IO.File]::Create($out)
+    try { $inStream.CopyTo($fs) } finally { $fs.Dispose(); $inStream.Dispose() }
+    return $true
+  } finally {
+    if ($resp) { $resp.Dispose() }
+  }
+}
 function Get-GH($url, $out, $accept = 'application/vnd.github+json') {
   $uri = [Uri]$url
   if ($uri.Scheme -ne 'https' -or ($uri.Host -ne 'api.github.com' -and $uri.Host -ne 'github.com')) {
@@ -227,7 +305,7 @@ function Write-Shim($cmdline) {
   Set-Content -Path (Join-Path $Bin 'termbot.cmd') -Value $c -Encoding ASCII -NoNewline
 }
 function Resolve-Src($s, $repo, $ref, $name) {
-  if (-not $s) { $f = Join-Path $Tmp "$name.tar.gz"; try { Get-GH "https://api.github.com/repos/$repo/tarball/$ref" $f } catch { Die "Couldn't download $repo@$ref. It is private: set GITHUB_TOKEN or run 'gh auth login'." }; return $f }
+  if (-not $s) { $f = Join-Path $Tmp "$name.tar.gz"; Enable-GhToken | Out-Null; try { Get-GH "https://api.github.com/repos/$repo/tarball/$ref" $f } catch { Die "Couldn't download $repo@$ref. If it is private, set GITHUB_TOKEN or run 'gh auth login'." }; return $f }
   if ($s -match '^https?://') { $f = Join-Path $Tmp ($name + [IO.Path]::GetExtension($s)); Invoke-WebRequest -UseBasicParsing $s -OutFile $f; return $f }
   if (-not (Test-Path $s)) { Die "Not found: $s" }
   return (Resolve-Path $s).Path
@@ -264,26 +342,56 @@ if (-not $Source) {
   }
   else {
     Say "Looking for the termBot $Version release for windows-$arch"
-    $rel = if ($Version -eq 'latest') { "https://api.github.com/repos/$Repo/releases/latest" } else { "https://api.github.com/repos/$Repo/releases/tags/$Version" }
-    $j = Join-Path $Tmp 'release.json'
-    try {
-      Get-GH $rel $j
-    } catch {
-      Die "Couldn't fetch release metadata for $Repo ($Version). Re-run with -Source to explicitly build from unsigned source (requires Node.js 22.13+)."
+    if (-not $Token) {
+      # Public-first: un-rate-limited direct release URLs over HTTPS (no token, no api.github.com).
+      $pubTag = Resolve-PublicTag $Repo $Version
+      if ($pubTag) {
+        $relDir = Join-Path $Tmp 'rel'; New-Item -ItemType Directory -Force -Path $relDir | Out-Null
+        $MetaDir = $relDir
+        Say "Downloading $asset ($pubTag)"
+        $candidate = Join-Path $relDir $asset
+        try {
+          if (Get-PublicFile "https://github.com/$Repo/releases/download/$pubTag/$asset" $candidate) {
+            $archive = $candidate
+            $Version = $pubTag
+            foreach ($meta in 'SHA256SUMS', 'manifest.json', 'manifest.json.sig') {
+              Get-PublicFile "https://github.com/$Repo/releases/download/$pubTag/$meta" (Join-Path $relDir $meta) -Optional | Out-Null
+            }
+          }
+        } catch {
+          if ($archive) { Die "Failed to download release metadata from $($pubTag): $($_.Exception.Message)" }
+          Remove-Item $relDir -Recurse -Force -ErrorAction SilentlyContinue
+          $MetaDir = ''
+        }
+      }
+      if (-not $archive) {
+        if (-not (Enable-GhToken)) {
+          Die "Couldn't download prebuilt $asset for $Repo ($Version). If this is a private fork, set GITHUB_TOKEN or run 'gh auth login'; or re-run with -Source to build from unsigned source."
+        }
+      }
     }
-    $assets = (Get-Content $j -Raw | ConvertFrom-Json).assets
-    $a = $assets | Where-Object { $_.name -eq $asset } | Select-Object -First 1
-    if (-not $a) {
-      Die "No prebuilt $asset found in release $Version of $Repo. Re-run with -Source to explicitly build from unsigned source (requires Node.js 22.13+)."
-    }
-    $relDir = Join-Path $Tmp 'rel'; New-Item -ItemType Directory -Force -Path $relDir | Out-Null
-    $MetaDir = $relDir
-    Say "Downloading $asset"
-    $archive = Join-Path $relDir $asset
-    Get-GH "https://api.github.com/repos/$Repo/releases/assets/$($a.id)" $archive 'application/octet-stream'
-    foreach ($meta in 'SHA256SUMS', 'manifest.json', 'manifest.json.sig') {
-      $ma = $assets | Where-Object { $_.name -eq $meta } | Select-Object -First 1
-      if ($ma) { Get-GH "https://api.github.com/repos/$Repo/releases/assets/$($ma.id)" (Join-Path $relDir $meta) 'application/octet-stream' }
+    if (-not $archive) {
+      $rel = if ($Version -eq 'latest') { "https://api.github.com/repos/$Repo/releases/latest" } else { "https://api.github.com/repos/$Repo/releases/tags/$Version" }
+      $j = Join-Path $Tmp 'release.json'
+      try {
+        Get-GH $rel $j
+      } catch {
+        Die "Couldn't fetch release metadata for $Repo ($Version). Re-run with -Source to explicitly build from unsigned source (requires Node.js 22.13+)."
+      }
+      $assets = (Get-Content $j -Raw | ConvertFrom-Json).assets
+      $a = $assets | Where-Object { $_.name -eq $asset } | Select-Object -First 1
+      if (-not $a) {
+        Die "No prebuilt $asset found in release $Version of $Repo. Re-run with -Source to explicitly build from unsigned source (requires Node.js 22.13+)."
+      }
+      $relDir = Join-Path $Tmp 'rel'; New-Item -ItemType Directory -Force -Path $relDir | Out-Null
+      $MetaDir = $relDir
+      Say "Downloading $asset"
+      $archive = Join-Path $relDir $asset
+      Get-GH "https://api.github.com/repos/$Repo/releases/assets/$($a.id)" $archive 'application/octet-stream'
+      foreach ($meta in 'SHA256SUMS', 'manifest.json', 'manifest.json.sig') {
+        $ma = $assets | Where-Object { $_.name -eq $meta } | Select-Object -First 1
+        if ($ma) { Get-GH "https://api.github.com/repos/$Repo/releases/assets/$($ma.id)" (Join-Path $relDir $meta) 'application/octet-stream' }
+      }
     }
   }
   if (-not $archive) { Die "Failed to obtain prebuilt $asset. Re-run with -Source to explicitly build from unsigned source." }
