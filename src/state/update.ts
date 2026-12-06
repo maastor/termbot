@@ -8,7 +8,7 @@ import { DEFAULT_SECTION, HISTORY_MAX, type ServerLocal } from '../localstate.js
 import { key as mkKey, printable, type InputEvent, type Key } from '../term/input.js';
 import type { Caps } from '../term/caps.js';
 import { isMaestroHealth } from '../discover.js';
-import { botsLayout, layout, pinnedAgents, sectionNames, TILE_H } from '../ui/layout.js';
+import { BOTS_PAD, botsLayout, layout, pinnedAgents, sectionNames, TILE_H } from '../ui/layout.js';
 import { panelItems } from '../ui/panels.js';
 import { previewOf } from '../ui/format.js';
 import { themeByName, THEMES } from '../ui/theme.js';
@@ -498,7 +498,7 @@ export function markRead(m: Model, id: string) {
 }
 
 function botsListHeight(m: Model): number { const L = layout(m); return L.left ? L.left.h - 4 : m.rows; }
-function botsListWidth(m: Model): number { const L = layout(m); return L.left ? L.left.w - 4 : m.cols - 4; }
+function botsListWidth(m: Model): number { const L = layout(m); return L.left ? L.left.w - BOTS_PAD * 2 : m.cols - BOTS_PAD * 2; }
 
 function moveBot(m: Model, dir: 'up' | 'down' | 'left' | 'right' | 'top' | 'bottom') {
   const bl = botsLayout(m, botsListWidth(m));
@@ -1182,7 +1182,7 @@ function mouse(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, ctx: Ctx) {
   }
   if (ev.action !== 'down') return;
   if (inside(L.left) && L.left) {
-    const list = { x: L.left.x + 2, y: L.left.y + 3 };
+    const list = { x: L.left.x + BOTS_PAD, y: L.left.y + 3 };
     const bl = botsLayout(m, botsListWidth(m));
     const rx = ev.x - list.x, ry = ev.y - list.y + m.botScroll;
     const hit = bl.entries.find((e) => rx >= e.x && rx < e.x + Math.max(e.w, 1) && ry >= e.y && ry < e.y + e.h + (e.kind === 'tile' ? 1 : 0));

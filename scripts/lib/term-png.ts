@@ -34,7 +34,7 @@ export async function ansiToHtml(s: Shot): Promise<string> {
   term.unicode.activeVersion = '11';
   await new Promise<void>((r) => term.write(s.ansi, () => r()));
   const buf = term.buffer.active;
-  const fg0 = s.defaultFg ?? '#d7dcef', bg0 = s.defaultBg ?? '#0e1222';
+  const fg0 = s.defaultFg ?? '#e4e8fb', bg0 = s.defaultBg ?? '#1e1e2c';
   const rows: string[] = [];
   const cell = term.buffer.active.getNullCell();
   for (let y = 0; y < s.rows; y++) {
@@ -71,7 +71,7 @@ export async function ansiToHtml(s: Shot): Promise<string> {
   html,body { margin:0; background: #05070f; }
   body { padding: 28px; display:inline-block; background: radial-gradient(1200px 600px at 20% 0%, #1a2150 0%, #070a17 60%); }
   .win { border-radius: 14px; overflow:hidden; box-shadow: 0 30px 80px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.07); background:${bg0}; }
-  .bar { height: 30px; display:flex; align-items:center; gap:8px; padding: 0 14px; background: #161b2e; color:#8a93b8; font: 12px -apple-system, "Inter", sans-serif; }
+  .bar { height: 30px; display:flex; align-items:center; gap:8px; padding: 0 14px; background: #1e1e2c; color:#a8adc4; font: 12px -apple-system, "Inter", sans-serif; }
   .dot { width:12px; height:12px; border-radius:50%; } .t { flex:1; text-align:center; margin-right:56px; }
   .scr { padding: 10px 12px; font-family: "Geist Mono", "JetBrains Mono", "DejaVu Sans Mono", monospace; font-size: 14.5px; }
   .r { display:flex; height: var(--ch); line-height: var(--ch); white-space: pre; }

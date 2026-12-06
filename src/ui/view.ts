@@ -9,7 +9,7 @@ import { activeChatTitle, activeTasksForThread, agentActiveTaskCount, agentHasRu
 import { avatarLines } from './avatar.js';
 import { shortWhen, SPINNER, SPINNER_ASCII, startOfDay } from './format.js';
 import { runLabel } from '../state/runsettings.js';
-import { botsLayout, layout, MIN_COLS, MIN_ROWS, ROW_H, type Layout } from './layout.js';
+import { BOTS_PAD, botsLayout, layout, MIN_COLS, MIN_ROWS, ROW_H, type Layout } from './layout.js';
 import { drawOverlay } from './overlays.js';
 import { drawPanel } from './panels.js';
 import { isPaused } from '../state/usage.js';
@@ -233,7 +233,7 @@ function tooSmall(f: Frame, m: Model) {
 // ---- left pane -------------------------------------------------------------------------------------------
 function drawBots(f: Frame, m: Model, r: Rect, L: Layout) {
   const t = m.theme;
-  const pad = 2;
+  const pad = BOTS_PAD;
   const inner = { x: r.x + pad, y: r.y, w: r.w - pad * 2, h: r.h };
   // header
   const total = unreadTotal(m);
@@ -260,7 +260,11 @@ function drawBots(f: Frame, m: Model, r: Rect, L: Layout) {
   for (const h of bl.headers) {
     const y = list.y + vis(h.y);
     if (y < list.y || y >= list.y + list.h) continue;
-    f.text(list.x, y, truncate(h.name.toUpperCase(), list.w - 4), { fg: C(t.dim), bold: true });
+    const title = truncate(h.name.toUpperCase(), Math.max(4, list.w - 4));
+    f.text(list.x, y, title, { fg: C(t.dim), bold: true });
+    const ruleX = list.x + width(title) + 1;
+    const ruleW = list.x + list.w - ruleX;
+    if (ruleW > 0) f.text(ruleX, y, (ascii(m) ? '-' : '─').repeat(ruleW), { fg: C(t.rule) });
   }
   for (const e of bl.entries) {
     const a = m.agents.find((x) => x.id === e.id);
@@ -294,22 +298,32 @@ function badges(m: Model, a: Agent): Line {
 
 function drawTile(f: Frame, m: Model, a: Agent, r: Rect, clip: { top: number; bottom: number }, selected: boolean) {
   const t = m.theme;
-  const sp = avatarLines(a, t.bg || '#000000', spriteMode(m)).big;
-  const sx = r.x + Math.max(0, Math.floor((r.w - 12) / 2));
-  sp.forEach((l, i) => { const y = r.y + i; if (y >= clip.top && y < clip.bottom) f.line(sx, y, l, 12); });
+  const sp = avatarLines(a, t.bg || '#000000', spriteMode(m)).pinned;
+  const sx = r.x + Math.max(0, Math.floor((r.w - 10) / 2));
+  sp.forEach((l, i) => { const y = r.y + i; if (y >= clip.top && y < clip.bottom) f.line(sx, y, l, 10); });
   const unread = unreadOf(m, a.id);
-  if (unread && r.y >= clip.top) f.text(sx + 12, r.y, '●', { fg: C(t.unread) });
-  const star = m.local.primary === a.id ? (ascii(m) ? '*' : '★') : '';
+  if (unread && r.y >= clip.top) f.text(Math.min(r.x + r.w - 1, sx + 9), r.y, ascii(m) ? '*' : '●', { fg: C(t.unread) });
+  const star = m.local.primary === a.id ? (ascii(m) ? '* ' : '★ ') : '';
   const b = badges(m, a);
   const bw = lineWidth(b);
-  const labelW = Math.max(3, r.w - (star ? 2 : 0) - bw);
-  const name = truncate(a.name, labelW);
   const focused = selected && m.focus === 'bots';
   const open = a.id === m.openId;
-  const st: Style = focused ? (t.name === 'mono' ? { inverse: true, bold: true } : { bg: C(t.selBg), fg: C(t.selFg), bold: true }) : open ? { fg: C(t.strong), bold: true, underline: true } : { fg: C(t.fg) };
-  const label: Line = [...b, { text: focused ? ` ${name} ` : name, style: st }, ...(star ? [{ text: ` ${star}`, style: { fg: C(t.star) } }] : [])];
+  const pill = focused || open;
+  const padW = pill ? 2 : 0;
+  const labelW = Math.max(3, r.w - width(star) - bw - padW);
+  const name = truncate(a.name, labelW);
+  const st: Style = focused
+    ? (t.name === 'mono' ? { inverse: true, bold: true } : { bg: C(t.selBg), fg: C(t.selFg), bold: true })
+    : open
+      ? (t.name === 'mono' ? { inverse: true, bold: true } : { bg: C(t.pinActiveBg), fg: C(t.pinActiveFg), bold: true })
+      : { fg: C(t.fg) };
+  const label: Line = [
+    ...b,
+    ...(star ? [{ text: star, style: { fg: C(t.star) } }] : []),
+    { text: pill ? ` ${name} ` : name, style: st },
+  ];
   const lw = lineWidth(label);
-  const y = r.y + 6;
+  const y = r.y + 5;
   if (y >= clip.top && y < clip.bottom) f.line(r.x + Math.max(0, Math.floor((r.w - lw) / 2)), y, label, r.w + 1);
 }
 
@@ -325,25 +339,24 @@ function drawRow(f: Frame, m: Model, a: Agent, r: Rect, clip: { top: number; bot
   const pv = m.previews[a.id];
   const when = pv ? shortWhen(pv.at, m.now) : '';
   const b = badges(m, a);
-  const right: Line = [...b, { text: when, style: { fg: C(focused ? t.selFg : t.dim) } }];
+  const unread = unreadOf(m, a.id);
+  const unreadDot: Line = unread ? [{ text: `${when ? ' ' : ''}${ascii(m) ? '*' : '●'}`, style: { fg: C(t.unread) } }] : [];
+  const right: Line = [...b, ...(when ? [{ text: when, style: { fg: C(focused ? t.selFg : t.dim) } }] : []), ...unreadDot];
   const rw = lineWidth(right);
   const star = m.local.primary === a.id ? (ascii(m) ? ' *' : ' ★') : '';
   const nameSt: Style = { fg: C(focused ? t.selFg : t.strong), bold: true, inverse: mono && focused ? true : undefined };
-  const unread = unreadOf(m, a.id);
   const draw = (dy: number, fn: (y: number) => void) => { const y = r.y + dy; if (y >= clip.top && y < clip.bottom) fn(y); };
   draw(0, (y) => {
     f.line(r.x, y, sp[0], 6);
     const nm = truncate(a.name, Math.max(3, r.w - 8 - rw - width(star)));
     f.text(nameX, y, nm, nameSt);
     if (star) f.text(nameX + width(nm), y, star, { fg: C(t.star) });
-    f.line(r.x + r.w - rw, y, right, rw);
+    if (rw) f.line(r.x + r.w - rw, y, right, rw);
   });
   draw(1, (y) => {
     f.line(r.x, y, sp[1] ?? [], 6);
-    const dotW = unread ? 2 : 0;
     const text = pv?.text ? (pv.role === 'user' ? `You: ${pv.text}` : pv.text) : a.title || a.description || 'No messages yet';
-    f.text(nameX, y, truncate(text, Math.max(3, r.w - 8 - dotW)), { fg: C(focused ? t.selFg : t.dim), dim: mono });
-    if (unread) f.text(r.x + r.w - 1, y, '●', { fg: C(t.unread) });
+    f.text(nameX, y, truncate(text, Math.max(3, r.w - 7)), { fg: C(focused ? t.selFg : t.dim), dim: mono });
   });
 }
 
@@ -352,7 +365,7 @@ function connLabel(m: Model): { text: string; color: string } {
   const t = m.theme;
   const a = ascii(m);
   switch (m.conn.state) {
-    case 'online': return { text: `${a ? '*' : '●'} connected`, color: t.ok };
+    case 'online': return { text: `${a ? '*' : '●'} connected`, color: t.faint };
     case 'retrying': case 'connecting': case 'discovering': case 'starting': {
       const secs = m.conn.nextRetryAt ? Math.max(0, Math.ceil((m.conn.nextRetryAt - m.now) / 1000)) : 0;
       return { text: `${a ? 'o' : '◌'} reconnecting${secs ? ` in ${secs}s` : '…'}`, color: t.warn };
@@ -392,7 +405,7 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
       { text: agent.name, style: { fg: C(t.strong), bold: true } },
       ...(star ? [{ text: star, style: { fg: C(t.star) } }] : []),
       { text: ' · ', style: { fg: C(t.faint) } },
-      { text: chatTitle, style: { fg: C(t.accent2) } },
+      { text: chatTitle, style: { fg: C(chatTitle === 'Main chat' ? t.dim : t.accent2) } },
     ];
     f.line(tx, ty, clipLine(headLine, Math.max(8, nameW)));
   } else {
@@ -405,14 +418,13 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
   const activeTaskN = m.features.parallelTasks ? activeTasksForThread(m, thId).length : 0;
   if (running) sub.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} working · ^c to stop`, style: { fg: C(t.running) } });
   else if (activeTaskN > 0) sub.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} ${activeTaskN} task${activeTaskN > 1 ? 's' : ''} active · ${m.focus === 'input' ? '/tasks' : 't inspect'}`, style: { fg: C(t.running) } });
-  else if (agent.title) sub.push({ text: agent.title, style: { fg: C(t.dim) } });
   const peer = m.features.messagingV2 ? peerLabel(m.peers[agent.id]) : null;
   if (peer && !running) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '*' : '●'} ${peer}`, style: { fg: C(t.accent2) } });
   if (isPaused(m, agent.id)) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '||' : '⏸'} ${m.pause.all ? 'all bots paused' : 'paused'} · P resumes`, style: { fg: C(t.warn), bold: true } });
   const pend = m.approvals.filter((a) => a.agentId === agent.id).length;
   if (pend) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '!' : '⚠'} ${pend} pending approval${pend > 1 ? 's' : ''}`, style: { fg: C(t.warn) } });
   if (m.features.takeover && m.takeovers.some((x) => x.agentId === agent.id)) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '||' : '⏸'} waiting for you in the browser`, style: { fg: C(t.warn), bold: true } });
-  f.line(tx, ty + 1, clipLine(sub, r.w - (tx - r.x) - 2));
+  if (sub.length) f.line(tx, ty + 1, clipLine(sub, r.w - (tx - r.x) - 2));
   {
     const h = m.conn.health;
     const level = policyLine(m, agent.id);
@@ -430,23 +442,35 @@ export function drawTabs(f: Frame, m: Model, r: Rect, y: number) {
   const t = m.theme;
   const a = ascii(m);
   f.text(r.x, y, (a ? '-' : '─').repeat(r.w), { fg: C(t.rule) });
-  let x = r.x + 2;
   const names = { chat: 'Chat', tasks: 'Tasks', routines: 'Routines', memory: 'Memory', skills: 'Skills', files: 'Files', settings: 'Settings', identity: 'Identity' } as const;
   const shown = VIEWS.map((v, i) => ({ v, i })).filter(({ v }) => v !== 'identity' || m.features.identity); // identity only when the server has it
-  // full names if they fit; else 4 letters (Rout, Memo, Iden…); else only the active tab keeps a name
   // full names if they fit; else the active tab in full and the others as 4 letters (Rout, Memo…); else just their keys
   const fullL = (v: View, i: number) => ` ${i + 1} ${names[v]} `;
   const shortL = (v: View, i: number) => ` ${i + 1} ${names[v].slice(0, 4)} `;
   const keyL = (_v: View, i: number) => ` ${i + 1} `;
-  const fits = (other: (v: View, i: number) => string) => shown.reduce((n, { v, i }) => n + width(m.view === v ? fullL(v, i) : other(v, i)) + 1, 0) <= r.w - 4;
-  const other = fits(fullL) ? fullL : fits(shortL) ? shortL : keyL;
+  const maxW = Math.max(0, r.w - 4);
+  const totalFor = (other: (v: View, i: number) => string) => shown.reduce((n, { v, i }, idx) => n + width(m.view === v ? fullL(v, i) : other(v, i)) + (idx ? 1 : 0), 0);
+  const other = totalFor(fullL) <= maxW ? fullL : totalFor(shortL) <= maxW ? shortL : keyL;
+  const bar: Line = [];
+  let used = 0;
   for (const { v, i } of shown) {
     const active = m.view === v;
     const label = active ? fullL(v, i) : other(v, i);
-    if (x + width(label) > r.x + r.w - 2) break;
-    f.text(x, y, label, active ? (t.name === 'mono' ? { inverse: true } : { fg: C(t.strong), bold: true, bg: C(t.raised) }) : { fg: C(t.faint) });
-    x += width(label) + 1;
+    const gap = bar.length ? 1 : 0;
+    if (used + gap + width(label) > maxW) break;
+    if (gap) { bar.push({ text: ' ', style: { bg: C(t.bg) } }); used += 1; }
+    bar.push({
+      text: label,
+      style: active
+        ? (t.name === 'mono' ? { inverse: true, bold: true } : { fg: C(t.strong), bold: true, bg: C(t.raised) })
+        : { fg: C(t.faint), bg: C(t.bg) },
+    });
+    used += width(label);
   }
+  if (!bar.length) return;
+  const rightAlign = m.view === 'chat' && r.w >= 64;
+  const x = rightAlign ? Math.max(r.x + 2, r.x + r.w - 2 - used) : r.x + 2;
+  f.line(x, y, bar, used);
 }
 
 function drawChat(f: Frame, m: Model, r: Rect) {
@@ -623,7 +647,7 @@ function drawInput(f: Frame, m: Model, g: ChatGeom, agent: Agent) {
   }
   const tk = takeoverForOpen(m);
   if (tk) { drawTakeoverCard(f, m, g.input, tk); return; }
-  const border = focused ? t.accent : t.frame;
+  const border = focused ? t.accent : t.rule;
   const thId = activeThread(m, agent.id) ?? thread(agent.id);
   const running = m.running.has(thId);
   const att = m.attachments.length ? [{ text: `${ascii(m) ? '+' : '📎'} ${m.attachments.length} image${m.attachments.length > 1 ? 's' : ''}`, style: { fg: C(t.accent2) } }] : undefined;
