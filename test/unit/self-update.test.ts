@@ -997,4 +997,96 @@ describe('security & reliability hardening (review fixes)', () => {
     expect(badVer.status).not.toBe(0);
     expect(badVer.stderr).toContain('does not match requested version');
   });
+
+  it('install.sh falls back to awk when python3 is a broken CLT stub and fails closed instead of falling back to unsigned source builds', () => {
+    const key = makeKeyPair();
+    const osName = process.platform === 'darwin' ? 'darwin' : 'linux';
+    const archName = process.arch === 'arm64' ? 'arm64' : 'x64';
+    const assetName = `termbot-${osName}-${archName}.tar.gz`;
+    const signedRel = makeSignedReleaseDir({ version: '2.3.4', assetName, key, useSignScript: true });
+    const installSh = path.join(REPO_ROOT, 'install.sh');
+
+    // 1. Failing python3 stub (simulating stock macOS /usr/bin/python3 without Xcode CLT) falls through to awk and succeeds
+    const stubPyBin = mkTmp('stub-py-bin-');
+    for (const tool of ['sh', 'tar', 'gzip', 'mkdir', 'rm', 'mv', 'cp', 'chmod', 'cat', 'sed', 'awk', 'grep', 'cut', 'tr', 'head', 'tail', 'wc', 'uname', 'dirname', 'basename', 'find', 'mktemp', 'date', 'fold', 'sha256sum', 'shasum', 'openssl', 'base64']) {
+      const found = spawnSync('which', [tool], { encoding: 'utf8' }).stdout.trim();
+      if (found && fs.existsSync(found)) fs.symlinkSync(found, path.join(stubPyBin, tool));
+    }
+    fs.writeFileSync(path.join(stubPyBin, 'python3'), '#!/bin/sh\necho "xcode-select: note: No developer tools were found." >&2\nexit 1\n', { mode: 0o755 });
+    const homePy = mkTmp('home-stub-py-');
+    const rStubPy = spawnSync('sh', [installSh, '--from', signedRel.dir, '--version', 'v2.3.4', '--no-server'], {
+      env: { HOME: homePy, PATH: stubPyBin, TERMBOT_NO_MODIFY_PATH: '1', TERMBOT_UPDATE_TRUSTED_KEYS: key.pubSpkiB64 },
+      encoding: 'utf8',
+    });
+    expect(rStubPy.status, rStubPy.stderr + rStubPy.stdout).toBe(0);
+    expect(rStubPy.stdout).toContain(`Verified ${assetName} Ed25519 signature (key ${key.keyId})`);
+
+    // 2. TERMBOT_REQUIRE_SIGNATURE=1 rejects --from <empty-dir> without falling back to source
+    const emptyDir = mkTmp('empty-rel-');
+    const homeFail = mkTmp('home-fail-');
+    const rEmptyReq = spawnSync('sh', [installSh, '--from', emptyDir, '--no-server'], {
+      env: { HOME: homeFail, PATH: process.env.PATH, TERMBOT_NO_MODIFY_PATH: '1', TERMBOT_REQUIRE_SIGNATURE: '1' },
+      encoding: 'utf8',
+    });
+    expect(rEmptyReq.status).not.toBe(0);
+    expect(rEmptyReq.stdout).not.toContain('Building termBot from source');
+    expect(rEmptyReq.stderr).toContain('TERMBOT_REQUIRE_SIGNATURE=1');
+
+    // 3. TERMBOT_REQUIRE_SIGNATURE=1 rejects --source explicitly
+    const rSrcReq = spawnSync('sh', [installSh, '--source', '--no-server'], {
+      env: { HOME: homeFail, PATH: process.env.PATH, TERMBOT_NO_MODIFY_PATH: '1', TERMBOT_REQUIRE_SIGNATURE: '1' },
+      encoding: 'utf8',
+    });
+    expect(rSrcReq.status).not.toBe(0);
+    expect(rSrcReq.stdout).not.toContain('Building termBot from source');
+    expect(rSrcReq.stderr).toContain('TERMBOT_REQUIRE_SIGNATURE=1');
+
+    // 4. Missing prebuilt asset (--from <empty-dir> without --source) fails closed with --source guidance
+    const rMissingAsset = spawnSync('sh', [installSh, '--from', emptyDir, '--no-server'], {
+      env: { HOME: homeFail, PATH: process.env.PATH, TERMBOT_NO_MODIFY_PATH: '1' },
+      encoding: 'utf8',
+    });
+    expect(rMissingAsset.status).not.toBe(0);
+    expect(rMissingAsset.stdout).not.toContain('Building termBot from source');
+    expect(rMissingAsset.stderr).toContain('--source');
+  });
+
+  it('extractArchive handles valid 0-byte deflated zip entry at exact maxBytes boundary and rejects forged 0-byte deflate bomb', async () => {
+    const tmp = mkTmp('zip-zero-');
+    const okZip = path.join(tmp, 'zero-ok.zip');
+    const fillPayload = Buffer.alloc(1024, 0x41);
+    writeZip(okZip, [
+      { name: 'termbot/fill.txt', content: fillPayload, deflate: true },
+      { name: 'termbot/empty.txt', content: '', deflate: true },
+    ]);
+    const outOk = path.join(tmp, 'out-ok');
+    // Compressed zip is ~220 bytes (< 1024), fill.txt consumes all 1024 bytes -> remaining === 0 when empty.txt inflates
+    await extractArchive(okZip, outOk, { maxBytes: 1024, maxEntries: 10 });
+    expect(fs.readFileSync(path.join(outOk, 'termbot/fill.txt')).equals(fillPayload)).toBe(true);
+    expect(fs.readFileSync(path.join(outOk, 'termbot/empty.txt'), 'utf8')).toBe('');
+
+    const forgedZeroZip = path.join(tmp, 'zero-forged.zip');
+    writeZip(forgedZeroZip, [
+      { name: 'termbot/lie.txt', content: Buffer.alloc(1024, 0x42), deflate: true, declaredUncompSize: 0 },
+    ]);
+    await expect(
+      extractArchive(forgedZeroZip, path.join(tmp, 'out-forged'), { maxBytes: 4096, maxEntries: 10 }),
+    ).rejects.toMatchObject({ code: 'io' });
+  });
+
+  it('GitHubFeed.list rejects non-HTTPS remote apiBase before sending credentials and permits local http://127.0.0.1', async () => {
+    let calls = 0;
+    const mockFetch: typeof fetch = async () => {
+      calls++;
+      return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+
+    const badFeed = new GitHubFeed({ repo: 'maastor/termbot', apiBase: 'http://evil.example', token: 'ghp_secret', useGh: false, fetchImpl: mockFetch });
+    await expect(badFeed.list()).rejects.toMatchObject({ code: 'feed' });
+    expect(calls).toBe(0);
+
+    const localFeed = new GitHubFeed({ repo: 'maastor/termbot', apiBase: 'http://127.0.0.1:9999', token: 'ghp_test', useGh: false, fetchImpl: mockFetch });
+    await expect(localFeed.list()).resolves.toEqual([]);
+    expect(calls).toBe(1);
+  });
 });

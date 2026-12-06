@@ -172,7 +172,17 @@ export class GitHubFeed implements Feed {
     if (this.viaGh === null) this.viaGh = this.o.useGh === true || await ghAvailable();
     return this.viaGh;
   }
+  private validateApiUrl(): URL {
+    let apiUrl: URL;
+    try { apiUrl = new URL(this.api); } catch { throw new UpdateError(`Invalid GitHub API URL (${this.api}).`, 'feed'); }
+    const isLocal = apiUrl.protocol === 'http:' && (apiUrl.hostname === '127.0.0.1' || apiUrl.hostname === 'localhost');
+    if (apiUrl.protocol !== 'https:' && !isLocal) {
+      throw new UpdateError(`Refusing to send GitHub credentials over non-HTTPS API URL (${this.api}).`, 'feed');
+    }
+    return apiUrl;
+  }
   async list(): Promise<Release[]> {
+    this.validateApiUrl();
     let res: Response | null = null;
     try { res = await this.f(`${this.api}/repos/${this.o.repo}/releases?per_page=40`, { headers: this.headers('application/vnd.github+json'), signal: AbortSignal.timeout(TIMEOUT_MS) }); }
     catch (e) { if (!(await this.useGh())) throw new UpdateError(`Couldn't reach ${this.api}: ${(e as Error).message}`, 'feed'); }
@@ -202,10 +212,9 @@ export class GitHubFeed implements Feed {
       fs.renameSync(tmp, dest);
       return;
     }
-    let apiUrl: URL;
+    const apiUrl = this.validateApiUrl();
     let assetUrl: URL;
     try {
-      apiUrl = new URL(this.api);
       assetUrl = new URL(a.url);
     } catch {
       throw new UpdateError(`Invalid asset URL for ${name}.`, 'feed');

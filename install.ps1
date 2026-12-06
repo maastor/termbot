@@ -245,54 +245,68 @@ if ($From -and (Test-Path $From -PathType Container) -and (Test-Path (Join-Path 
   $FromBinary = $From
 }
 
+if ($Source -and $env:TERMBOT_REQUIRE_SIGNATURE -eq '1') {
+  Die 'Refusing -Source install when TERMBOT_REQUIRE_SIGNATURE=1 (source builds are not Ed25519-signed).'
+}
+
 # 1. prebuilt binaries (no Node needed)
-if (-not $Source -and ($FromBinary -or -not $From)) {
+if (-not $Source) {
   $archive = $null
   if ($FromBinary) {
     $archive = Resolve-Src $FromBinary '' '' 'bin'
     if (-not $MetaDir -and -not ($FromBinary -match '^https?://')) { $MetaDir = Split-Path -Parent $archive }
   }
+  elseif ($From) {
+    if ($env:TERMBOT_REQUIRE_SIGNATURE -eq '1') {
+      Die "Ed25519 signature verification required (TERMBOT_REQUIRE_SIGNATURE=1), but $From does not contain prebuilt $asset."
+    }
+    Die "No prebuilt $asset found in $From. Pass a signed release folder/archive containing $asset, or re-run with -Source to explicitly build from unsigned source."
+  }
   else {
     Say "Looking for the termBot $Version release for windows-$arch"
     $rel = if ($Version -eq 'latest') { "https://api.github.com/repos/$Repo/releases/latest" } else { "https://api.github.com/repos/$Repo/releases/tags/$Version" }
-    $assets = $null
     $j = Join-Path $Tmp 'release.json'
     try {
       Get-GH $rel $j
-      $assets = (Get-Content $j -Raw | ConvertFrom-Json).assets
-    } catch {}
-    if ($assets) {
-      $a = $assets | Where-Object { $_.name -eq $asset } | Select-Object -First 1
-      if ($a) {
-        $relDir = Join-Path $Tmp 'rel'; New-Item -ItemType Directory -Force -Path $relDir | Out-Null
-        $MetaDir = $relDir
-        Say "Downloading $asset"
-        $archive = Join-Path $relDir $asset
-        Get-GH "https://api.github.com/repos/$Repo/releases/assets/$($a.id)" $archive 'application/octet-stream'
-        foreach ($meta in 'SHA256SUMS', 'manifest.json', 'manifest.json.sig') {
-          $ma = $assets | Where-Object { $_.name -eq $meta } | Select-Object -First 1
-          if ($ma) { Get-GH "https://api.github.com/repos/$Repo/releases/assets/$($ma.id)" (Join-Path $relDir $meta) 'application/octet-stream' }
-        }
-      }
+    } catch {
+      Die "Couldn't fetch release metadata for $Repo ($Version). Re-run with -Source to explicitly build from unsigned source (requires Node.js 22.13+)."
     }
-    if (-not $archive) { Write-Host "No prebuilt $asset found; installing from source (needs Node.js 22.13+)." -ForegroundColor Yellow }
+    $assets = (Get-Content $j -Raw | ConvertFrom-Json).assets
+    $a = $assets | Where-Object { $_.name -eq $asset } | Select-Object -First 1
+    if (-not $a) {
+      Die "No prebuilt $asset found in release $Version of $Repo. Re-run with -Source to explicitly build from unsigned source (requires Node.js 22.13+)."
+    }
+    $relDir = Join-Path $Tmp 'rel'; New-Item -ItemType Directory -Force -Path $relDir | Out-Null
+    $MetaDir = $relDir
+    Say "Downloading $asset"
+    $archive = Join-Path $relDir $asset
+    Get-GH "https://api.github.com/repos/$Repo/releases/assets/$($a.id)" $archive 'application/octet-stream'
+    foreach ($meta in 'SHA256SUMS', 'manifest.json', 'manifest.json.sig') {
+      $ma = $assets | Where-Object { $_.name -eq $meta } | Select-Object -First 1
+      if ($ma) { Get-GH "https://api.github.com/repos/$Repo/releases/assets/$($ma.id)" (Join-Path $relDir $meta) 'application/octet-stream' }
+    }
   }
-  if ($archive) {
-    Verify-BinaryArchive $archive $asset $MetaDir
-    $new = Join-Path $Tmp 'bin-new'; Expand-Any $archive $new
-    if (-not (Test-Path (Join-Path $new 'bin\termbot.exe'))) { Die "$archive is not a termBot release archive." }
-    $server = Join-Path $new 'server'
-    if ((Test-Path $server) -and -not $NoServer) { $s2 = Join-Path $Tmp 'server-new'; Move-Item $server $s2; Swap-In $s2 (Join-Path $Root 'server') }
-    elseif (Test-Path $server) { Remove-Item $server -Recurse -Force }
-    Swap-In $new (Join-Path $Root 'app')
-    Write-Shim "`"$Root\app\bin\termbot.exe`""
-    $Installed = (& (Join-Path $Root 'app\bin\termbot.exe') --version).Trim()
-    $Kind = 'binary'
-  }
+  if (-not $archive) { Die "Failed to obtain prebuilt $asset. Re-run with -Source to explicitly build from unsigned source." }
+  Verify-BinaryArchive $archive $asset $MetaDir
+  $new = Join-Path $Tmp 'bin-new'; Expand-Any $archive $new
+  if (-not (Test-Path (Join-Path $new 'bin\termbot.exe'))) { Die "$archive is not a termBot release archive." }
+  $server = Join-Path $new 'server'
+  if ((Test-Path $server) -and -not $NoServer) { $s2 = Join-Path $Tmp 'server-new'; Move-Item $server $s2; Swap-In $s2 (Join-Path $Root 'server') }
+  elseif (Test-Path $server) { Remove-Item $server -Recurse -Force }
+  Swap-In $new (Join-Path $Root 'app')
+  Write-Shim "`"$Root\app\bin\termbot.exe`""
+  $Installed = (& (Join-Path $Root 'app\bin\termbot.exe') --version).Trim()
+  $Kind = 'binary'
 }
 
 # 2. source / npm tarball (needs Node 22.13+)
 if (-not $Installed) {
+  if ($env:TERMBOT_REQUIRE_SIGNATURE -eq '1') {
+    Die 'Refusing unsigned source build when TERMBOT_REQUIRE_SIGNATURE=1.'
+  }
+  if (-not $Source) {
+    Die 'No prebuilt binary was installed. Re-run with -Source to explicitly build from unsigned source.'
+  }
   $node = Get-Command node -ErrorAction SilentlyContinue
   $ok = $false
   if ($node) { $v = [version](& node -p 'process.versions.node'); $ok = ($v.Major -gt 22) -or ($v.Major -eq 22 -and $v.Minor -ge 13) }

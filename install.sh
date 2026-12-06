@@ -134,7 +134,11 @@ WGETRC="$TMP/wget.cfg"
   fi
 )
 fetch_public() {
-  if have curl; then curl -fsSL -o "$2" "$1"
+  if have curl; then
+    case "$1" in
+      https://*) curl -fsSL --proto =https --proto-redir =https -o "$2" "$1" ;;
+      *) curl -fsSL -o "$2" "$1" ;;
+    esac
   elif have wget; then wget -q -O "$2" "$1"
   else die "curl or wget is required."; fi
 }
@@ -144,7 +148,7 @@ fetch() { # url dest [accept]
     *) die "Refusing to send GitHub credentials to unexpected URL: $1" ;;
   esac
   if have curl; then
-    curl -fsSL -H "@$HDR" -H "Accept: ${3:-application/vnd.github+json}" -o "$2" "$1"
+    curl -fsSL --proto =https --proto-redir =https -H "@$HDR" -H "Accept: ${3:-application/vnd.github+json}" -o "$2" "$1"
   elif have wget; then
     wget --help 2>&1 | grep -q -- '--config' \
       || die "curl is required for authenticated GitHub downloads (installed wget does not support --config)."
@@ -219,8 +223,19 @@ verify_manifest_fields() { # manifest.json archive asset_name expected_version
   mf="$1"; archive="$2"; aname="$3"; expected_ver="$4"
   got_hash=$(sha256_file "$archive")
   got_size=$(wc -c < "$archive" | tr -d ' \t\r\n')
+  use_py=""
   if have python3; then
-    python3 -c '
+    py_path=$(command -v python3 2>/dev/null || true)
+    # On stock macOS without Xcode Command Line Tools, /usr/bin/python3 is a stub that triggers a GUI dialog and exits 1.
+    if [ "$OS" = darwin ] && [ "$py_path" = /usr/bin/python3 ] && ! xcode-select -p >/dev/null 2>&1; then
+      py_path=""
+    fi
+    if [ -n "$py_path" ] && "$py_path" -c 'import json' >/dev/null 2>&1; then
+      use_py="$py_path"
+    fi
+  fi
+  if [ -n "$use_py" ]; then
+    "$use_py" -c '
 import json, sys
 mf, aname, got_hash, got_size, exp_ver = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
 try:
@@ -241,10 +256,10 @@ if exp_ver and exp_ver != "latest":
 for a in m["assets"]:
     if isinstance(a, dict) and a.get("name") == aname:
         if a.get("size") != got_size or a.get("sha256") != got_hash:
-            sys.stderr.write(f"{aname} size/SHA-256 does not match manifest.json\n")
+            sys.stderr.write("%s size/SHA-256 does not match manifest.json\n" % aname)
             sys.exit(1)
         sys.exit(0)
-sys.stderr.write(f"{aname} is not listed in manifest.json\n")
+sys.stderr.write("%s is not listed in manifest.json\n" % aname)
 sys.exit(1)
 ' "$mf" "$aname" "$got_hash" "$got_size" "$expected_ver" || return 1
     return 0
@@ -530,6 +545,10 @@ INSTALLED=""
 KIND=""
 stop_server
 
+if [ -n "$FROM_SOURCE" ] && [ "${TERMBOT_REQUIRE_SIGNATURE:-}" = "1" ]; then
+  die "Refusing --source install when TERMBOT_REQUIRE_SIGNATURE=1 (source builds are not Ed25519-signed)."
+fi
+
 # ---- 1. prebuilt binaries (no Node needed) ----
 asset="termbot-$OS-$ARCH.tar.gz"
 FROM_BINARY=""
@@ -541,54 +560,63 @@ else
   case "$SOURCE" in *-"$OS"-"$ARCH".tar.gz) FROM_BINARY="$SOURCE" ;; esac
 fi
 
-if [ -z "$FROM_SOURCE" ] && { [ -n "$FROM_BINARY" ] || [ -z "$SOURCE" ]; }; then
+if [ -z "$FROM_SOURCE" ]; then
   arch_file=""
   if [ -n "$FROM_BINARY" ]; then
     arch_file=$(local_or_download "$FROM_BINARY" "" "" bin)
     if [ -z "$META_DIR" ] && [ -f "$arch_file" ]; then
       case "$FROM_BINARY" in http://*|https://*) ;; *) META_DIR=$(dirname "$arch_file") ;; esac
     fi
+  elif [ -n "$SOURCE" ]; then
+    if [ "${TERMBOT_REQUIRE_SIGNATURE:-}" = "1" ]; then
+      die "Ed25519 signature verification required (TERMBOT_REQUIRE_SIGNATURE=1), but $SOURCE does not contain prebuilt $asset."
+    fi
+    die "No prebuilt $asset found in $SOURCE. Pass a signed release folder/archive containing $asset, or re-run with --source to explicitly build from unsigned source."
   else
     say "Looking for the termBot $VERSION release for $OS-$ARCH"
     if [ "$VERSION" = latest ]; then rel="https://api.github.com/repos/$REPO/releases/latest"; else rel="https://api.github.com/repos/$REPO/releases/tags/$VERSION"; fi
-    if fetch "$rel" "$TMP/release.json" 2>/dev/null; then
-      id=$(gh_asset_id "$TMP/release.json" "$asset")
-      if [ -n "$id" ]; then
-        mkdir -p "$TMP/rel"
-        META_DIR="$TMP/rel"
-        say "Downloading $asset"
-        fetch "https://api.github.com/repos/$REPO/releases/assets/$id" "$TMP/rel/$asset" application/octet-stream \
-          || die "Failed to download $asset."
-        arch_file="$TMP/rel/$asset"
-        for meta in SHA256SUMS manifest.json manifest.json.sig; do
-          mid=$(gh_asset_id "$TMP/release.json" "$meta")
-          if [ -n "$mid" ]; then
-            fetch "https://api.github.com/repos/$REPO/releases/assets/$mid" "$TMP/rel/$meta" application/octet-stream \
-              || die "Failed to download release metadata $meta."
-          fi
-        done
+    fetch "$rel" "$TMP/release.json" \
+      || die "Couldn't fetch release metadata for $REPO ($VERSION). Re-run with --source to explicitly build from unsigned source (requires Node.js 22.13+)."
+    id=$(gh_asset_id "$TMP/release.json" "$asset")
+    [ -n "$id" ] \
+      || die "No prebuilt $asset found in release $VERSION of $REPO. Re-run with --source to explicitly build from unsigned source (requires Node.js 22.13+)."
+    mkdir -p "$TMP/rel"
+    META_DIR="$TMP/rel"
+    say "Downloading $asset"
+    fetch "https://api.github.com/repos/$REPO/releases/assets/$id" "$TMP/rel/$asset" application/octet-stream \
+      || die "Failed to download $asset."
+    arch_file="$TMP/rel/$asset"
+    for meta in SHA256SUMS manifest.json manifest.json.sig; do
+      mid=$(gh_asset_id "$TMP/release.json" "$meta")
+      if [ -n "$mid" ]; then
+        fetch "https://api.github.com/repos/$REPO/releases/assets/$mid" "$TMP/rel/$meta" application/octet-stream \
+          || die "Failed to download release metadata $meta."
       fi
-    fi
-    [ -n "$arch_file" ] || warn "No prebuilt $asset found; installing from source instead (needs Node.js 22.13+ or downloads it)."
+    done
   fi
-  if [ -n "$arch_file" ]; then
-    verify_binary_archive "$arch_file" "$asset" "$META_DIR"
-    extract "$arch_file" "$TMP/bin-new"
-    [ -x "$TMP/bin-new/bin/termbot" ] || die "$arch_file is not a termBot release archive."
-    mkdir -p "$TMP/app-new"; cp -R "$TMP/bin-new/." "$TMP/app-new/"; rm -rf "$TMP/app-new/server"
-    srv_stage=""
-    if [ -d "$TMP/bin-new/server" ] && [ -z "$NO_SERVER" ]; then srv_stage="$TMP/bin-new/server"; fi
-    macos_sign_dir "$TMP/app-new" "$srv_stage"
-    swap_in "$TMP/app-new" "$ROOT/app"
-    if [ -n "$srv_stage" ]; then swap_in "$srv_stage" "$ROOT/server"; fi
-    write_shim "$ROOT/app/bin/termbot"
-    INSTALLED=$("$ROOT/app/bin/termbot" --version)
-    KIND=binary
-  fi
+  [ -n "$arch_file" ] || die "Failed to obtain prebuilt $asset. Re-run with --source to explicitly build from unsigned source."
+  verify_binary_archive "$arch_file" "$asset" "$META_DIR"
+  extract "$arch_file" "$TMP/bin-new"
+  [ -x "$TMP/bin-new/bin/termbot" ] || die "$arch_file is not a termBot release archive."
+  mkdir -p "$TMP/app-new"; cp -R "$TMP/bin-new/." "$TMP/app-new/"; rm -rf "$TMP/app-new/server"
+  srv_stage=""
+  if [ -d "$TMP/bin-new/server" ] && [ -z "$NO_SERVER" ]; then srv_stage="$TMP/bin-new/server"; fi
+  macos_sign_dir "$TMP/app-new" "$srv_stage"
+  swap_in "$TMP/app-new" "$ROOT/app"
+  if [ -n "$srv_stage" ]; then swap_in "$srv_stage" "$ROOT/server"; fi
+  write_shim "$ROOT/app/bin/termbot"
+  INSTALLED=$("$ROOT/app/bin/termbot" --version)
+  KIND=binary
 fi
 
 # ---- 2. from source / npm tarball (needs Node) ----
 if [ -z "$INSTALLED" ]; then
+  if [ "${TERMBOT_REQUIRE_SIGNATURE:-}" = "1" ]; then
+    die "Refusing unsigned source build when TERMBOT_REQUIRE_SIGNATURE=1."
+  fi
+  if [ -z "$FROM_SOURCE" ]; then
+    die "No prebuilt binary was installed. Re-run with --source to explicitly build from unsigned source."
+  fi
   NODE=""
   if have node; then
     v=$(node -p 'process.versions.node' 2>/dev/null || echo 0.0.0)

@@ -482,11 +482,19 @@ function extractZipArchive(
       data = comp;
     } else {
       const remaining = limits.maxBytes - actualBytes;
+      if (e.uncompSize > 0 && remaining <= 0) {
+        throw new UpdateError(`Release archive exceeds maximum unpacked size (${limits.maxBytes} bytes).`, 'io');
+      }
+      // Cap peak allocation at min(remaining, e.uncompSize); allow 1-byte probe for valid 0-byte deflated entries even when remaining === 0.
+      const maxOutputLength = e.uncompSize === 0 ? 1 : Math.min(remaining, e.uncompSize);
       try {
-        data = zlib.inflateRawSync(comp, { maxOutputLength: remaining });
+        data = zlib.inflateRawSync(comp, { maxOutputLength });
       } catch (err) {
         const code = (err as { code?: string }).code;
         if (code === 'ERR_BUFFER_TOO_LARGE') {
+          if (e.uncompSize === 0 || remaining >= e.uncompSize) {
+            throw new UpdateError(`Corrupt zip release archive (${e.rel}: unpacked size exceeds declared size).`, 'io');
+          }
           throw new UpdateError(`Release archive exceeds maximum unpacked size (${limits.maxBytes} bytes).`, 'io');
         }
         throw new UpdateError(`Corrupt zip release archive (${e.rel}): ${(err as Error).message}`, 'io');
