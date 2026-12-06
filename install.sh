@@ -174,7 +174,7 @@ if [ -z "$FROM_SOURCE" ] && { [ -n "$FROM_BINARY" ] || [ -z "$SOURCE" ]; }; then
     say "Looking for the termBot $VERSION release for $OS-$ARCH"
     if [ "$VERSION" = latest ]; then rel="https://api.github.com/repos/$REPO/releases/latest"; else rel="https://api.github.com/repos/$REPO/releases/tags/$VERSION"; fi
     if fetch "$rel" "$TMP/release.json" 2>/dev/null; then
-      id=$(tr ',' '\n' < "$TMP/release.json" | grep -B3 "\"name\": *\"$asset\"" | sed -n 's/.*"id": *\([0-9]*\).*/\1/p' | tail -1)
+      id=$(tr ',' '\n' < "$TMP/release.json" | sed '/^[[:space:]]*$/d' | grep -B4 "\"name\": *\"$asset\"" | sed -n 's/.*"id": *\([0-9]*\).*/\1/p' | tail -1)
       if [ -n "$id" ]; then
         say "Downloading $asset"
         fetch "https://api.github.com/repos/$REPO/releases/assets/$id" "$TMP/$asset" application/octet-stream && arch_file="$TMP/$asset"
