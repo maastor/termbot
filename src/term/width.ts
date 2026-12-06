@@ -36,14 +36,27 @@ export function width(s: string): number {
 export function sanitize(s: string): string {
   return s
     .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\x9b[0-9;?]*[ -/]*[@-~]/g, '')
     .replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)?/g, '')
+    .replace(/\x9d[^\x07\x9c]*(\x07|\x9c)?/g, '')
+    .replace(/\x1b[PX^_][^\x1b]*(\x1b\\)?/g, '')
+    .replace(/\x1b[@-Z\\-_]/g, '')
     .replace(/\t/g, '    ')
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
+}
+
+const HAS_CTRL = /[\x00-\x1f\x7f-\x9f]/;
+
+/** Single-line sanitization: strips escape sequences/controls and flattens line breaks to spaces. */
+export function sanitizeInline(s: string): string {
+  if (!HAS_CTRL.test(s)) return s;
+  return sanitize(s).replace(/[\r\n]+/g, ' ');
 }
 
 /** Truncate to `max` columns, adding an ellipsis when cut. */
 export function truncate(s: string, max: number, ellipsis = '…'): string {
   if (max <= 0) return '';
+  s = sanitizeInline(s);
   if (width(s) <= max) return s;
   const ew = width(ellipsis);
   let out = '';

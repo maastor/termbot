@@ -94,7 +94,8 @@ export class Output {
         if (c.cont) { out += sgr({}, depth); curStyle = ''; out += ' '; x++; continue; }
         const k = styleKey({ ...c.style, link: undefined });
         if (k !== curStyle) { out += sgr(c.style, depth); curStyle = k; }
-        const link = this.caps.links ? c.style.link ?? '' : '';
+        const rawLink = this.caps.links ? c.style.link ?? '' : '';
+        const link = rawLink ? rawLink.replace(/[\x00-\x1f\x7f-\x9f]/g, '') : '';
         if (link !== curLink) { out += `\x1b]8;;${link}\x1b\\`; curLink = link; }
         const wide = f.cells[row + x + 1]?.cont && x + 1 < f.cols;
         // Blank the second cell first: if this terminal thinks the grapheme is narrow, no stale glyph remains.

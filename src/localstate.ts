@@ -36,7 +36,15 @@ export class LocalStore {
         this.data = { ...raw, version: 1 };
         for (const [k, v] of Object.entries(this.data.servers)) {
           const merged = { ...emptyLocal(), ...(v as object) };
-          if (!merged.selectedChat || typeof merged.selectedChat !== 'object') merged.selectedChat = {};
+          if (!merged.selectedChat || typeof merged.selectedChat !== 'object' || Array.isArray(merged.selectedChat)) {
+            merged.selectedChat = {};
+          } else {
+            const clean: Record<string, string> = {};
+            for (const [aid, cid] of Object.entries(merged.selectedChat)) {
+              if (typeof cid === 'string' && cid) clean[aid] = cid;
+            }
+            merged.selectedChat = clean;
+          }
           this.data.servers[k] = merged;
         }
       }

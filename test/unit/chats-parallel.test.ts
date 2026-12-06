@@ -282,7 +282,9 @@ describe('Parallel Tasks: unlocked composer, 80x24 Task Strip, Tasks overlay, sl
       expect(screen).toContain('Tasks:');
       expect(screen).toContain('#1');
       expect(screen).toContain('#2');
-      expect(screen).toMatch(/\(t inspect\)|\(t\)/);
+      expect(screen).toContain('(/tasks)');
+      s.m.focus = 'chat';
+      expect(s.screen()).toMatch(/\(t inspect\)|\(t\)/);
     }
   });
 
@@ -331,8 +333,11 @@ describe('Parallel Tasks: unlocked composer, 80x24 Task Strip, Tasks overlay, sl
     await settle(s.ctx);
     expect(s.ctx.calls.find((c) => c.name === 'steerChatTask')?.args).toEqual([A.id, 'main', t1.id, 'Keep it brief', 'redirect']);
 
-    // Cancel via `x`
+    // Cancel via `x` opens confirmation before cancelling
     s.press('x');
+    expect(s.m.overlays.at(-1)?.kind).toBe('confirm');
+    expect(s.ctx.calls.find((c) => c.name === 'cancelChatTask')).toBeUndefined();
+    s.press('y');
     await settle(s.ctx);
     expect(s.ctx.calls.find((c) => c.name === 'cancelChatTask')?.args).toEqual([A.id, 'main', t1.id]);
 

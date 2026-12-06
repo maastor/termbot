@@ -2,10 +2,10 @@ import { viaLabel, isOutsideEvent } from './badges.js';
 import type { Agent, Approval, ChatTask } from '../api/types.js';
 import { Frame, type Rect } from '../term/frame.js';
 import type { Line, Style } from '../term/style.js';
-import { truncate, width } from '../term/width.js';
+import { sanitizeInline, truncate, width } from '../term/width.js';
 import { hints, type KeyCtx } from '../state/keymap.js';
 import { activeThread, DEFAULT_CHAT, thread, VIEWS, type Model, type View } from '../state/model.js';
-import { activeChatTitle, activeTasksForThread, agentActiveTaskCount, agentHasRunningWork, cardContextParts, isActiveTaskStatus, tasksForThread } from '../state/chats.js';
+import { activeChatTitle, activeTasksForThread, agentActiveTaskCount, agentHasRunningWork, cardContextParts, compareActiveTasks, isActiveTaskStatus, tasksForThread } from '../state/chats.js';
 import { avatarLines } from './avatar.js';
 import { shortWhen, SPINNER, SPINNER_ASCII } from './format.js';
 import { runLabel } from '../state/runsettings.js';
@@ -375,7 +375,7 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
   const running = m.running.has(thId);
   const activeTaskN = m.features.parallelTasks ? activeTasksForThread(m, thId).length : 0;
   if (running) sub.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} working · ^c to stop`, style: { fg: C(t.running) } });
-  else if (activeTaskN > 0) sub.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} ${activeTaskN} task${activeTaskN > 1 ? 's' : ''} active · t inspect`, style: { fg: C(t.running) } });
+  else if (activeTaskN > 0) sub.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} ${activeTaskN} task${activeTaskN > 1 ? 's' : ''} active · ${m.focus === 'input' ? '/tasks' : 't inspect'}`, style: { fg: C(t.running) } });
   else if (agent.title) sub.push({ text: agent.title, style: { fg: C(t.dim) } });
   const peer = m.features.messagingV2 ? peerLabel(m.peers[agent.id]) : null;
   if (peer && !running) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '*' : '●'} ${peer}`, style: { fg: C(t.accent2) } });
@@ -471,14 +471,14 @@ export function drawTaskStrip(f: Frame, m: Model, r: Rect, tasks: ChatTask[]) {
   if (!tasks.length || r.w < 12) return;
   const t = m.theme;
   const A = ascii(m);
-  const active = tasks.filter((x) => isActiveTaskStatus(x.status)).sort((a, b) => a.taskNumber - b.taskNumber);
+  const active = tasks.filter((x) => isActiveTaskStatus(x.status)).sort(compareActiveTasks);
   const recent = tasks
-    .filter((x) => !isActiveTaskStatus(x.status))
+    .filter((x) => !isActiveTaskStatus(x.status) && !(active.length > 0 && x.status === 'cancelled'))
     .sort((a, b) => (b.finishedAt ?? b.updatedAt) - (a.finishedAt ?? a.updatedAt))
     .slice(0, active.length ? 1 : 2);
   const shown = [...active, ...recent];
   const prefix = 'Tasks: ';
-  const suffix = r.w >= 48 ? ' (t inspect)' : ' (t)';
+  const suffix = m.focus === 'input' ? ' (/tasks)' : (r.w >= 48 ? ' (t inspect)' : ' (t)');
   const budget = Math.max(8, r.w - width(prefix) - width(suffix));
   const glyph = (tk: ChatTask): { icon: string; color: string | undefined } => {
     if (tk.awaitingHuman === 'approval') return { icon: A ? '!' : '⚠', color: t.warn };
@@ -499,7 +499,9 @@ export function drawTaskStrip(f: Frame, m: Model, r: Rect, tasks: ChatTask[]) {
   for (let i = 0; i < shown.length; i++) {
     const tk = shown[i];
     const g = glyph(tk);
-    const title = truncate(tk.title.replace(/\s+/g, ' '), Math.min(20, maxTitle));
+    const safeTitle = sanitizeInline(tk.title);
+    const cleanTitle = safeTitle.replace(/^(?:\s*(?:\/task\s+|run:\s*))+/i, '').replace(/\s+/g, ' ').trim() || safeTitle.replace(/\s+/g, ' ');
+    const title = truncate(cleanTitle, Math.min(20, maxTitle));
     const pillText = `[#${tk.taskNumber} ${g.icon} ${title}]`;
     const gap = rendered > 0 ? 1 : 0;
     const moreReserve = i < shown.length - 1 ? 5 : 0;
@@ -539,8 +541,14 @@ function drawInput(f: Frame, m: Model, g: ChatGeom, agent: Agent) {
     const st = { fg: C(t.warn) };
     const lvl = policyLine(m, pending.agentId);
     const shortLvl = lvl ? lvl.replace(/\s*\(.*\)$/, '') : null;
-    const keys = m.features.approvalPolicy ? (pending.kinds?.length ? 'y once · n deny · esc later' : 'y once · A always (bot) · g always (all) · n deny · esc later') : 'y approve · n deny · esc later';
-    const ctxParts = cardContextParts({ chatTitle: pending.chatTitle, taskNumber: pending.taskNumber, taskId: pending.taskId, routineRunId: pending.routineRunId }, '');
+    const keys = m.features.approvalPolicy
+      ? (pending.kinds?.length
+        ? 'y once · n deny · esc later'
+        : g.input.w < 68
+          ? 'y once · A bot · g all · n deny · esc'
+          : 'y once · A always (bot) · g always (all) · n deny · esc later')
+      : 'y approve · n deny · esc later';
+    const ctxParts = cardContextParts({ chatTitle: pending.chatTitle, taskNumber: pending.taskNumber, taskTitle: pending.taskTitle, taskId: pending.taskId, routineRunId: pending.routineRunId }, '');
     const titleLabel = ctxParts.length ? `${ascii(m) ? '!' : '⚠'} Approval needed · ${ctxParts.join(' · ')}` : `${ascii(m) ? '!' : '⚠'} Approval needed`;
     const rightReserve = shortLvl ? width(shortLvl) + 6 : 0;
     const titleMax = Math.max(18, g.input.w - 6 - rightReserve);
@@ -549,14 +557,21 @@ function drawInput(f: Frame, m: Model, g: ChatGeom, agent: Agent) {
     const summary = `${pending.tool}: ${summaryOf(pending)}`;
     f.text(g.input.x + 2, g.input.y + 1, truncate(summary, g.input.w - 4), { fg: C(t.strong), bold: true });
     const viaTxt = pending.via ? `via ${viaLabel(pending)} · ` : '';
-    const why = viaTxt + (pending.kinds?.length ? `always asks: ${kindsText(pending)}${pending.reason ? ` · ${pending.reason}` : ''}` : pending.reason || 'The bot wants to run a tool that needs your OK.');
+    const rawReason = pending.reason || '';
+    const displayReason = showRight
+      ? rawReason
+          .replace(/\s*\([^()]*inherited:[^()]*\)/gi, '')
+          .replace(/\s*[:;,\-–—]?\s*\((Balanced|Cautious|Autonomous|Ask for everything|Custom rules|Inherit[^)]*)\)\s*$/i, '')
+          .trim()
+      : rawReason;
+    const why = viaTxt + (pending.kinds?.length ? `always asks: ${kindsText(pending)}${displayReason ? ` · ${displayReason}` : ''}` : displayReason || 'The bot wants to run a tool that needs your OK.');
     f.text(g.input.x + 2, g.input.y + 2, truncate(why, g.input.w - 4), { fg: pending.kinds?.length || isOutsideEvent(pending) ? C(t.warn) : C(t.dim) });
     return;
   }
   const sec = pendingSecretForOpen(m);
   if (sec) {
     const st = { fg: C(t.warn) };
-    const secCtx = cardContextParts({ chatTitle: sec.chatTitle, taskNumber: sec.taskNumber, taskId: sec.taskId }, '');
+    const secCtx = cardContextParts({ chatTitle: sec.chatTitle, taskNumber: sec.taskNumber, taskTitle: sec.taskTitle, taskId: sec.taskId }, '');
     const secTitle = secCtx.length
       ? `${ascii(m) ? '*' : '🔑'} ${sec.agentName || 'A bot'} needs a secret · ${secCtx.join(' · ')}`
       : `${ascii(m) ? '*' : '🔑'} ${sec.agentName || 'A bot'} needs a secret`;

@@ -29,7 +29,7 @@ import { detectApprovals, onApprovalEvent, decideApproval, decideLike, decideAll
 import { ed, editKey, insert, vertical, type Editor } from './editor.js';
 import { isBound, lookup, lookupNotTyping, type Action } from './keymap.js';
 import { DEFAULT_CHAT, activeThread, MAIN_CHAT_ID, selectedChatId, thread, threadForChat, VIEWS, type ChatState, type FormField, type Model, type Overlay, type View } from './model.js';
-import { advertisesFeature, chatIdForApprovalOrSecret, chatsOverlayKey, chatTasksOverlayKey, cycleChat, detectChatsAndTasks, hydrateActiveTasks, isHiddenMessage, loadThreadTasks, MULTIPLE_CHATS_FLAG, onChatTaskEvent, onTaskThreadStreamEvent, openChatsOverlay, openChatTasksOverlay, PARALLEL_TASKS_FLAG, resolveAgentIdForThread, resolveRoutineChatInput, routineChatLabel, switchChat } from './chats.js';
+import { activeTasksForThread, advertisesFeature, chatIdForApprovalOrSecret, chatsForAgent, chatsOverlayKey, chatTasksOverlayKey, cycleChat, detectChatsAndTasks, hydrateActiveTasks, isHiddenMessage, loadThreadTasks, MULTIPLE_CHATS_FLAG, onChatTaskEvent, onTaskThreadStreamEvent, openChatsOverlay, openChatTasksOverlay, PARALLEL_TASKS_FLAG, pruneRoutesForThread, resolveAgentIdForThread, resolveRoutineChatInput, routineChatLabel, sortedTasksForThread, switchChat } from './chats.js';
 
 /** Side effects the update function may request. The runtime implements them; tests fake them. */
 export interface Ctx {
@@ -164,6 +164,22 @@ function setAgents(m: Model, agents: Agent[], ctx: Ctx) {
   for (const k of Object.keys(l.sections)) if (!ids.has(k)) delete l.sections[k];
   for (const k of Object.keys(l.lastRead)) if (!ids.has(k)) delete l.lastRead[k];
   for (const k of Object.keys(l.selectedChat)) if (!ids.has(k)) delete l.selectedChat[k];
+  for (const k of Object.keys(m.chats)) {
+    if (!ids.has(k)) {
+      for (const c of m.chats[k] ?? []) {
+        pruneRoutesForThread(m, c.threadId);
+        delete m.threads[c.threadId];
+        delete m.chat[c.threadId];
+        delete m.drafts[c.threadId];
+        delete m.chatTasks[c.threadId];
+      }
+      delete m.chats[k];
+    }
+  }
+  for (const [th, list] of Object.entries(m.chatTasks)) {
+    const owner = th.startsWith('agent:') ? th.slice(6) : list[0]?.agentId;
+    if (owner && !ids.has(owner)) delete m.chatTasks[th];
+  }
   if (m.openId && !ids.has(m.openId)) { m.openId = null; m.focus = 'bots'; m.view = 'chat'; }
   if (!m.botCursor || !ids.has(m.botCursor)) m.botCursor = (l.lastOpen && ids.has(l.lastOpen) ? l.lastOpen : null) ?? firstVisible(m) ?? null;
   // Restore the last open chat on first load (wide terminals show it next to the list).
@@ -216,9 +232,10 @@ export function loadThread(m: Model, id: string, ctx: Ctx, chatId?: string) {
     const t = m.threads[thId];
     if (!t) return;
     // Keep anything that streamed in while the page was in flight.
-    const have = new Map(p.messages.map((x) => [x.id, x]));
-    const extra = t.messages.filter((x) => !have.has(x.id) && x.createdAt >= (p.messages[p.messages.length - 1]?.createdAt ?? 0));
-    t.messages = [...p.messages, ...extra].sort(byTime);
+    const msgs = Array.isArray(p?.messages) ? p.messages : [];
+    const have = new Map(msgs.map((x) => [x.id, x]));
+    const extra = t.messages.filter((x) => !have.has(x.id) && x.createdAt >= (msgs[msgs.length - 1]?.createdAt ?? 0));
+    t.messages = [...msgs, ...extra].sort(byTime);
     for (const msg of t.messages) {
       if (msg.meta?.route) m.routes[msg.id] = msg.meta.route;
       else if (m.routes[msg.id]) msg.meta = { ...(msg.meta ?? {}), route: m.routes[msg.id] };
@@ -388,7 +405,8 @@ export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
     case 'approval_request': {
       if (!m.approvals.some((x) => x.id === e.approval.id)) m.approvals.push(e.approval);
       const a = agentById(m, e.approval.agentId);
-      if (!m.termFocused || m.openId !== e.approval.agentId) ctx.notify(`${a?.name ?? 'A bot'} needs approval`, `${e.approval.tool}: ${e.approval.reason ?? ''}`);
+      const targetTh = e.approval.parentThreadId ?? e.approval.threadId;
+      if (!m.termFocused || m.openId !== e.approval.agentId || (targetTh && activeThread(m) !== targetTh)) ctx.notify(`${a?.name ?? 'A bot'} needs approval`, `${e.approval.tool}: ${e.approval.reason ?? ''}`);
       break;
     }
     case 'approval_resolved': m.approvals = m.approvals.filter((x) => x.id !== e.id); m.dismissedApprovals.delete(e.id); break;
@@ -463,7 +481,7 @@ export function openAgent(m: Model, id: string, ctx: Ctx, focusInput = true) {
   markAgentRead(m, id, ctx);
   if (!m.threads[nextTh]?.loaded) loadThread(m, id, ctx, cid);
   if (m.features.parallelTasks) loadThreadTasks(m, id, cid, ctx);
-  if (!m.runSettings[id]?.loaded) loadRun(m, id, ctx);
+  if (m.features.multipleChats || !m.runSettings[id]?.loaded) loadRun(m, id, ctx);
   loadPolicy(m, ctx, id);
   refreshPeer(m, ctx, id);
   chatOf(m, nextTh).scroll = 0;
@@ -471,7 +489,7 @@ export function openAgent(m: Model, id: string, ctx: Ctx, focusInput = true) {
   ctx.persist();
 }
 
-function markRead(m: Model, id: string) {
+export function markRead(m: Model, id: string) {
   m.unread[id] = 0;
   const thId = activeThread(m, id) ?? thread(id);
   const msgs = m.threads[thId]?.messages ?? [];
@@ -636,7 +654,14 @@ function send(m: Model, ctx: Ctx, text?: string) {
     }
   }, (m, e) => {
     if (!m.features.parallelTasks) m.running.delete(thId);
-    if (!text && !m.input.text) { m.input = ed(content); m.attachments = atts.map((a) => ({ name: a.name ?? 'image', dataUrl: a.dataUrl, size: a.dataUrl.length })); }
+    if (!text) {
+      if (activeThread(m) === thId && !m.input.text) {
+        m.input = ed(content);
+        m.attachments = atts.map((a) => ({ name: a.name ?? 'image', dataUrl: a.dataUrl, size: a.dataUrl.length }));
+      } else if (!m.drafts[thId]) {
+        m.drafts[thId] = content;
+      }
+    }
     toast(m, `Not sent: ${errText(e)}`, 'error');
   });
 }
@@ -651,15 +676,23 @@ function slash(m: Model, s: string, ctx: Ctx): boolean {
     case '/copy': clear(); act(m, 'copy-last', ctx); return true;
     case '/chat': case '/chats': clear(); openChatsOverlay(m, ctx); return true;
     case '/tasks': clear(); openChatTasksOverlay(m, ctx); return true;
-    case '/stop':
-      if (!arg) { clear(); stop(m, ctx); return true; }
+    case '/stop': {
+      if (!arg) {
+        const thId = activeThread(m);
+        if (thId && m.running.has(thId)) { clear(); stop(m, ctx); return true; }
+        if (m.features.parallelTasks && thId && activeTasksForThread(m, thId).length > 0) return false;
+        clear(); toast(m, 'Nothing is running in this chat.', 'info'); return true;
+      }
       if (!m.features.parallelTasks) { clear(); toast(m, 'Parallel tasks need a newer Maestro.', 'info'); return true; }
       return false; // let Maestro Stage 1 router handle `/stop #N` and `/stop all`
+    }
     case '/cancel':
-    case '/steer':
-      if (!arg) return false;
       if (!m.features.parallelTasks) { clear(); toast(m, 'Parallel tasks need a newer Maestro.', 'info'); return true; }
-      return false; // let Maestro Stage 1 router handle `/cancel #N` and `/steer #N <text>`
+      return false; // let Maestro Stage 1 router handle `/cancel` and `/cancel #N`
+    case '/steer':
+      if (!m.features.parallelTasks) { clear(); toast(m, 'Parallel tasks need a newer Maestro.', 'info'); return true; }
+      if (!arg) { clear(); toast(m, 'Usage: /steer #N <instruction>', 'info'); return true; }
+      return false; // let Maestro Stage 1 router handle `/steer #N <text>`
     case '/task':
       if (!arg) { clear(); openChatTasksOverlay(m, ctx); return true; }
       if (!m.features.parallelTasks) { clear(); toast(m, 'Parallel tasks need a newer Maestro.', 'info'); return true; }
@@ -749,7 +782,13 @@ function asList<T>(x: T): T { const v = x as unknown as { items?: unknown }; ret
 
 export function loadRun(m: Model, id: string, ctx: Ctx) {
   const thId = activeThread(m, id) ?? thread(id);
-  run(ctx, fetchRun(ctx.api, id, m.runSettings[id]?.scope, thId), (m, r) => { m.runSettings[id] = r; }, (m, e) => { m.runSettings[id] = { ...emptyRun(), loaded: true, error: errText(e) }; });
+  run(ctx, fetchRun(ctx.api, id, m.runSettings[id]?.scope, thId), (m, r) => {
+    if ((activeThread(m, id) ?? thread(id)) !== thId) return;
+    m.runSettings[id] = r;
+  }, (m, e) => {
+    if ((activeThread(m, id) ?? thread(id)) !== thId) return;
+    m.runSettings[id] = { ...emptyRun(), loaded: true, error: errText(e) };
+  });
 }
 
 function openOrToast(m: Model): Agent | null {
@@ -954,11 +993,13 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
       if (!writable(m)) return;
       run(ctx, ctx.api.deleteAgent(agent.id), (m) => {
         m.agents = m.agents.filter((x) => x.id !== agent.id);
+        pruneRoutesForThread(m, thread(agent.id));
         delete m.threads[thread(agent.id)];
         delete m.chat[thread(agent.id)];
         delete m.drafts[thread(agent.id)];
         delete m.chatTasks[thread(agent.id)];
         for (const c of m.chats[agent.id] ?? []) {
+          pruneRoutesForThread(m, c.threadId);
           delete m.threads[c.threadId];
           delete m.chat[c.threadId];
           delete m.drafts[c.threadId];
@@ -997,7 +1038,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'clear-chat': if (m.openId) { const id = m.openId; const cid = selectedChatId(m, id); const thId = threadForChat(id, cid); const name = agentById(m, id)?.name ?? 'this bot'; confirm(m, 'Clear chat history?', `Deletes every message in this chat with ${name} on the server.`, () => {
       if (!writable(m)) return;
       const req = cid === MAIN_CHAT_ID ? ctx.api.clear(id) : ctx.api.clear(id, cid);
-      run(ctx, req, (m) => { const t = m.threads[thId]; if (t) { t.messages = []; t.hasMore = false; t.oldestId = null; } delete m.chatTasks[thId]; if (cid === MAIN_CHAT_ID) delete m.previews[id]; toast(m, 'Chat cleared.', 'ok'); });
+      run(ctx, req, (m) => { pruneRoutesForThread(m, thId); const t = m.threads[thId]; if (t) { t.messages = []; t.hasMore = false; t.oldestId = null; } delete m.chatTasks[thId]; if (cid === MAIN_CHAT_ID) delete m.previews[id]; toast(m, 'Chat cleared.', 'ok'); });
     }, true); } return;
     case 'attach-file': form(m, 'Attach an image', [field('path', 'File path', '', { placeholder: '~/Pictures/screenshot.png', hint: 'png, jpg, gif or webp · up to 8 MB' })], (v) => { m.overlays.pop(); if (v.path.trim()) attachPath(m, v.path.trim(), ctx); }, 'attach'); return;
     case 'editor': {
@@ -1120,7 +1161,14 @@ function mouse(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, ctx: Ctx) {
       const d = ev.action === 'wheelup' ? -3 : 3;
       if (o.kind === 'help' || o.kind === 'detail') o.scroll = Math.max(0, o.scroll + d);
       else if (o.kind === 'chat-tasks' && o.detail) o.detailScroll = Math.max(0, o.detailScroll + d);
-      else if (o.kind === 'palette' || o.kind === 'picker' || o.kind === 'approvals' || o.kind === 'chats' || o.kind === 'chat-tasks') o.idx = Math.max(0, o.idx + Math.sign(d));
+      else if (o.kind === 'palette' || o.kind === 'picker' || o.kind === 'approvals' || o.kind === 'chats' || o.kind === 'chat-tasks') {
+        const listLen = o.kind === 'palette' ? filteredCommands(m, o.query.text).length
+          : o.kind === 'picker' ? o.items.length
+            : o.kind === 'approvals' ? m.approvals.length + (m.features.takeover ? m.takeovers.length : 0)
+              : o.kind === 'chats' ? (o.items ?? chatsForAgent(m, o.agentId)).length
+                : sortedTasksForThread(m, o.threadId).length;
+        o.idx = Math.max(0, Math.min(Math.max(0, listLen - 1), o.idx + Math.sign(d)));
+      }
     }
     return;
   }
@@ -1598,7 +1646,7 @@ function overlayKey(m: Model, k: Key, ctx: Ctx) {
         close();
         m.dismissedApprovals.delete(a.id);
         const targetChatId = chatIdForApprovalOrSecret(a);
-        if (m.features.multipleChats && targetChatId !== MAIN_CHAT_ID) switchChat(m, a.agentId, targetChatId, ctx, true);
+        if (m.features.multipleChats) switchChat(m, a.agentId, targetChatId, ctx, true);
         else openAgent(m, a.agentId, ctx);
         if (a.taskId && a.taskNumber == null) { m.view = 'tasks'; m.focus = 'chat'; loadPanel(m, ctx); }
       }

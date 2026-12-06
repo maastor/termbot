@@ -5,7 +5,7 @@ import { filteredCommands } from '../state/commands.js';
 import { KEYMAP, NOT_TYPING, type KeyCtx } from '../state/keymap.js';
 import type { Model, Overlay } from '../state/model.js';
 import { avatarLines } from './avatar.js';
-import { ago, SPINNER, SPINNER_ASCII } from './format.js';
+import { ago, SPINNER, SPINNER_ASCII, toolSummary } from './format.js';
 import { renderMarkdown } from './markdown.js';
 import { ascii, spriteMode, summaryOf } from './view.js';
 import { kindsText, policyLine, digestOf } from '../state/approvals.js';
@@ -15,7 +15,7 @@ import { botRows, capsLine, chartLines, sparkline, fmtTokens, fmtUsd } from '../
 import { creatureFor } from './avatar.js';
 import { buildTree } from '../state/botmsg.js';
 import { statusGlyph, badges, viaLabel } from './badges.js';
-import { activeTasksForThread, cardContextParts, chatsForAgent, isActiveTaskStatus, tasksForThread, workspaceShortLabel } from '../state/chats.js';
+import { activeTasksForThread, cardContextParts, chatsForAgent, isActiveTaskStatus, sortedTasksForThread, workspaceShortLabel } from '../state/chats.js';
 import { selectedChatId } from '../state/model.js';
 import { qrLines } from './browser.js';
 import { security } from '../browser/protocol.js';
@@ -203,13 +203,15 @@ function approvals(f: Frame, m: Model, idx: number) {
     if (agent) { const sp = avatarLines(agent, (sel ? t.selBg : t.raised) || '#000000', spriteMode(m)).small; f.line(r.x + 2, y, sp[0], 6); f.line(r.x + 2, y + 1, sp[1], 6); }
     if (it.kind === 'approval') {
       const a = it.a;
-      const ctxParts = cardContextParts(a, viaLabel(a));
+      const ctxParts = cardContextParts(a, '');
       const where = ctxParts.length ? ` · ${ctxParts.join(' · ')}` : '';
       const exp = `expires ${ago(a.expiresAt, m.now)}`;
       f.line(r.x + 10, y, clipLine([{ text: agent?.name ?? 'Unknown bot', style: { ...st, bold: true } }, { text: `  wants to use ${a.tool}${where}`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }], Math.max(10, r.w - 10 - width(exp) - 6)), r.w);
       f.text(r.x + r.w - width(exp) - 3, y, exp, { ...st, fg: sel ? st.fg : C(t.faint) });
       f.text(r.x + 10, y + 1, truncate(summaryOf(a), r.w - 13), { ...st, fg: sel ? st.fg : C(t.warn) });
-      f.text(r.x + 10, y + 2, truncate(a.kinds?.length ? `always asks: ${kindsText(a)}${a.reason ? ` · ${a.reason}` : ''}` : a.reason || '', r.w - 13), { ...st, fg: sel ? st.fg : C(a.kinds?.length ? t.warn : t.dim) });
+      const viaPrefix = a.via ? `via ${viaLabel(a)} · ` : '';
+      const reasonTxt = a.kinds?.length ? `always asks: ${kindsText(a)}${a.reason ? ` · ${a.reason}` : ''}` : a.reason || '';
+      f.text(r.x + 10, y + 2, truncate(`${viaPrefix}${reasonTxt}`, r.w - 13), { ...st, fg: sel ? st.fg : C(a.kinds?.length ? t.warn : t.dim) });
     } else {
       const tk = it.tk;
       f.line(r.x + 10, y, [{ text: agent?.name ?? 'Unknown bot', style: { ...st, bold: true } }, { text: `  needs you in the browser`, style: { ...st, fg: sel ? st.fg : C(t.warn) } }], r.w - 13);
@@ -419,7 +421,10 @@ function chatsOverlay(f: Frame, m: Model, o: Extract<Overlay, { kind: 'chats' }>
   const list = o.items ?? chatsForAgent(m, o.agentId);
   const r = overlayRect(m, 86, Math.min(m.rows - 2, Math.max(10, list.length + 6)));
   const title = `Chats · ${bot?.name ?? 'Bot'}${o.showArchived ? ' (all + archived)' : ''}`;
-  const footer = r.w >= 72 ? 'enter open · n new · r rename · a archive · d delete · A archived · esc' : 'enter · n new · r ren · a arch · d del · A all · esc';
+  const selItem = list[Math.min(o.idx, Math.max(0, list.length - 1))];
+  const footer = selItem?.main
+    ? (r.w >= 78 ? 'enter open · n new · A archived · esc (main protected)' : 'enter · n new · A all · esc (main)')
+    : (r.w >= 78 ? 'enter open · n new · r rename · a archive · d delete · A archived · esc' : 'enter · n new · r ren · a arch · d del · A all · esc');
   const bg = panel(f, m, r, truncate(title, r.w - 6), footer, t.accent);
   const inner = r.w - 6;
   if (o.error) { f.text(r.x + 3, r.y + 1, truncate(o.error, inner), { fg: C(t.err), bg }); }
@@ -438,8 +443,9 @@ function chatsOverlay(f: Frame, m: Model, o: Extract<Overlay, { kind: 'chats' }>
     f.fill({ x: r.x + 1, y, w: r.w - 2, h: 1 }, st);
     const isCurrent = c.id === activeId;
     const taskCount = activeTasksForThread(m, c.threadId).length;
-    const isRunning = m.running.has(c.threadId) || c.running || taskCount > 0;
+    const isRunning = m.running.has(c.threadId) || taskCount > 0;
     const sp = isRunning ? `${(A ? SPINNER_ASCII : SPINNER)[m.frame % (A ? 4 : 10)]} ` : '';
+    const cursor = sel ? (A ? '> ' : '▸ ') : '  ';
     const lead = isCurrent ? (A ? '* ' : '● ') : '  ';
     const badgesTxt: string[] = [];
     if (c.main) badgesTxt.push('main');
@@ -449,6 +455,7 @@ function chatsOverlay(f: Frame, m: Model, o: Extract<Overlay, { kind: 'chats' }>
     if (right) f.text(r.x + r.w - width(right) - 3, y, right, { ...st, fg: sel ? st.fg : C(t.faint) });
     const leftBudget = Math.max(10, inner - (right ? width(right) + 2 : 0));
     const left: Line = [
+      { text: cursor, style: { ...st, fg: sel ? st.fg : C(t.dim), bold: sel } },
       { text: lead, style: { ...st, fg: sel ? st.fg : C(t.accent), bold: isCurrent } },
       ...(sp ? [{ text: sp, style: { ...st, fg: sel ? st.fg : C(t.running) } }] : []),
       { text: c.title || 'Untitled chat', style: { ...st, bold: sel || isCurrent, fg: sel ? st.fg : C(c.archived ? t.dim : t.strong) } },
@@ -470,7 +477,7 @@ function chatTasksOverlay(f: Frame, m: Model, o: Extract<Overlay, { kind: 'chat-
     const d = o.detail;
     const tk = d.task;
     const title = `Task #${tk.taskNumber} · ${tk.title}`;
-    const footer = r.w >= 66 ? '↑↓ scroll · s steer · x cancel · r refresh · esc list · q close' : '↑↓ · s steer · x cancel · esc list';
+    const footer = r.w >= 70 ? '↑↓ scroll · s steer · x cancel · r refresh · esc list · q close' : '↑↓ · s steer · x cancel · esc list';
     const bg = panel(f, m, r, truncate(title, r.w - 6), footer, isActiveTaskStatus(tk.status) ? t.running : tk.status === 'error' ? t.err : t.accent2);
     const lines: Line[] = [];
     const statusText = tk.awaitingHuman !== 'none' ? `${tk.status} (needs ${tk.awaitingHuman})` : tk.status;
@@ -500,25 +507,33 @@ function chatTasksOverlay(f: Frame, m: Model, o: Extract<Overlay, { kind: 'chat-
       for (const l of wrap([{ text: names, style: { fg: C(t.dim), bg } }], inner)) lines.push(l);
     }
     lines.push([]);
-    lines.push([{ text: `Live transcript (${d.messages.length} msgs)`, style: { fg: C(t.accent), bold: true, bg } }]);
-    if (!d.messages.length) {
+    const visibleMsgs: { who: string; body: string; isTool: boolean }[] = [];
+    for (const msg of d.messages.slice(-24)) {
+      const who = msg.role === 'user' ? 'Task brief' : msg.role === 'tool' ? `tool:${msg.name ?? 'tool'}` : (bot?.name ?? 'Bot');
+      let body = (msg.content || (msg.meta?.streaming ? 'streaming…' : '')).replace(/\s+/g, ' ').trim();
+      if (!body && msg.role === 'tool') {
+        body = `${toolSummary(msg.name ?? 'tool', msg.meta?.args)} [${msg.meta?.status ?? 'running'}]`;
+      }
+      if (!body) continue;
+      visibleMsgs.push({ who, body, isTool: msg.role === 'tool' });
+    }
+    lines.push([{ text: `Live transcript (${visibleMsgs.length} msgs)`, style: { fg: C(t.accent), bold: true, bg } }]);
+    if (!visibleMsgs.length) {
       lines.push([{ text: 'No messages yet.', style: { fg: C(t.dim), bg } }]);
     } else {
-      for (const msg of d.messages.slice(-24)) {
-        const who = msg.role === 'user' ? 'Task brief' : msg.role === 'tool' ? `tool:${msg.name ?? 'tool'}` : (bot?.name ?? 'Bot');
-        const body = (msg.content || (msg.meta?.streaming ? 'streaming…' : '')).replace(/\s+/g, ' ').trim();
-        if (!body) continue;
-        lines.push([{ text: `${who}: `, style: { fg: C(msg.role === 'tool' ? t.accent2 : t.strong), bold: true, bg } }, { text: truncate(body, Math.max(10, inner - width(who) - 2)), style: { fg: C(t.fg), bg } }]);
+      for (const mItem of visibleMsgs) {
+        lines.push([{ text: `${mItem.who}: `, style: { fg: C(mItem.isTool ? t.accent2 : t.strong), bold: true, bg } }, { text: truncate(mItem.body, Math.max(10, inner - width(mItem.who) - 2)), style: { fg: C(t.fg), bg } }]);
       }
     }
     const h = Math.max(1, r.h - 4);
     const s = Math.max(0, Math.min(o.detailScroll, Math.max(0, lines.length - h)));
     o.detailScroll = s;
     for (let i = 0; i < h && s + i < lines.length; i++) f.line(r.x + 3, r.y + 2 + i, clipLine(lines[s + i], inner), inner, { bg });
+    if (lines.length > h) f.text(r.x + r.w - 10, r.y, ` ${Math.round(((s + h) / lines.length) * 100)}% `, { fg: C(t.dim), bg });
     return;
   }
 
-  const list = tasksForThread(m, o.threadId);
+  const list = sortedTasksForThread(m, o.threadId);
   const title = `Parallel tasks · ${bot?.name ?? 'Bot'} (${list.length})`;
   const footer = r.w >= 64 ? 'enter inspect · s steer · x cancel · r refresh · esc close' : 'enter · s steer · x cancel · esc';
   const bg = panel(f, m, r, truncate(title, r.w - 6), footer, t.accent2);
@@ -556,7 +571,9 @@ function chatTasksOverlay(f: Frame, m: Model, o: Extract<Overlay, { kind: 'chat-
     f.text(r.x + r.w - width(right) - 3, y, right, { ...st, fg: sel ? st.fg : C(t.faint) });
     const leftBudget = Math.max(10, inner - width(right) - 2);
     const folder = workspaceShortLabel(tk.workspaceDir);
+    const cursor = sel ? (A ? '> ' : '▸ ') : '  ';
     const left: Line = [
+      { text: cursor, style: { ...st, fg: sel ? st.fg : C(t.dim), bold: sel } },
       { text: `${glyph} `, style: { ...st, fg: sel ? st.fg : C(col) } },
       { text: `#${tk.taskNumber} `, style: { ...st, bold: true } },
       { text: tk.title, style: { ...st, bold: sel } },

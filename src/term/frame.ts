@@ -1,5 +1,5 @@
 import type { Line, Style } from './style.js';
-import { graphemes, gwidth } from './width.js';
+import { graphemes, gwidth, sanitizeInline } from './width.js';
 
 /** One terminal cell. A wide grapheme occupies its cell plus a following `cont` cell. */
 export interface Cell { ch: string; style: Style; cont?: boolean }
@@ -43,7 +43,7 @@ export class Frame {
    */
   text(x: number, y: number, s: string, style: Style = EMPTY, maxW = this.cols - x): number {
     let col = 0;
-    for (const g of graphemes(s)) {
+    for (const g of graphemes(sanitizeInline(s))) {
       const w = gwidth(g);
       if (w === 0) continue;
       if (col + w > maxW) break;

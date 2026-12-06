@@ -113,7 +113,7 @@ exports[`render snapshots > bot list only (nothing open) 1`] = `
 │                                        │                                                                             │
 │                                        │                                                                             │
 │                                        │                                                                             │
-│ enter open · / filter · n new · p pin · s section · ^g attach pane · ^k commands · ? help                            │
+│ enter open · / filter · n new · p pin · s section · c chats · ^g attach pane · ^k commands · ? help                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 

@@ -38,8 +38,8 @@ export type Overlay =
   | { kind: 'rooms'; idx: number; rooms: Room[] | null; room: { view: RoomView; input: Editor; scroll: number } | null; error?: string }
   | { kind: 'usage'; data: Usage | null; error?: string; idx: number; metric?: 'usd' | 'tokens'; days?: number }
   | { kind: 'chains'; idx: number; chains: Chain[] | null; chain: { id: string; messages: AgentMessage[] } | null; nodeIdx: number; error?: string }
-  | { kind: 'chats'; agentId: string; idx: number; showArchived: boolean; items: ChatSummary[] | null; loading: boolean; error?: string }
-  | { kind: 'chat-tasks'; agentId: string; threadId: string; chatId: string; idx: number; detail: ChatTaskDetail | null; detailLoading: boolean; detailScroll: number; error?: string };
+  | { kind: 'chats'; agentId: string; idx: number; showArchived: boolean; items: ChatSummary[] | null; loading: boolean; error?: string; reqId?: number }
+  | { kind: 'chat-tasks'; agentId: string; threadId: string; chatId: string; idx: number; detail: ChatTaskDetail | null; detailLoading: boolean; detailScroll: number; error?: string; detailReqId?: number; activeDetailTaskId?: string | null };
 
 /** The in-terminal live browser (watch, or control during a takeover). See src/browser/. */
 export interface BrowserView {

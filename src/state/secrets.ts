@@ -5,7 +5,7 @@
  */
 import { ApiError } from '../api/client.js';
 import type { SecretRequest } from '../api/types.js';
-import { activeThread, type Model } from './model.js';
+import { activeThread, thread, type Model } from './model.js';
 import { viaLabel } from '../ui/badges.js';
 import { cardContextParts } from './chats.js';
 import { errText, field, form, run, toast, type Ctx } from './update.js';
@@ -40,8 +40,7 @@ export function pendingSecretForOpen(m: Model): SecretRequest | null {
   return m.secrets.find((r) =>
     r.agentId === m.openId &&
     !m.dismissedSecrets.has(r.id) &&
-    (!r.parentThreadId || r.parentThreadId === th) &&
-    (!r.threadId || r.threadId === th || r.parentThreadId === th || (!r.threadId.startsWith('chat:') && !r.threadId.startsWith('ptask:')))
+    (r.parentThreadId ? r.parentThreadId === th : (r.threadId ? r.threadId === th : th === thread(m.openId!)))
   ) ?? null;
 }
 
@@ -75,9 +74,9 @@ export function declineSecret(m: Model, r: SecretRequest, ctx: Ctx) {
   });
 }
 
-/** `S` anywhere: the oldest request, whichever bot asked. */
+/** `S` anywhere: the open chat's request first, then open bot's, else the oldest request. */
 export function answerFirstSecret(m: Model, ctx: Ctx) {
-  const r = (m.openId ? m.secrets.find((x) => x.agentId === m.openId) : undefined) ?? m.secrets[0];
+  const r = pendingSecretForOpen(m) ?? (m.openId ? m.secrets.find((x) => x.agentId === m.openId) : undefined) ?? m.secrets[0];
   if (!r) { toast(m, 'No bot is waiting for a secret.', 'info'); return; }
   answerSecret(m, r, ctx);
 }

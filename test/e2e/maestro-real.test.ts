@@ -39,9 +39,9 @@ run('e2e (real Maestro): contract', () => {
       await t.p.keys(KEYS.esc);
       await t.p.type('C');
       await t.p.waitFor('Bot chains');
-      await t.p.waitFor('please check the numbers', 10_000);
+      await t.p.waitFor(/1 msg ·/, 10_000);
       await t.p.keys(KEYS.enter);
-      await t.p.waitFor('Bot chain');
+      await t.p.waitFor('Ana → Bo', 10_000);
       const s = t.p.screen();
       expect(s).toContain('Ana → Bo'); expect(s).toContain('urgent');
       // work thread: the target's own thread, read through /api/threads/:id/messages
@@ -86,6 +86,7 @@ run('e2e (real Maestro): contract', () => {
       await t.say('run: echo second');
       await t.p.waitFor('Approval needed', 15_000);
       await t.p.type('A');
+      await t.p.waitFor(/Allowed for Ana from now on/, 15_000);
       await t.p.waitFor('second', 15_000);
       const rules = await t.srv.api<any[]>('GET', '/api/approvals/rules');
       expect(rules.some((r) => r.effect === 'allow')).toBe(true);
@@ -155,7 +156,7 @@ run('e2e (real Maestro): secrets, rooms, usage, onboarding', () => {
       await t.p.type('M');
       await t.p.waitFor('Planning', 10_000);
       await t.p.keys(KEYS.enter);
-      await t.p.waitFor(/enter send/);
+      await t.p.waitFor('Message the group', 10_000);
       await t.p.type('@Ana what is 2+2'); await t.p.keys(KEYS.enter);
       await t.p.waitFor('what is 2+2', 10_000);
       await t.p.waitFor(/Ana\s+\d?\d:\d\d/, 20_000);
@@ -173,7 +174,7 @@ run('e2e (real Maestro): secrets, rooms, usage, onboarding', () => {
       await t.p.waitFor(/paused/, 10_000);
       expect((await t.srv.api<{ bots: string[] }>('GET', '/api/pause')).bots).toContain(t.ana);
       await t.p.type('U');
-      await t.p.waitFor('Usage', 10_000);
+      await t.p.waitFor(/Today\s+\S+ tokens/, 10_000);
       expect(t.p.screen()).toMatch(/Today\s+\S+ tokens/);
       await t.p.type('c');
       await t.p.waitFor('Caps for');

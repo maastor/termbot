@@ -37,7 +37,11 @@ export function detectApprovals(m: Model, ctx: Ctx, env: NodeJS.ProcessEnv = pro
 export function loadPolicy(m: Model, ctx: Ctx, agentId: string) {
   if (!m.features.approvalPolicy) return;
   const th = activeThread(m, agentId) ?? thread(agentId);
-  run(ctx, ctx.api.approvalPolicy(agentId, th), (m, p) => { const l = p?.effective?.label; if (l) m.policy[agentId] = l; }, () => {});
+  run(ctx, ctx.api.approvalPolicy(agentId, th), (m, p) => {
+    if ((activeThread(m, agentId) ?? thread(agentId)) !== th) return;
+    const l = p?.effective?.label;
+    if (l) m.policy[agentId] = l;
+  }, () => {});
 }
 export const policyLine = (m: Model, agentId: string | null | undefined): string | null => (m.features.approvalPolicy && agentId ? m.policy[agentId] ?? null : null);
 

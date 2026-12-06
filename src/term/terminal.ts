@@ -43,4 +43,4 @@ export function passthrough(seq: string, tmux: boolean): string {
   return tmux ? `\x1bPtmux;${seq.replace(/\x1b/g, '\x1b\x1b')}\x1b\\` : seq;
 }
 export const osc52 = (text: string) => `\x1b]52;c;${Buffer.from(text, 'utf8').toString('base64')}\x07`;
-export const osc9 = (text: string) => `\x1b]9;${text.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 200)}\x07`;
+export const osc9 = (text: string) => `\x1b]9;${text.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, 200)}\x07`;

@@ -7,7 +7,7 @@ import type { Key } from '../term/input.js';
 import { activeThread, chatIdFromThread, MAIN_CHAT_ID, selectedChatId, threadForChat, type Model, type Overlay } from './model.js';
 import { ed } from './editor.js';
 import { loadPolicy } from './approvals.js';
-import { agentById, confirm, errText, field, form, loadRun, loadThread, run, toast, type Ctx } from './update.js';
+import { agentById, confirm, errText, field, form, loadRun, loadThread, markRead, run, toast, type Ctx } from './update.js';
 
 export const MULTIPLE_CHATS_FLAG = 'multiple-chats';
 export const PARALLEL_TASKS_FLAG = 'parallel-tasks';
@@ -67,6 +67,12 @@ export function loadAgentChats(m: Model, agentId: string, ctx: Ctx) {
   }, () => {});
 }
 
+export function pruneRoutesForThread(m: Model, threadId: string) {
+  const msgs = m.threads[threadId]?.messages;
+  if (!msgs) return;
+  for (const msg of msgs) delete m.routes[msg.id];
+}
+
 /** If a selected non-main chat disappeared or was archived, fall back cleanly to Main chat. */
 function reconcileSelectedChats(m: Model, ctx: Ctx, onlyAgentId?: string) {
   const ids = onlyAgentId ? [onlyAgentId] : Object.keys(m.local.selectedChat);
@@ -77,12 +83,27 @@ function reconcileSelectedChats(m: Model, ctx: Ctx, onlyAgentId?: string) {
     const list = m.chats[agentId];
     if (!list) continue;
     if (!list.some((c) => c.id === cid)) {
+      const oldTh = threadForChat(agentId, cid);
+      const mainTh = threadForChat(agentId, MAIN_CHAT_ID);
+      pruneRoutesForThread(m, oldTh);
+      delete m.threads[oldTh];
+      delete m.chat[oldTh];
+      delete m.drafts[oldTh];
+      delete m.chatTasks[oldTh];
+      for (let i = m.overlays.length - 1; i >= 0; i--) {
+        const o = m.overlays[i];
+        if (o.kind === 'chat-tasks' && o.threadId === oldTh) m.overlays.splice(i, 1);
+      }
       delete m.local.selectedChat[agentId];
       changed = true;
       if (m.openId === agentId) {
-        const th = threadForChat(agentId, MAIN_CHAT_ID);
-        if (!m.threads[th]?.loaded) loadThread(m, agentId, ctx, MAIN_CHAT_ID);
+        m.input = ed(m.drafts[mainTh] ?? '');
+        m.histIdx = null;
+        m.attachments = [];
+        if (!m.threads[mainTh]?.loaded) loadThread(m, agentId, ctx, MAIN_CHAT_ID);
         if (m.features.parallelTasks) loadThreadTasks(m, agentId, MAIN_CHAT_ID, ctx);
+        loadRun(m, agentId, ctx);
+        loadPolicy(m, ctx, agentId);
       }
     }
   }
@@ -141,12 +162,23 @@ export function agentActiveTaskCount(m: Model, agentId: string): number {
   return n;
 }
 
+export function compareActiveTasks(a: ChatTask, b: ChatTask): number {
+  return (a.awaitingHuman !== 'none' ? 0 : 1) - (b.awaitingHuman !== 'none' ? 0 : 1) || a.taskNumber - b.taskNumber;
+}
+
+export function sortedTasksForThread(m: Model, threadId: string | null | undefined): ChatTask[] {
+  const list = tasksForThread(m, threadId);
+  const active = list.filter((t) => isActiveTaskStatus(t.status)).sort(compareActiveTasks);
+  const inactive = list.filter((t) => !isActiveTaskStatus(t.status)).sort((a, b) => a.taskNumber - b.taskNumber);
+  return [...active, ...inactive];
+}
+
 export function agentRunningChatsCount(m: Model, agentId: string): number {
   const runningThreads = new Set<string>();
   const mainTh = threadForChat(agentId, MAIN_CHAT_ID);
   if (m.running.has(mainTh)) runningThreads.add(mainTh);
   for (const c of m.chats[agentId] ?? []) {
-    if (m.running.has(c.threadId) || c.running) runningThreads.add(c.threadId);
+    if (m.running.has(c.threadId)) runningThreads.add(c.threadId);
   }
   for (const list of Object.values(m.chatTasks)) {
     for (const t of list) if (t.agentId === agentId && isActiveTaskStatus(t.status)) runningThreads.add(t.parentThreadId);
@@ -282,6 +314,7 @@ export function switchChat(m: Model, agentId: string, chatId: string, ctx: Ctx, 
   m.botCursor = agentId;
   m.view = 'chat';
   m.local.lastOpen = agentId;
+  markRead(m, agentId);
   if (prevThread !== nextThread) {
     m.input = ed(m.drafts[nextThread] ?? '');
     m.histIdx = null;
@@ -298,12 +331,16 @@ export function switchChat(m: Model, agentId: string, chatId: string, ctx: Ctx, 
   ctx.persist();
 }
 
+function targetChatAgentId(m: Model): string | null {
+  return m.focus === 'bots' ? m.botCursor ?? m.openId : m.openId ?? m.botCursor;
+}
+
 export function cycleChat(m: Model, dir: 1 | -1, ctx: Ctx) {
   if (!m.features.multipleChats) {
     toast(m, 'Multiple chats need a newer Maestro.', 'info');
     return;
   }
-  const agentId = m.openId ?? m.botCursor;
+  const agentId = targetChatAgentId(m);
   if (!agentId) { toast(m, 'Open a bot first.', 'info'); return; }
   const list = chatsForAgent(m, agentId).filter((c) => !c.archived);
   if (list.length <= 1) {
@@ -326,18 +363,23 @@ function refreshChatsOverlayIfOpen(m: Model, agentId: string, ctx: Ctx) {
 }
 
 function reloadChatsOverlay(m: Model, o: Extract<Overlay, { kind: 'chats' }>, ctx: Ctx) {
+  const reqId = (o.reqId ?? 0) + 1;
+  o.reqId = reqId;
+  const wantArchived = o.showArchived;
   o.loading = true;
   o.error = undefined;
-  const archived = o.showArchived ? 'yes' : 'no';
+  const archived = wantArchived ? 'yes' : 'no';
   run(ctx, ctx.api.agentChats(o.agentId, archived), (m, list) => {
+    if (o.reqId !== reqId || !m.overlays.includes(o)) return;
     o.loading = false;
     const rows = Array.isArray(list) ? list : [];
     o.items = rows;
-    if (!o.showArchived) m.chats[o.agentId] = rows;
+    if (!wantArchived) m.chats[o.agentId] = rows;
     const curId = selectedChatId(m, o.agentId);
     const keepIdx = o.idx < rows.length ? o.idx : rows.findIndex((c) => c.id === curId);
     o.idx = Math.max(0, Math.min(keepIdx >= 0 ? keepIdx : 0, Math.max(0, rows.length - 1)));
   }, (_m, e) => {
+    if (o.reqId !== reqId || !m.overlays.includes(o)) return;
     o.loading = false;
     o.error = errText(e);
   });
@@ -348,7 +390,7 @@ export function openChatsOverlay(m: Model, ctx: Ctx) {
     toast(m, 'Multiple chats need a newer Maestro.', 'info');
     return;
   }
-  const agentId = m.openId ?? m.botCursor;
+  const agentId = targetChatAgentId(m);
   if (!agentId) { toast(m, 'Open a bot first.', 'info'); return; }
   const cached = m.chats[agentId] ?? null;
   const curId = selectedChatId(m, agentId);
@@ -425,7 +467,6 @@ export function chatsOverlayKey(m: Model, o: Extract<Overlay, { kind: 'chats' }>
         if (m.chats[o.agentId]) m.chats[o.agentId] = m.chats[o.agentId].map((c) => (c.id === updated.id ? { ...c, ...updated } : c));
         toast(m, `Renamed to "${updated.title}".`, 'ok');
         loadAgentChats(m, o.agentId, ctx);
-        reloadChatsOverlay(m, o, ctx);
       });
     }, 'rename');
     return;
@@ -442,7 +483,6 @@ export function chatsOverlayKey(m: Model, o: Extract<Overlay, { kind: 'chats' }>
         switchChat(m, o.agentId, MAIN_CHAT_ID, ctx, false);
       }
       loadAgentChats(m, o.agentId, ctx);
-      reloadChatsOverlay(m, o, ctx);
     });
     return;
   }
@@ -453,6 +493,7 @@ export function chatsOverlayKey(m: Model, o: Extract<Overlay, { kind: 'chats' }>
     }
     confirm(m, `Delete chat "${sel.title}"?`, 'Stops any running work and permanently deletes its messages on the server.', () => {
       run(ctx, ctx.api.deleteChat(o.agentId, sel.id), (m) => {
+        pruneRoutesForThread(m, sel.threadId);
         delete m.threads[sel.threadId];
         delete m.chat[sel.threadId];
         delete m.drafts[sel.threadId];
@@ -462,7 +503,6 @@ export function chatsOverlayKey(m: Model, o: Extract<Overlay, { kind: 'chats' }>
         }
         toast(m, `Deleted "${sel.title}".`, 'ok');
         loadAgentChats(m, o.agentId, ctx);
-        reloadChatsOverlay(m, o, ctx);
       });
     }, true);
     return;
@@ -472,13 +512,18 @@ export function chatsOverlayKey(m: Model, o: Extract<Overlay, { kind: 'chats' }>
 // ---- Chat Tasks overlay (`t` / `/tasks`) -------------------------------------------------------------
 
 export function loadTaskDetail(m: Model, o: Extract<Overlay, { kind: 'chat-tasks' }>, taskId: string, ctx: Ctx) {
+  const reqId = (o.detailReqId ?? 0) + 1;
+  o.detailReqId = reqId;
+  o.activeDetailTaskId = taskId;
   o.detailLoading = true;
   o.error = undefined;
   run(ctx, ctx.api.chatTaskDetail(o.agentId, o.chatId, taskId), (m, detail) => {
+    if (o.detailReqId !== reqId || o.activeDetailTaskId !== taskId || !m.overlays.includes(o)) return;
     o.detailLoading = false;
     o.detail = detail;
     upsertChatTask(m, detail.task);
   }, (_m, e) => {
+    if (o.detailReqId !== reqId || o.activeDetailTaskId !== taskId || !m.overlays.includes(o)) return;
     o.detailLoading = false;
     o.error = errText(e);
   });
@@ -489,11 +534,11 @@ export function openChatTasksOverlay(m: Model, ctx: Ctx, initialTaskId?: string)
     toast(m, 'Parallel tasks need a newer Maestro.', 'info');
     return;
   }
-  const agentId = m.openId ?? m.botCursor;
+  const agentId = targetChatAgentId(m);
   if (!agentId) { toast(m, 'Open a bot first.', 'info'); return; }
   const chatId = selectedChatId(m, agentId);
   const threadId = threadForChat(agentId, chatId);
-  const list = tasksForThread(m, threadId);
+  const list = sortedTasksForThread(m, threadId);
   const initialIdx = initialTaskId ? Math.max(0, list.findIndex((t) => t.id === initialTaskId)) : Math.max(0, list.findIndex((t) => isActiveTaskStatus(t.status)));
   const o: Extract<Overlay, { kind: 'chat-tasks' }> = {
     kind: 'chat-tasks',
@@ -504,6 +549,7 @@ export function openChatTasksOverlay(m: Model, ctx: Ctx, initialTaskId?: string)
     detail: null,
     detailLoading: false,
     detailScroll: 0,
+    activeDetailTaskId: null,
   };
   m.overlays.push(o);
   loadThreadTasks(m, agentId, chatId, ctx);
@@ -537,13 +583,21 @@ function openSteerForm(m: Model, o: Extract<Overlay, { kind: 'chat-tasks' }>, ta
 }
 
 export function chatTasksOverlayKey(m: Model, o: Extract<Overlay, { kind: 'chat-tasks' }>, k: Key, ctx: Ctx, close: () => void) {
-  const list = tasksForThread(m, o.threadId);
+  const list = sortedTasksForThread(m, o.threadId);
   const sel = o.detail?.task ?? list[Math.min(o.idx, Math.max(0, list.length - 1))];
   if (k.id === 'q') { close(); return; }
 
   if (o.detail) {
     const page = Math.max(4, m.rows - 8);
-    if (k.id === 'escape' || k.id === 'backspace') { o.detail = null; o.detailScroll = 0; o.error = undefined; return; }
+    if (k.id === 'escape' || k.id === 'backspace') {
+      o.detail = null;
+      o.activeDetailTaskId = null;
+      o.detailLoading = false;
+      o.detailReqId = (o.detailReqId ?? 0) + 1;
+      o.detailScroll = 0;
+      o.error = undefined;
+      return;
+    }
     if (k.id === 'down' || k.id === 'j') { o.detailScroll++; return; }
     if (k.id === 'up' || k.id === 'k') { o.detailScroll = Math.max(0, o.detailScroll - 1); return; }
     if (k.id === 'pagedown' || k.id === 'space') { o.detailScroll += page; return; }
@@ -555,11 +609,13 @@ export function chatTasksOverlayKey(m: Model, o: Extract<Overlay, { kind: 'chat-
     if (k.id === 'x') {
       const tk = o.detail.task;
       if (!isActiveTaskStatus(tk.status)) { toast(m, `Task #${tk.taskNumber} is already ${tk.status}.`, 'info'); return; }
-      run(ctx, ctx.api.cancelChatTask(o.agentId, o.chatId, tk.id), (m, res) => {
-        if (res?.task) upsertChatTask(m, res.task);
-        toast(m, `Cancelled #${tk.taskNumber}.`, 'info');
-        loadTaskDetail(m, o, tk.id, ctx);
-      });
+      confirm(m, `Cancel Task #${tk.taskNumber}?`, `Stop "${tk.title}" now?`, () => {
+        run(ctx, ctx.api.cancelChatTask(o.agentId, o.chatId, tk.id), (m, res) => {
+          if (res?.task) upsertChatTask(m, res.task);
+          toast(m, `Cancelled #${tk.taskNumber}.`, 'info');
+          if (o.detail?.task.id === tk.id) loadTaskDetail(m, o, tk.id, ctx);
+        });
+      }, true);
       return;
     }
     return;
@@ -574,11 +630,14 @@ export function chatTasksOverlayKey(m: Model, o: Extract<Overlay, { kind: 'chat-
   if (k.id === 'enter' && sel) { o.detailScroll = 0; loadTaskDetail(m, o, sel.id, ctx); return; }
   if (k.id === 's' && sel) { openSteerForm(m, o, sel, ctx); return; }
   if (k.id === 'x' && sel) {
-    if (!isActiveTaskStatus(sel.status)) { toast(m, `Task #${sel.taskNumber} is already ${sel.status}.`, 'info'); return; }
-    run(ctx, ctx.api.cancelChatTask(o.agentId, o.chatId, sel.id), (m, res) => {
-      if (res?.task) upsertChatTask(m, res.task);
-      toast(m, `Cancelled #${sel.taskNumber}.`, 'info');
-    });
+    const tk = sel;
+    if (!isActiveTaskStatus(tk.status)) { toast(m, `Task #${tk.taskNumber} is already ${tk.status}.`, 'info'); return; }
+    confirm(m, `Cancel Task #${tk.taskNumber}?`, `Stop "${tk.title}" now?`, () => {
+      run(ctx, ctx.api.cancelChatTask(o.agentId, o.chatId, tk.id), (m, res) => {
+        if (res?.task) upsertChatTask(m, res.task);
+        toast(m, `Cancelled #${tk.taskNumber}.`, 'info');
+      });
+    }, true);
     return;
   }
 }

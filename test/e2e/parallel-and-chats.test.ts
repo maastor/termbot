@@ -99,7 +99,7 @@ run('e2e (real Maestro): Multiple Chats + Smart Parallel Tasks', () => {
       await t.p.type('a');
       await t.p.waitFor(/Archived "Lisbon 2026"/, 10_000);
       await t.p.type('A');
-      await t.p.waitFor('Lisbon 2026', 10_000);
+      await t.p.waitFor('[archived]', 10_000);
       await t.p.keys(KEYS.down);
       await t.p.type('a');
       await t.p.waitFor(/Unarchived "Lisbon 2026"/, 10_000);

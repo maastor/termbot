@@ -44,7 +44,7 @@ export const KEYMAP: Binding[] = [
   { ctx: 'bots', keys: ['p'], label: 'p', desc: 'Pin / unpin', action: 'pin', hint: 4 },
   { ctx: 'bots', keys: ['*'], label: '*', desc: 'Make primary (★)', action: 'primary' },
   { ctx: 'bots', keys: ['s'], label: 's', desc: 'Move to section', action: 'section', hint: 5 },
-  { ctx: 'bots', keys: ['c'], label: 'c', desc: 'Chats (switch, new, rename, archive, delete)', action: 'chats' },
+  { ctx: 'bots', keys: ['c'], label: 'c', desc: 'Chats (switch, new, rename, archive, delete)', action: 'chats', hint: 6 },
   { ctx: 'bots', keys: ['[', '{'], label: '[ ]', desc: 'Previous / next chat', action: 'prev-chat' },
   { ctx: 'bots', keys: [']', '}'], label: '', desc: '', action: 'next-chat' },
   { ctx: 'bots', keys: ['t'], label: 't', desc: 'Parallel tasks for this chat', action: 'chat-tasks' },
@@ -70,7 +70,7 @@ export const KEYMAP: Binding[] = [
   { ctx: 'chat', keys: ['i', 'a'], label: 'i', desc: 'Type a message', action: 'focus-input' },
   { ctx: 'chat', keys: ['R'], label: 'R', desc: 'Retry last message', action: 'retry' },
   { ctx: 'chat', keys: ['m'], label: 'm', desc: 'Model, context window and effort for this bot', action: 'run-settings' },
-  { ctx: 'chat', keys: ['c'], label: 'c', desc: 'Chats (switch, new, rename, archive, delete)', action: 'chats' },
+  { ctx: 'chat', keys: ['c'], label: 'c', desc: 'Chats (switch, new, rename, archive, delete)', action: 'chats', hint: 7 },
   { ctx: 'chat', keys: ['{'], label: '{ }', desc: 'Previous / next chat', action: 'prev-chat' },
   { ctx: 'chat', keys: ['}'], label: '', desc: '', action: 'next-chat' },
   { ctx: 'chat', keys: ['t'], label: 't', desc: 'Parallel tasks for this chat', action: 'chat-tasks' },
@@ -168,7 +168,7 @@ export function hints(ctx: KeyCtx, view?: View): { key: string; desc: string }[]
 
 const SHORT: Partial<Record<Action, string>> = {
   escape: 'bots', 'attach-pane': 'attach pane', 'run-code': 'run code', pager: 'pager', editor: 'editor', palette: 'commands', help: 'help',
-  open: 'open', filter: 'filter', 'new-agent': 'new', pin: 'pin', section: 'section', 'prev-block': 'select', 'toggle-block': 'expand', 'copy-block': 'copy',
+  open: 'open', filter: 'filter', 'new-agent': 'new', pin: 'pin', section: 'section', chats: 'chats', 'prev-block': 'select', 'toggle-block': 'expand', 'copy-block': 'copy',
   'attach-file': 'image', approve: 'approve', deny: 'deny', later: 'later', 'panel-new': 'new', 'panel-edit': 'edit', 'panel-delete': 'delete',
   'panel-triggers': 'triggers', 'panel-run': 'run now', 'panel-toggle': 'on/off', 'panel-cancel': 'cancel', 'panel-up-dir': 'up', 'panel-provider': 'provider', 'panel-model': 'model', 'panel-key': 'api key',
 };
