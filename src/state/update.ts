@@ -1,5 +1,5 @@
 import type { Api } from '../api/client.js';
-import { CONTEXT_CHOICES, emptyRun, fetchRun, layerOf, threadLlmPath, tokens, type RunInfo } from './runsettings.js';
+import { CONTEXT_CHOICES, emptyRun, fetchRun, layerOf, sourceLabel, threadLlmPath, tokens, type RunInfo } from './runsettings.js';
 import { ApiError, cmpVersion, MIN_SERVER } from '../api/client.js';
 import type { StreamStatus } from '../api/events.js';
 import { MEMORY_TYPES, type Agent, type AppEvent, type Hello, type IdentityFile, type MemoryType, type Message } from '../api/types.js';
@@ -9,11 +9,11 @@ import { key as mkKey, printable, type InputEvent, type Key } from '../term/inpu
 import type { Caps } from '../term/caps.js';
 import { isMaestroHealth } from '../discover.js';
 import { BOTS_PAD, botsLayout, layout, pinnedAgents, sectionNames, TILE_H } from '../ui/layout.js';
-import { panelItems } from '../ui/panels.js';
+import { clampPanelIdx, panelItems, stepPanelIdx } from '../ui/panels.js';
 import { previewOf } from '../ui/format.js';
 import { themeByName, THEMES } from '../ui/theme.js';
 import { visible } from '../ui/transcript.js';
-import { chatGeom, keyCtx, pendingForOpen, transcriptOf } from '../ui/view.js';
+import { chatGeom, keyCtx, pendingForOpen, transcriptOf, view } from '../ui/view.js';
 import { filteredCommands } from './commands.js';
 import { CARD_KEYS, detect, isOpen, onTakeoverEvent, openViewer, takeoverAction, takeoverForOpen, viewerKey, viewerMouse, viewerPaste, type TakeoverAction } from './takeover.js';
 import { detectMessaging, onBotMsgEvent, refreshPeer, openChains, cancelMessage, answerQuestion, chainsKey, isLive } from './botmsg.js';
@@ -284,6 +284,7 @@ export function loadPanel(m: Model, ctx: Ctx) {
     }
     case 'files': return run(ctx, ctx.api.workspace(m.panels.filesPath), (m, x) => { m.panels.files = x; done(m); }, fail);
     case 'settings': {
+      if (m.openId && !m.runSettings[m.openId]?.loaded) loadRun(m, m.openId, ctx);
       run(ctx, ctx.api.settings(), (m, x) => { m.panels.settings = x; }, () => {});
       return run(ctx, ctx.api.providers(), (m, x) => { m.panels.providers = x; done(m); }, fail);
     }
@@ -291,7 +292,7 @@ export function loadPanel(m: Model, ctx: Ctx) {
   }
 }
 
-function clampPanel(m: Model) { const n = panelItems(m).length; m.panels.idx = Math.max(0, Math.min(m.panels.idx, n - 1)); }
+function clampPanel(m: Model) { m.panels.idx = clampPanelIdx(panelItems(m), m.panels.idx, 1); }
 
 // ---- connection events ------------------------------------------------------------------------------------
 export function onStreamStatus(m: Model, s: StreamStatus) {
@@ -780,14 +781,20 @@ function targetAgent(m: Model): Agent | undefined { return agentById(m, m.focus 
 /** Server lists are checked at the boundary: anything that isn't an array (or { items: [] }) is empty. */
 function asList<T>(x: T): T { const v = x as unknown as { items?: unknown }; return (Array.isArray(x) ? x : Array.isArray(v?.items) ? v.items : []) as T; }
 
+function refreshRunOverlays(m: Model) {
+  for (const o of m.overlays) if (o.kind === 'picker' && o.refresh) o.refresh();
+}
+
 export function loadRun(m: Model, id: string, ctx: Ctx) {
   const thId = activeThread(m, id) ?? thread(id);
   run(ctx, fetchRun(ctx.api, id, m.runSettings[id]?.scope, thId), (m, r) => {
     if ((activeThread(m, id) ?? thread(id)) !== thId) return;
     m.runSettings[id] = r;
+    refreshRunOverlays(m);
   }, (m, e) => {
     if ((activeThread(m, id) ?? thread(id)) !== thId) return;
     m.runSettings[id] = { ...emptyRun(), loaded: true, error: errText(e) };
+    refreshRunOverlays(m);
   });
 }
 
@@ -799,22 +806,60 @@ function openOrToast(m: Model): Agent | null {
 
 const unsupported = 'needs a newer Maestro';
 
-/** The run-settings menu: Model, Context window, Effort, each disabled when the server can't do it. */
-function runMenu(m: Model, a: Agent, ctx: Ctx) {
+function runMenuContent(m: Model, a: Agent) {
   const r = m.runSettings[a.id];
-  if (!r?.loaded) { loadRun(m, a.id, ctx); toast(m, 'Loading model settings…', 'info'); return; }
-  const src = (k: string) => (r.layered && r.sources[k] ? `  (${r.sources[k]})` : '');
+  const modSrc = r.layered
+    ? sourceLabel(r.sources.model || r.sources.provider, r.cliConfigSource)
+    : (r.overrideModel ? 'this bot' : 'server default');
+  const ctxSrc = sourceLabel(r.windowSource);
+  const effSrc = r.layered ? sourceLabel(r.sources.effort, r.cliConfigSource) : '';
   const items = [
-    { label: `Model      ${r.provider && r.layered && r.provider !== r.model ? `${r.provider} · ` : ''}${r.model || '—'}${r.layered ? src('model') : r.overrideModel ? '' : '  (default)'}`, value: 'model', disabled: r.modelSupported ? undefined : unsupported },
-    { label: `Context    ${r.window ? tokens(r.window) : '—'}${r.windowSource ? `  (${r.windowSource})` : ''}`, value: 'context', disabled: r.contextSupported || r.contextPerBot ? undefined : unsupported },
-    { label: `Effort     ${r.effortSupported ? (r.effort ?? 'default') + src('effort') : '—'}`, value: 'effort', disabled: r.effortSupported ? undefined : r.layered ? r.effortNote ?? 'not supported by this model' : unsupported },
+    { label: `Model      ${r.provider && r.layered && r.provider !== r.model ? `${r.provider} · ` : ''}${r.model || '—'}${modSrc ? `  (${modSrc})` : ''}`, value: 'model', disabled: r.modelSupported ? undefined : unsupported },
+    { label: `Context    ${r.window ? tokens(r.window) : '—'}${ctxSrc ? `  (${ctxSrc})` : ''}`, value: 'context', disabled: r.contextSupported || r.contextPerBot ? undefined : unsupported },
+    { label: `Effort     ${r.effortSupported ? `${r.effort ?? 'default'}${effSrc ? `  (${effSrc})` : ''}` : '—'}`, value: 'effort', disabled: r.effortSupported ? undefined : r.layered ? r.effortNote ?? 'not supported by this model' : unsupported },
   ];
   if (r.layered) items.push({ label: `Applies to ${r.scope === 'chat' ? 'this chat only' : `${a.name} (all its chats)`}`, value: 'scope', disabled: undefined });
   const note = r.layered ? `Chat › bot › server: the nearest setting wins.${r.effortNote && r.effortSupported ? ` ${r.effortNote}.` : ''}` : 'Applies to this bot\'s chat.';
-  m.overlays.push({ kind: 'picker', title: `${a.name}: model settings`, idx: 0, note, items, pick: (v) => {
-    if (v === 'scope') { r.scope = r.scope === 'chat' ? 'agent' : 'chat'; m.overlays.pop(); return runMenu(m, a, ctx); }
-    return v === 'model' ? pickModel(m, a, ctx) : v === 'context' ? pickContext(m, a, ctx) : pickEffort(m, a, ctx);
-  } });
+  return { title: `${a.name}: model settings`, note, items };
+}
+
+/** The run-settings menu: sticky live overlay for Model, Context window, Effort, and Scope. */
+function runMenu(m: Model, a: Agent, ctx: Ctx) {
+  const r = m.runSettings[a.id];
+  if (!r?.loaded) { loadRun(m, a.id, ctx); toast(m, 'Loading model settings…', 'info'); return; }
+  const existing = m.overlays.find((o): o is Extract<Overlay, { kind: 'picker' }> => o.kind === 'picker' && o.id === 'run-settings');
+  if (existing) { existing.refresh?.(); return; }
+  const content = runMenuContent(m, a);
+  const overlay: Extract<Overlay, { kind: 'picker' }> = {
+    kind: 'picker',
+    id: 'run-settings',
+    sticky: true,
+    title: content.title,
+    note: content.note,
+    items: content.items,
+    idx: 0,
+    refresh: () => {
+      if (!m.runSettings[a.id]?.loaded) return;
+      const next = runMenuContent(m, a);
+      overlay.title = next.title;
+      overlay.note = next.note;
+      overlay.items = next.items;
+      overlay.idx = Math.max(0, Math.min(overlay.idx, next.items.length - 1));
+    },
+    pick: (v) => {
+      const cur = m.runSettings[a.id];
+      if (!cur) return;
+      if (v === 'scope') {
+        cur.scope = cur.scope === 'chat' ? 'agent' : 'chat';
+        overlay.refresh?.();
+        return;
+      }
+      if (v === 'model') pickModel(m, a, ctx);
+      else if (v === 'context') pickContext(m, a, ctx);
+      else pickEffort(m, a, ctx);
+    },
+  };
+  m.overlays.push(overlay);
 }
 
 function needRun(m: Model, a: Agent, ctx: Ctx, ok: (r: RunInfo) => boolean, what: string): RunInfo | null {
@@ -824,19 +869,69 @@ function needRun(m: Model, a: Agent, ctx: Ctx, ok: (r: RunInfo) => boolean, what
   return r;
 }
 
-function putLlm(m: Model, a: Agent, body: Record<string, unknown>, ctx: Ctx, msg: string) {
+function applyOptimisticLlm(r: RunInfo, body: Record<string, unknown>, full: Record<string, unknown>) {
+  if (r.layered) {
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(full)) if (v !== undefined && v !== null && v !== '') clean[k] = v;
+    if (r.scope === 'chat') r.chatOverride = clean as RunInfo['chatOverride'];
+    else r.agentOverride = clean as RunInfo['agentOverride'];
+    if ('provider' in body && typeof body.provider === 'string' && body.provider) {
+      r.provider = body.provider;
+      r.sources.provider = r.scope;
+    }
+    if ('model' in body) {
+      if (typeof body.model === 'string' && body.model) { r.model = body.model; r.sources.model = r.scope; r.cliConfigSource = undefined; }
+      else if (body.model === undefined && body.provider === undefined) { r.sources.model = r.scope === 'chat' ? 'agent' : 'global'; }
+    }
+    if ('effort' in body) {
+      r.effort = typeof body.effort === 'string' && body.effort ? body.effort : null;
+      r.sources.effort = r.effort ? r.scope : 'default';
+    }
+    if ('contextWindow' in body) {
+      r.contextOverride = typeof body.contextWindow === 'number' ? body.contextWindow : null;
+      if (typeof body.contextWindow === 'number') {
+        r.window = body.contextWindow;
+        r.windowSource = r.scope;
+        r.sources.contextWindow = r.scope;
+      }
+    }
+    r.overrideProvider = r.agentOverride.provider ?? '';
+    r.overrideModel = r.chatOverride.model ?? r.agentOverride.model ?? '';
+    return;
+  }
+  if ('provider' in body) {
+    r.overrideProvider = typeof body.provider === 'string' ? body.provider : '';
+    if (r.overrideProvider) r.provider = r.overrideProvider;
+  }
+  if ('model' in body) {
+    r.overrideModel = typeof body.model === 'string' ? body.model : '';
+    if (r.overrideModel) r.model = r.overrideModel;
+  }
+  if ('effort' in body) r.effort = typeof body.effort === 'string' && body.effort ? body.effort : null;
+  if ('contextWindow' in body) {
+    r.contextOverride = typeof body.contextWindow === 'number' ? body.contextWindow : null;
+    if (typeof body.contextWindow === 'number') r.window = body.contextWindow;
+  }
+}
+
+function putLlm(m: Model, a: Agent, body: Record<string, unknown>, ctx: Ctx, what: string) {
   const r = m.runSettings[a.id];
+  const where = r?.layered && r.scope === 'chat' ? 'this chat' : a.name;
+  const savedMsg = `Saved for ${where}: ${what}`;
   if (r?.layered) {
     // PUT replaces the layer's whole override: start from that layer, drop cleared fields.
     const full: Record<string, unknown> = { ...layerOf(r), ...body };
     for (const k of Object.keys(full)) if (full[k] === undefined || full[k] === null || full[k] === '') delete full[k];
+    applyOptimisticLlm(r, body, full);
+    refreshRunOverlays(m);
     const path = r.scope === 'chat' ? threadLlmPath(a.id, activeThread(m, a.id) ?? thread(a.id)) : `/api/agents/${encodeURIComponent(a.id)}/llm`;
-    run(ctx, ctx.api.put(path, full), (m) => { toast(m, `${msg}${r.scope === 'chat' ? ' (this chat)' : ''}`, 'ok'); loadRun(m, a.id, ctx); });
+    run(ctx, ctx.api.put(path, full), (m) => { toast(m, savedMsg, 'ok'); loadRun(m, a.id, ctx); });
     return;
   }
   // PUT replaces the whole override, so carry the other fields along.
   const full: Record<string, unknown> = { provider: r?.overrideProvider || undefined, model: r?.overrideModel || undefined, ...(r?.effortSupported && r.effort ? { effort: r.effort } : {}), ...(r?.contextPerBot && r.contextOverride ? { contextWindow: r.contextOverride } : {}), ...body };
-  run(ctx, ctx.api.put(`/api/agents/${encodeURIComponent(a.id)}/llm`, full), (m) => { toast(m, msg, 'ok'); loadRun(m, a.id, ctx); });
+  if (r) { applyOptimisticLlm(r, body, full); refreshRunOverlays(m); }
+  run(ctx, ctx.api.put(`/api/agents/${encodeURIComponent(a.id)}/llm`, full), (m) => { toast(m, savedMsg, 'ok'); loadRun(m, a.id, ctx); });
 }
 
 function pickModel(m: Model, a: Agent, ctx: Ctx) {
@@ -863,10 +958,20 @@ function pickModel(m: Model, a: Agent, ctx: Ctx) {
     const missing = ordered.filter((p) => p.kind === 'cli' && cliById.get(p.id)?.installed === false).map((p) => cliById.get(p.id)?.install).filter(Boolean);
     const note = r.layered ? `API keys and CLI sign-in live in 7 Settings.${missing.length ? ` Install a CLI with e.g. ${missing[0]}` : ''}` : undefined;
     m.overlays.push({ kind: 'picker', title: `Model for ${a.name}`, note, idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (v) => {
-      if (v === '\u0000default') return putLlm(m, a, { provider: undefined, model: undefined }, ctx, `${a.name} uses the server default model`);
-      if (v === '\u0000custom') return form(m, `Model for ${a.name}`, [field('model', 'Model id', r.model, { placeholder: 'e.g. grok-4' })], (res) => { m.overlays.pop(); putLlm(m, a, { provider: r.provider || undefined, model: res.model.trim() || undefined }, ctx, `${a.name} → ${res.model.trim()}`); });
+      if (v === '\u0000default') return putLlm(m, a, { provider: undefined, model: undefined }, ctx, r.layered && r.scope === 'chat' ? 'bot default model' : 'server default model');
+      if (v === '\u0000custom') return form(m, `Model for ${a.name}`, [field('model', 'Model id', r.model, { placeholder: 'e.g. grok-4' })], (res) => { m.overlays.pop(); const mod = res.model.trim(); putLlm(m, a, { provider: r.provider || undefined, model: mod || undefined }, ctx, mod ? (r.provider && r.provider !== mod ? `${r.provider} · ${mod}` : mod) : 'default model'); });
       const [provider, model] = v.split('\u0001');
-      putLlm(m, a, { provider, model: model || undefined, ...(r.layered ? { effort: undefined, contextWindow: undefined } : {}) }, ctx, `${a.name} → ${model || provider}`);
+      const cur = m.runSettings[a.id] ?? r;
+      const sameProvider = !!cur.provider && provider === cur.provider;
+      const curLayer = layerOf(cur);
+      const cleared: string[] = [];
+      if (cur.layered && !sameProvider) {
+        if (curLayer.effort) cleared.push('effort');
+        if (curLayer.contextWindow != null) cleared.push('context');
+      }
+      const clearedNote = cleared.length ? ` (cleared ${cleared.join(' & ')})` : '';
+      const label = model && model !== provider ? `${provider} · ${model}` : provider;
+      putLlm(m, a, { provider, model: model || undefined, ...(cur.layered && !sameProvider ? { effort: undefined, contextWindow: undefined } : {}) }, ctx, `${label}${clearedNote}`);
     } });
   });
 }
@@ -879,10 +984,14 @@ function pickContext(m: Model, a: Agent, ctx: Ctx) {
   const items = [{ label: 'Automatic', value: 'auto', hint: current ? '' : 'current' }, ...CONTEXT_CHOICES.map((n) => ({ label: `${tokens(n)} tokens`, value: String(n), hint: current === n ? 'current' : '' })), { label: 'Custom…', value: 'custom' }];
   const apply = (n: number | null) => {
     const label = n ? `${tokens(n)} tokens` : 'automatic';
-    if (r.contextPerBot) return putLlm(m, a, { contextWindow: n ?? undefined }, ctx, `Context window ${label} ${scope}`);
-    run(ctx, ctx.api.put('/api/context', { model: r.model || undefined, contextWindow: n }), (m) => { toast(m, `Context window ${label} ${scope}`, 'ok'); for (const id of Object.keys(m.runSettings)) loadRun(m, id, ctx); });
+    if (r.contextPerBot) return putLlm(m, a, { contextWindow: n ?? undefined }, ctx, `context ${n ? tokens(n) : 'auto'}`);
+    r.contextOverride = n;
+    if (n) r.window = n;
+    refreshRunOverlays(m);
+    run(ctx, ctx.api.put('/api/context', { model: r.model || undefined, contextWindow: n }), (m) => { toast(m, `Saved for ${r.model || 'this model'} (all bots): context ${label}`, 'ok'); for (const id of Object.keys(m.runSettings)) loadRun(m, id, ctx); });
   };
-  m.overlays.push({ kind: 'picker', title: `Context window ${scope}`, note: r.windowSource ? `Now ${r.window ? tokens(r.window) : '—'} (${r.windowSource}).` : undefined, idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (v) => {
+  const winSrc = sourceLabel(r.windowSource);
+  m.overlays.push({ kind: 'picker', title: `Context window ${scope}`, note: winSrc ? `Now ${r.window ? tokens(r.window) : '—'} (${winSrc}).` : undefined, idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (v) => {
     if (v === 'auto') return apply(null);
     if (v === 'custom') return form(m, `Context window ${scope}`, [field('n', 'Tokens', current ? String(current) : '', { placeholder: 'e.g. 200000' })], (res) => {
       const n = Number(res.n.replace(/[_,\s]/g, '').replace(/k$/i, '000'));
@@ -900,7 +1009,7 @@ function pickEffort(m: Model, a: Agent, ctx: Ctx) {
   const r = needRun(m, a, ctx, (r) => r.effortSupported, 'Reasoning effort');
   if (!r) return;
   const items = [{ label: 'Model default', value: '', hint: r.effort ? '' : 'current' }, ...r.efforts.map((e) => ({ label: e, value: e, hint: r.effort === e ? 'current' : '' }))];
-  m.overlays.push({ kind: 'picker', title: `Reasoning effort for ${a.name}`, idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (v) => putLlm(m, a, { effort: v || undefined }, ctx, `${a.name}: effort ${v || 'default'}`) });
+  m.overlays.push({ kind: 'picker', title: `Reasoning effort for ${a.name}`, idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (v) => putLlm(m, a, { effort: v || undefined }, ctx, `effort ${v || 'default'}`) });
 }
 
 export function act(m: Model, a: Action | string, ctx: Ctx) {
@@ -978,7 +1087,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     m.view = v;
     m.panels.idx = 0; m.panels.scroll = 0;
     if (v === 'chat') { if (m.focus === 'bots' && m.cols < 100) m.focus = 'input'; }
-    else { m.focus = 'chat'; loadPanel(m, ctx); } // asking for a panel puts the keys there (n, e, x… act on it)
+    else { m.focus = 'chat'; clampPanel(m); loadPanel(m, ctx); } // asking for a panel puts the keys there (n, e, x… act on it)
     return;
   }
   if (a.startsWith('open:')) { openAgent(m, a.slice(5), ctx); return; }
@@ -1154,10 +1263,60 @@ function paste(m: Model, text: string) {
   m.input = insert(m.input, text);
 }
 
+const DOUBLE_CLICK_MS = 400;
+const KEEP_PALETTE_OPEN = new Set(['run-settings', 'pick-model', 'pick-context', 'pick-effort', 'theme']);
+
+function dispatchContextAction(m: Model, ctxName: ReturnType<typeof keyCtx>, a: Action, ctx: Ctx) {
+  if (ctxName === 'input') {
+    if (a === 'escape') { m.focus = 'bots'; return; }
+    if (a === 'send') { send(m, ctx); return; }
+    if (a === 'newline') { m.input = insert(m.input, '\n'); return; }
+    if (a === 'page-up' || a === 'page-down') { chatAction(m, a, ctx); return; }
+    if (a === 'run-code') { runCode(m, ctx); return; }
+    act(m, a, ctx);
+    return;
+  }
+  if (ctxName === 'takeover') {
+    if (a.startsWith('takeover-')) {
+      const t = takeoverForOpen(m);
+      if (t) takeoverAction(m, t, a.replace('takeover-', '') as TakeoverAction, ctx);
+      return;
+    }
+    act(m, a, ctx);
+    return;
+  }
+  if (ctxName === 'secret') {
+    const r = pendingSecretForOpen(m);
+    if (a === 'secret-answer') { if (r) answerSecret(m, r, ctx); return; }
+    if (a === 'secret-decline') { if (r) declineSecret(m, r, ctx); return; }
+    if (a === 'secret-later') { if (r) { m.dismissedSecrets.add(r.id); toast(m, 'Left pending. S answers it any time; the bot waits.', 'info'); } return; }
+    act(m, a, ctx);
+    return;
+  }
+  if (ctxName === 'approval') {
+    const p = pendingForOpen(m);
+    if (a === 'approve') { if (p) decideApproval(m, p, true, ctx); return; }
+    if (a === 'deny') { if (p) decideApproval(m, p, false, ctx); return; }
+    if (a === 'approve-bot') { if (p) decideApproval(m, p, true, ctx, 'agent'); return; }
+    if (a === 'approve-all-bots') { if (p) decideApproval(m, p, true, ctx, 'global'); return; }
+    if (a === 'approve-like') { if (p) decideLike(m, p, true, ctx); return; }
+    if (a === 'deny-like') { if (p) decideLike(m, p, false, ctx); return; }
+    if (a === 'later') { if (p) { m.dismissedApprovals.add(p.id); toast(m, 'Left pending. ^p shows every approval.', 'info'); } return; }
+    act(m, a, ctx);
+    return;
+  }
+  if (ctxName === 'bots') return botsAction(m, a, ctx);
+  if (ctxName === 'chat') return chatAction(m, a, ctx);
+  if (ctxName === 'panel') {
+    if (a === 'palette' || a === 'help' || a === 'approvals' || a === 'attach-pane' || a === 'theme' || a === 'focus-next' || a === 'focus-prev' || a === 'run-settings') return act(m, a, ctx);
+    return panelAction(m, a, ctx);
+  }
+}
+
 function mouse(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, ctx: Ctx) {
-  if (m.overlays.length) {
-    const o = m.overlays[m.overlays.length - 1];
-    if (ev.action === 'wheelup' || ev.action === 'wheeldown') {
+  if (ev.action === 'wheelup' || ev.action === 'wheeldown') {
+    if (m.overlays.length) {
+      const o = m.overlays[m.overlays.length - 1];
       const d = ev.action === 'wheelup' ? -3 : 3;
       if (o.kind === 'help' || o.kind === 'detail') o.scroll = Math.max(0, o.scroll + d);
       else if (o.kind === 'chat-tasks' && o.detail) o.detailScroll = Math.max(0, o.detailScroll + d);
@@ -1169,31 +1328,79 @@ function mouse(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, ctx: Ctx) {
                 : sortedTasksForThread(m, o.threadId).length;
         o.idx = Math.max(0, Math.min(Math.max(0, listLen - 1), o.idx + Math.sign(d)));
       }
+      return;
+    }
+    const L = layout(m);
+    const inside = (r: { x: number; y: number; w: number; h: number } | null) => !!r && ev.x >= r.x && ev.x < r.x + r.w && ev.y >= r.y && ev.y < r.y + r.h;
+    const d = ev.action === 'wheelup' ? -1 : 1;
+    if (inside(L.left)) { const bl = botsLayout(m, botsListWidth(m)); m.botScroll = Math.max(0, Math.min(Math.max(0, bl.height - botsListHeight(m)), m.botScroll + d * 3)); }
+    else if (inside(L.right)) {
+      if (m.view === 'chat') chatScroll(m, -d * 3, ctx);
+      else { const items = panelItems(m); m.panels.idx = stepPanelIdx(items, clampPanelIdx(items, m.panels.idx, 1), d); }
     }
     return;
   }
-  const L = layout(m);
-  const inside = (r: { x: number; y: number; w: number; h: number } | null) => !!r && ev.x >= r.x && ev.x < r.x + r.w && ev.y >= r.y && ev.y < r.y + r.h;
-  if (ev.action === 'wheelup' || ev.action === 'wheeldown') {
-    const d = ev.action === 'wheelup' ? -1 : 1;
-    if (inside(L.left)) { const bl = botsLayout(m, botsListWidth(m)); m.botScroll = Math.max(0, Math.min(Math.max(0, bl.height - botsListHeight(m)), m.botScroll + d * 3)); }
-    else if (inside(L.right)) { if (m.view === 'chat') chatScroll(m, -d * 3, ctx); else { m.panels.idx = Math.max(0, m.panels.idx + d); clampPanel(m); } }
-    return;
-  }
   if (ev.action !== 'down') return;
-  if (inside(L.left) && L.left) {
-    const list = { x: L.left.x + BOTS_PAD, y: L.left.y + 3 };
-    const bl = botsLayout(m, botsListWidth(m));
-    const rx = ev.x - list.x, ry = ev.y - list.y + m.botScroll;
-    const hit = bl.entries.find((e) => rx >= e.x && rx < e.x + Math.max(e.w, 1) && ry >= e.y && ry < e.y + e.h + (e.kind === 'tile' ? 1 : 0));
-    if (hit) { m.botCursor = hit.id; openAgent(m, hit.id, ctx, true); }
-    else m.focus = 'bots';
-    return;
-  }
-  if (inside(L.right) && m.openId) {
-    const g = currentChatGeom(m);
-    if (m.view === 'chat' && g && inside(g.input)) m.focus = 'input';
-    else m.focus = 'chat';
+  const hit = view(m).hits.hitTest(ev.x, ev.y);
+  if (!hit) return;
+  const h = hit.action;
+  switch (h.kind) {
+    case 'overlay-backdrop': overlayKey(m, mkKey('escape'), ctx); return;
+    case 'overlay-box': return;
+    case 'overlay-confirm':
+      if (h.choice === 'yes') overlayKey(m, mkKey('y', {}, 'y'), ctx);
+      else if (h.choice === 'no') overlayKey(m, mkKey('n', {}, 'n'), ctx);
+      else overlayKey(m, mkKey('escape'), ctx);
+      return;
+    case 'overlay-form-field': {
+      const o = m.overlays[m.overlays.length - 1];
+      if (o?.kind === 'form') o.idx = Math.max(0, Math.min(o.fields.length - 1, h.idx));
+      return;
+    }
+    case 'overlay-row': {
+      const o = m.overlays[m.overlays.length - 1];
+      if (!o || o.kind !== h.overlayKind) return;
+      if (h.immediate) {
+        o.idx = h.idx;
+        m.lastClick = undefined;
+        overlayKey(m, mkKey('enter'), ctx);
+        return;
+      }
+      const clickId = `overlay:${o.kind}:${h.idx}`;
+      const wasSel = o.idx === h.idx;
+      const dbl = !!m.lastClick && m.lastClick.id === clickId && (m.now - m.lastClick.at) < DOUBLE_CLICK_MS;
+      o.idx = h.idx;
+      if (wasSel || dbl) { m.lastClick = undefined; overlayKey(m, mkKey('enter'), ctx); }
+      else m.lastClick = { at: m.now, id: clickId };
+      return;
+    }
+    case 'tab': act(m, `view-${h.view}`, ctx); return;
+    case 'bot': m.botCursor = h.agentId; openAgent(m, h.agentId, ctx, true); return;
+    case 'bots-area': m.focus = 'bots'; return;
+    case 'header-model': act(m, 'run-settings', ctx); return;
+    case 'header-chats': act(m, 'chats', ctx); return;
+    case 'header-tasks': case 'task-strip': act(m, 'chat-tasks', ctx); return;
+    case 'header-approvals': act(m, 'approvals', ctx); return;
+    case 'chat-input': if (m.openId) m.focus = 'input'; return;
+    case 'chat-body': if (m.openId) m.focus = 'chat'; return;
+    case 'panel-row': {
+      if (h.immediate) {
+        m.focus = 'chat';
+        m.panels.idx = h.idx;
+        m.lastClick = undefined;
+        panelAction(m, 'open', ctx);
+        return;
+      }
+      const clickId = `panel:${m.view}:${h.key}`;
+      const wasSel = m.focus === 'chat' && m.panels.idx === h.idx;
+      const dbl = !!m.lastClick && m.lastClick.id === clickId && (m.now - m.lastClick.at) < DOUBLE_CLICK_MS;
+      m.focus = 'chat';
+      m.panels.idx = h.idx;
+      if (wasSel || dbl) { m.lastClick = undefined; panelAction(m, 'open', ctx); }
+      else m.lastClick = { at: m.now, id: clickId };
+      return;
+    }
+    case 'footer-hint': dispatchContextAction(m, keyCtx(m), h.action, ctx); return;
   }
 }
 
@@ -1410,15 +1617,17 @@ function newBot(m: Model, ctx: Ctx) {
 
 function panelAction(m: Model, a: Action, ctx: Ctx) {
   const items = panelItems(m);
-  const sel = items[Math.min(m.panels.idx, items.length - 1)];
+  const curIdx = clampPanelIdx(items, m.panels.idx, 1);
+  m.panels.idx = curIdx;
+  const sel = items[curIdx];
   const v = m.view;
   switch (a) {
     case 'escape':
       if (v === 'files' && m.panels.files?.type === 'file') return panelAction(m, 'panel-up-dir', ctx);
       m.view = 'chat'; m.focus = m.cols >= 100 ? 'input' : 'input'; return;
-    case 'up': if (v === 'files' && m.panels.files?.type === 'file') { m.panels.scroll = Math.max(0, m.panels.scroll - 1); return; } m.panels.idx = Math.max(0, m.panels.idx - 1); return;
-    case 'down': if (v === 'files' && m.panels.files?.type === 'file') { m.panels.scroll++; return; } m.panels.idx = Math.min(items.length - 1, m.panels.idx + 1); return;
-    case 'panel-refresh': loadPanel(m, ctx); return;
+    case 'up': if (v === 'files' && m.panels.files?.type === 'file') { m.panels.scroll = Math.max(0, m.panels.scroll - 1); return; } m.panels.idx = stepPanelIdx(items, curIdx, -1); return;
+    case 'down': if (v === 'files' && m.panels.files?.type === 'file') { m.panels.scroll++; return; } m.panels.idx = stepPanelIdx(items, curIdx, 1); return;
+    case 'panel-refresh': if (v === 'settings' && m.openId) loadRun(m, m.openId, ctx); loadPanel(m, ctx); return;
   }
   if (a === 'memory-type' || a === 'memory-scope') {
     if (v !== 'memory') return;
@@ -1554,6 +1763,23 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
       return;
     }
     case 'settings': {
+      if (sel?.key.startsWith(':bot-')) {
+        const bot = openOrToast(m);
+        if (!bot) return;
+        if (sel.key === ':bot-model' && (a === 'open' || a === 'panel-model' || a === 'panel-provider')) { pickModel(m, bot, ctx); return; }
+        if (sel.key === ':bot-context' && a === 'open') { pickContext(m, bot, ctx); return; }
+        if (sel.key === ':bot-effort' && a === 'open') { pickEffort(m, bot, ctx); return; }
+        if (sel.key === ':bot-scope' && a === 'open') {
+          const r = m.runSettings[bot.id];
+          if (r?.layered) {
+            r.scope = r.scope === 'chat' ? 'agent' : 'chat';
+            refreshRunOverlays(m);
+            toast(m, `Applies to: ${r.scope === 'chat' ? 'this chat only' : `${bot.name} (all chats)`}`, 'info');
+          }
+          return;
+        }
+        return;
+      }
       const prov = m.panels.providers?.providers.find((x) => x.id === sel?.key);
       if (!prov) return;
       if (!writable(m)) return;
@@ -1609,7 +1835,12 @@ function overlayKey(m: Model, k: Key, ctx: Ctx) {
       const cmds = filteredCommands(m, o.query.text);
       if (k.id === 'up' || k.id === 'ctrl+p') { o.idx = Math.max(0, o.idx - 1); return; }
       if (k.id === 'down' || k.id === 'ctrl+n' || k.id === 'tab') { o.idx = Math.min(cmds.length - 1, o.idx + 1); return; }
-      if (k.id === 'enter') { const c = cmds[Math.min(o.idx, cmds.length - 1)]; close(); if (c) act(m, c.id, ctx); return; }
+      if (k.id === 'enter') {
+        const c = cmds[Math.min(o.idx, cmds.length - 1)];
+        if (!c || !KEEP_PALETTE_OPEN.has(c.id)) close();
+        if (c) act(m, c.id, ctx);
+        return;
+      }
       const e = editKey(o.query, k.id, k.text);
       if (e) { o.query = e; o.idx = 0; }
       return;
@@ -1662,7 +1893,7 @@ function overlayKey(m: Model, k: Key, ctx: Ctx) {
       else if (k.id === 'down' || k.id === 'j') o.idx = Math.min(o.items.length - 1, o.idx + 1);
       else if (k.id === 'home' || k.id === 'g') o.idx = 0;
       else if (k.id === 'end' || k.id === 'G') o.idx = o.items.length - 1;
-      else if (k.id === 'enter') { const it = o.items[o.idx]; if (it?.disabled) { toast(m, `${it.label.split(/\s{2,}/)[0].trim()}: ${it.disabled}`, 'info'); return; } close(); if (it) o.pick(it.value); }
+      else if (k.id === 'enter') { const it = o.items[o.idx]; if (it?.disabled) { toast(m, `${it.label.split(/\s{2,}/)[0].trim()}: ${it.disabled}`, 'info'); return; } if (!o.sticky) close(); if (it) o.pick(it.value); }
       return;
     case 'form': {
       const f = o.fields[o.idx];

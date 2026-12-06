@@ -9,6 +9,7 @@ import { activeChatTitle, activeTasksForThread, agentActiveTaskCount, agentHasRu
 import { avatarLines } from './avatar.js';
 import { shortWhen, SPINNER, SPINNER_ASCII, startOfDay } from './format.js';
 import { runLabel } from '../state/runsettings.js';
+import { HIT_Z } from './hits.js';
 import { BOTS_PAD, botsLayout, layout, MIN_COLS, MIN_ROWS, ROW_H, type Layout } from './layout.js';
 import { drawOverlay } from './overlays.js';
 import { drawPanel } from './panels.js';
@@ -233,6 +234,7 @@ function tooSmall(f: Frame, m: Model) {
 // ---- left pane -------------------------------------------------------------------------------------------
 function drawBots(f: Frame, m: Model, r: Rect, L: Layout) {
   const t = m.theme;
+  f.hits.add(r, { kind: 'bots-area' }, HIT_Z.container);
   const pad = BOTS_PAD;
   const inner = { x: r.x + pad, y: r.y, w: r.w - pad * 2, h: r.h };
   // header
@@ -272,8 +274,15 @@ function drawBots(f: Frame, m: Model, r: Rect, L: Layout) {
     const y = list.y + vis(e.y);
     if (y + e.h <= list.y || y >= list.y + list.h) continue;
     const clip = { top: list.y, bottom: list.y + list.h };
-    if (e.kind === 'tile') drawTile(f, m, a, { x: list.x + e.x, y, w: e.w, h: e.h }, clip, e.id === m.botCursor);
-    else drawRow(f, m, a, { x: list.x, y, w: list.w, h: ROW_H }, clip, e.id === m.botCursor);
+    const topY = Math.max(clip.top, y);
+    const botY = Math.min(clip.bottom, y + e.h);
+    if (e.kind === 'tile') {
+      drawTile(f, m, a, { x: list.x + e.x, y, w: e.w, h: e.h }, clip, e.id === m.botCursor);
+      if (botY > topY) f.hits.add({ x: list.x + e.x, y: topY, w: Math.max(e.w, 1), h: botY - topY }, { kind: 'bot', agentId: e.id }, HIT_Z.control);
+    } else {
+      drawRow(f, m, a, { x: list.x, y, w: list.w, h: ROW_H }, clip, e.id === m.botCursor);
+      if (botY > topY) f.hits.add({ x: list.x - 1, y: topY, w: list.w + 2, h: botY - topY }, { kind: 'bot', agentId: e.id }, HIT_Z.control);
+    }
   }
   // scrollbar
   if (bl.height > list.h) {
@@ -315,7 +324,7 @@ function drawTile(f: Frame, m: Model, a: Agent, r: Rect, clip: { top: number; bo
   const st: Style = focused
     ? (t.name === 'mono' ? { inverse: true, bold: true } : { bg: C(t.selBg), fg: C(t.selFg), bold: true })
     : open
-      ? (t.name === 'mono' ? { inverse: true, bold: true } : { bg: C(t.pinActiveBg), fg: C(t.pinActiveFg), bold: true })
+      ? (t.name === 'mono' ? { underline: true, bold: true } : { bg: C(t.pinActiveBg), fg: C(t.pinActiveFg), bold: true })
       : { fg: C(t.fg) };
   const label: Line = [
     ...b,
@@ -407,24 +416,40 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
       { text: ' · ', style: { fg: C(t.faint) } },
       { text: chatTitle, style: { fg: C(chatTitle === 'Main chat' ? t.dim : t.accent2) } },
     ];
-    f.line(tx, ty, clipLine(headLine, Math.max(8, nameW)));
+    const clippedHead = clipLine(headLine, Math.max(8, nameW));
+    f.line(tx, ty, clippedHead);
+    f.hits.add({ x: tx, y: ty, w: lineWidth(clippedHead), h: 1 }, { kind: 'header-chats' }, HIT_Z.control);
   } else {
     f.text(tx, ty, truncate(agent.name, nameW), { fg: C(t.strong), bold: true });
     if (star) f.text(tx + width(truncate(agent.name, nameW)), ty, star, { fg: C(t.star) });
   }
-  const sub: Line = [];
+  const sub: { text: string; style: Style; hit?: 'header-tasks' | 'header-approvals' }[] = [];
   const thId = activeThread(m, agent.id) ?? thread(agent.id);
   const running = m.running.has(thId);
   const activeTaskN = m.features.parallelTasks ? activeTasksForThread(m, thId).length : 0;
   if (running) sub.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} working · ^c to stop`, style: { fg: C(t.running) } });
-  else if (activeTaskN > 0) sub.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} ${activeTaskN} task${activeTaskN > 1 ? 's' : ''} active · ${m.focus === 'input' ? '/tasks' : 't inspect'}`, style: { fg: C(t.running) } });
+  else if (activeTaskN > 0) sub.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} ${activeTaskN} task${activeTaskN > 1 ? 's' : ''} active · ${m.focus === 'input' ? '/tasks' : 't inspect'}`, style: { fg: C(t.running) }, hit: 'header-tasks' });
   const peer = m.features.messagingV2 ? peerLabel(m.peers[agent.id]) : null;
   if (peer && !running) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '*' : '●'} ${peer}`, style: { fg: C(t.accent2) } });
   if (isPaused(m, agent.id)) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '||' : '⏸'} ${m.pause.all ? 'all bots paused' : 'paused'} · P resumes`, style: { fg: C(t.warn), bold: true } });
   const pend = m.approvals.filter((a) => a.agentId === agent.id).length;
-  if (pend) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '!' : '⚠'} ${pend} pending approval${pend > 1 ? 's' : ''}`, style: { fg: C(t.warn) } });
+  if (pend) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '!' : '⚠'} ${pend} pending approval${pend > 1 ? 's' : ''}`, style: { fg: C(t.warn) }, hit: 'header-approvals' });
   if (m.features.takeover && m.takeovers.some((x) => x.agentId === agent.id)) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '||' : '⏸'} waiting for you in the browser`, style: { fg: C(t.warn), bold: true } });
-  if (sub.length) f.line(tx, ty + 1, clipLine(sub, r.w - (tx - r.x) - 2));
+  if (sub.length) {
+    const subMaxW = r.w - (tx - r.x) - 2;
+    f.line(tx, ty + 1, clipLine(sub, subMaxW));
+    let off = 0;
+    for (const seg of sub) {
+      const segW = width(seg.text);
+      const visW = Math.max(0, Math.min(segW, subMaxW - off));
+      if (seg.hit && visW > 0) {
+        const leadPad = seg.text.startsWith('  ') ? 2 : 0;
+        if (visW > leadPad) f.hits.add({ x: tx + off + leadPad, y: ty + 1, w: visW - leadPad, h: 1 }, { kind: seg.hit }, HIT_Z.control);
+      }
+      off += segW;
+      if (off >= subMaxW) break;
+    }
+  }
   {
     const h = m.conn.health;
     const level = policyLine(m, agent.id);
@@ -432,8 +457,12 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
     if (label) {
       const hint = '  m change';
       const w = r.w - (tx - r.x) - 2;
-      f.text(tx, ty + 2, truncate(label, w - width(hint)), { fg: C(t.faint) });
-      if (m.focus === 'chat' && width(label) + width(hint) <= w) f.text(tx + width(label), ty + 2, hint, { fg: C(t.dim) });
+      const shown = truncate(label, w - width(hint));
+      f.text(tx, ty + 2, shown, { fg: C(t.faint) });
+      const showHint = m.focus === 'chat' && width(label) + width(hint) <= w;
+      if (showHint) f.text(tx + width(label), ty + 2, hint, { fg: C(t.dim) });
+      const hitW = showHint ? width(label) + width(hint) : width(shown);
+      if (hitW > 0) f.hits.add({ x: tx, y: ty + 2, w: hitW, h: 1 }, { kind: 'header-model' }, HIT_Z.control);
     }
   }
 }
@@ -452,25 +481,29 @@ export function drawTabs(f: Frame, m: Model, r: Rect, y: number) {
   const totalFor = (other: (v: View, i: number) => string) => shown.reduce((n, { v, i }, idx) => n + width(m.view === v ? fullL(v, i) : other(v, i)) + (idx ? 1 : 0), 0);
   const other = totalFor(fullL) <= maxW ? fullL : totalFor(shortL) <= maxW ? shortL : keyL;
   const bar: Line = [];
+  const tabRects: { view: View; offset: number; w: number }[] = [];
   let used = 0;
   for (const { v, i } of shown) {
     const active = m.view === v;
     const label = active ? fullL(v, i) : other(v, i);
     const gap = bar.length ? 1 : 0;
-    if (used + gap + width(label) > maxW) break;
+    const lw = width(label);
+    if (used + gap + lw > maxW) break;
     if (gap) { bar.push({ text: ' ', style: { bg: C(t.bg) } }); used += 1; }
+    tabRects.push({ view: v, offset: used, w: lw });
     bar.push({
       text: label,
       style: active
         ? (t.name === 'mono' ? { inverse: true, bold: true } : { fg: C(t.strong), bold: true, bg: C(t.raised) })
         : { fg: C(t.faint), bg: C(t.bg) },
     });
-    used += width(label);
+    used += lw;
   }
   if (!bar.length) return;
   const rightAlign = m.view === 'chat' && r.w >= 64;
   const x = rightAlign ? Math.max(r.x + 2, r.x + r.w - 2 - used) : r.x + 2;
   f.line(x, y, bar, used);
+  for (const tr of tabRects) f.hits.add({ x: x + tr.offset, y, w: tr.w, h: 1 }, { kind: 'tab', view: tr.view }, HIT_Z.control);
 }
 
 function drawChat(f: Frame, m: Model, r: Rect) {
@@ -478,6 +511,8 @@ function drawChat(f: Frame, m: Model, r: Rect) {
   const agent = m.agents.find((a) => a.id === m.openId);
   if (!agent) return emptyRight(f, m, r);
   const g = chatGeom(m, r);
+  f.hits.add(g.body, { kind: 'chat-body' }, HIT_Z.container);
+  f.hits.add(g.input, { kind: 'chat-input' }, HIT_Z.container);
   drawHeader(f, m, g.header, agent, g.bigAvatar);
   drawTabs(f, m, r, g.tabs);
   const thId = activeThread(m, agent.id) ?? thread(agent.id);
@@ -584,6 +619,7 @@ export function drawTaskStrip(f: Frame, m: Model, r: Rect, tasks: ChatTask[]) {
   line.push({ text: suffix, style: { fg: C(t.faint) } });
   f.fill(r, { bg: C(t.bg) });
   f.line(r.x, r.y, clipLine(line, r.w), r.w);
+  f.hits.add(r, { kind: 'task-strip' }, HIT_Z.control);
 }
 
 function drawInput(f: Frame, m: Model, g: ChatGeom, agent: Agent) {
@@ -710,15 +746,19 @@ function drawAttach(f: Frame, m: Model, r: Rect) {
 function drawFooter(f: Frame, m: Model, L: Layout) {
   const t = m.theme;
   const ctx = m.overlays.length ? null : keyCtx(m);
-  const items = ctx ? hints(ctx, m.view) : [{ key: 'esc', desc: 'close' }];
+  const items = ctx ? hints(ctx, m.view) : [{ key: 'esc', desc: 'close', action: 'escape' as const }];
   const parts: Line = [];
   let w = 0;
   for (const h of items) {
     const seg = `${h.key} ${h.desc}`;
-    const add = (parts.length ? 3 : 0) + width(seg);
+    const sep = parts.length ? 3 : 0;
+    const segW = width(seg);
+    const add = sep + segW;
     if (w + add > L.footer.w) break;
     if (parts.length) parts.push({ text: ' · ', style: { fg: C(t.faint) } });
+    const chipX = L.footer.x + w + sep;
     parts.push({ text: h.key, style: { fg: C(t.fg), bold: true } }, { text: ` ${h.desc}`, style: { fg: C(t.dim) } });
+    if (ctx) f.hits.add({ x: chipX, y: L.footer.y, w: segW, h: 1 }, { kind: 'footer-hint', action: h.action }, HIT_Z.control);
     w += add;
   }
   f.line(L.footer.x, L.footer.y, parts, L.footer.w);

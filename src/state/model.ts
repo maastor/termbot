@@ -29,7 +29,7 @@ export type Overlay =
   | { kind: 'approvals'; idx: number }
   | { kind: 'form'; title: string; fields: FormField[]; idx: number; submit: (values: Record<string, string>) => void; error?: string; submitLabel?: string; /** lets an event close this exact form (e.g. a secret request answered elsewhere) */ tag?: string }
   | { kind: 'confirm'; title: string; body: string; yes: () => void; danger?: boolean }
-  | { kind: 'picker'; title: string; items: { label: string; hint?: string; value: string; disabled?: string }[]; idx: number; pick: (v: string) => void; note?: string }
+  | { kind: 'picker'; id?: string; title: string; items: { label: string; hint?: string; value: string; disabled?: string }[]; idx: number; pick: (v: string) => void; note?: string; sticky?: boolean; refresh?: () => void }
   | { kind: 'detail'; title: string; text: string; markdown?: boolean; scroll: number }
   /** A link as text plus a QR code (for a phone, e.g. over SSH). */
   | { kind: 'qr'; title: string; url: string; note?: string }
@@ -131,6 +131,7 @@ export interface Model {
   attachPane: boolean;
   overlays: Overlay[];
   toast: Toast | null;
+  lastClick?: { at: number; id: string };
   quitArmedAt: number;
   termFocused: boolean;
   /** Server features detected at connect. */

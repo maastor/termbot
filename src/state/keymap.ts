@@ -160,10 +160,10 @@ export function lookupNotTyping(id: string): Action | null {
 }
 
 /** Footer hints for a context, most important first. */
-export function hints(ctx: KeyCtx, view?: View): { key: string; desc: string }[] {
+export function hints(ctx: KeyCtx, view?: View): { key: string; desc: string; action: Action }[] {
   const own = KEYMAP.filter((b) => b.ctx === ctx && b.hint && (!b.views || (view && b.views.includes(view)))).sort((a, b) => a.hint! - b.hint!);
   const glob = [...KEYMAP, ...NOT_TYPING].filter((b) => b.ctx === 'global' && b.hint && !(ctx === 'input' && b.keys.includes('?'))).sort((a, b) => a.hint! - b.hint!);
-  return [...own, ...glob].map((b) => ({ key: b.label, desc: ctx === 'panel' && b.action === 'escape' ? 'back' : SHORT[b.action] ?? b.desc.toLowerCase() }));
+  return [...own, ...glob].map((b) => ({ key: b.label, desc: ctx === 'panel' && b.action === 'escape' ? 'back' : SHORT[b.action] ?? b.desc.toLowerCase(), action: b.action }));
 }
 
 const SHORT: Partial<Record<Action, string>> = {

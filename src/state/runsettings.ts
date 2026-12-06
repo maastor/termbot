@@ -31,8 +31,10 @@ export interface RunInfo {
   scope: Scope;
   agentOverride: LlmOverride;
   chatOverride: LlmOverride;
-  /** Layer each effective value came from (chat, agent, global, default). */
+  /** Layer each effective value came from (chat, agent, global, cli-config, cli-default, default). */
   sources: Record<string, string>;
+  /** Config file or env var when a CLI default came from local CLI config (e.g. ~/.claude/settings.json). */
+  cliConfigSource?: string;
   /** Why effort is off when the server supports it but the model doesn't. */
   effortNote?: string;
   requestedEffort?: string;
@@ -68,6 +70,7 @@ export function readLlm(r: RunInfo, body: any) {
   r.overrideProvider = typeof o.provider === 'string' ? o.provider : '';
   r.provider = String(eff.providerId ?? eff.provider ?? r.provider ?? '');
   r.model = String(eff.model ?? r.model ?? '');
+  if (typeof eff.cliConfigSource === 'string' && eff.cliConfigSource) r.cliConfigSource = eff.cliConfigSource;
   const effortList = Array.isArray(sup.effort) ? sup.effort : Array.isArray(body?.efforts) ? body.efforts : null;
   r.effortSupported = !!(effortList || sup.effort === true || 'effort' in o || 'effort' in eff);
   r.efforts = (effortList ?? DEFAULT_EFFORTS).map(String);
@@ -96,6 +99,7 @@ export function readLayered(r: RunInfo, body: any) {
   r.provider = String(eff.providerId ?? '');
   r.model = String(eff.model ?? '');
   r.sources = eff.sources && typeof eff.sources === 'object' ? { ...eff.sources } : {};
+  r.cliConfigSource = typeof eff.cliConfigSource === 'string' && eff.cliConfigSource ? eff.cliConfigSource : undefined;
   r.overrideProvider = r.agentOverride.provider ?? '';
   r.overrideModel = r.chatOverride.model ?? r.agentOverride.model ?? '';
   r.modelSupported = true;
@@ -126,14 +130,52 @@ export function readContext(r: RunInfo, body: any) {
   if (!r.model && body?.model) r.model = String(body.model);
 }
 
-/** Header text, e.g. "xai · grok-4 · 128k ctx · effort high". */
+/** Human-readable source label for Model settings & 7 Settings rows. */
+export function sourceLabel(src: string | null | undefined, cliConfigSource?: string): string {
+  if (!src) return '';
+  switch (src) {
+    case 'chat': return 'this chat';
+    case 'agent': return 'this bot';
+    case 'global': return 'server default';
+    case 'cli-config': return cliConfigSource ? `from ${cliConfigSource}` : 'CLI config';
+    case 'cli-default': return 'CLI default';
+    case 'table': return 'table est.';
+    case 'known': return 'provider';
+    case 'provider': return 'provider';
+    case 'fallback': return 'default est.';
+    case 'override': return 'override';
+    case 'default': return 'default';
+    default: return src;
+  }
+}
+
+function compactSource(src: string | undefined): string {
+  if (!src) return '';
+  if (src === 'cli-config' || src === 'cli-default') return ' (cli)';
+  if (src === 'agent') return ' (bot)';
+  if (src === 'chat') return ' (chat)';
+  return '';
+}
+
+/** Header text, e.g. "claude-code · opus (cli) · 200k ctx est · effort default". */
 export function runLabel(r: RunInfo | undefined, fallback?: { provider: string; model: string }): string {
   const provider = r?.provider || fallback?.provider || '';
   const model = r?.model || fallback?.model || '';
-  const parts = [provider, model && model !== provider ? model : ''].filter(Boolean);
-  if (r?.window) parts.push(`${tokens(r.window)} ctx`);
-  if (r?.effortSupported && r.effort) parts.push(`effort ${r.effort}`);
-  if (r?.layered && Object.values(r.sources).includes('chat')) parts.push('chat override');
+  const modelText = [provider, model && model !== provider ? model : ''].filter(Boolean).join(' · ');
+  const parts: string[] = [];
+  if (modelText) {
+    const modelSrc = r?.layered ? compactSource(r.sources.model || r.sources.provider) : '';
+    parts.push(`${modelText}${modelSrc}`);
+  }
+  if (r?.window) {
+    const est = r.windowSource === 'table' ? ' est' : '';
+    const ctxSrc = r.layered && (r.sources.contextWindow === 'chat' || r.windowSource === 'chat') ? ' (chat)' : '';
+    parts.push(`${tokens(r.window)} ctx${est}${ctxSrc}`);
+  }
+  if (r?.effortSupported) {
+    const effSrc = r.layered ? compactSource(r.sources.effort) : '';
+    parts.push(`effort ${r.effort ?? 'default'}${effSrc}`);
+  }
   return parts.join(' · ');
 }
 

@@ -3,14 +3,31 @@ import type { Line, Style } from '../term/style.js';
 import { truncate, width } from '../term/width.js';
 import type { Model } from '../state/model.js';
 import { routineChatLabel } from '../state/chats.js';
+import { sourceLabel, tokens } from '../state/runsettings.js';
 import { ago, bytes, shortWhen } from './format.js';
+import { HIT_Z } from './hits.js';
 import { renderMarkdown } from './markdown.js';
 import { ascii, drawHeader, drawTabs } from './view.js';
-import { clipLine, wrap } from './wrap.js';
+import { clipLine, lineWidth, wrap } from './wrap.js';
 
 const C = (c: string) => c || undefined;
 
-export interface PanelItem { key: string; cols: Line; detail: string; markdown?: boolean }
+export interface PanelItem { key: string; cols: Line; detail: string; markdown?: boolean; header?: boolean; immediateClick?: boolean }
+
+export function clampPanelIdx(items: PanelItem[], idx: number, dir: 1 | -1 = 1): number {
+  if (!items.length) return 0;
+  const clamped = Math.max(0, Math.min(idx, items.length - 1));
+  if (!items[clamped]?.header) return clamped;
+  for (let i = clamped + dir; i >= 0 && i < items.length; i += dir) if (!items[i].header) return i;
+  for (let i = clamped - dir; i >= 0 && i < items.length; i -= dir) if (!items[i].header) return i;
+  return clamped;
+}
+
+export function stepPanelIdx(items: PanelItem[], idx: number, dir: 1 | -1): number {
+  if (!items.length) return 0;
+  for (let i = idx + dir; i >= 0 && i < items.length; i += dir) if (!items[i].header) return i;
+  return clampPanelIdx(items, idx, dir);
+}
 
 /** The rows of the current panel; update.ts uses the same list for actions on the selection. */
 export function panelItems(m: Model): PanelItem[] {
@@ -77,17 +94,94 @@ export function panelItems(m: Model): PanelItem[] {
       }));
     }
     case 'settings': {
-      const p = m.panels.providers;
-      if (!p) return [];
-      return p.providers.map((x) => {
-        const isDefault = p.default.provider === x.id;
-        const ready = !x.needsKey || x.keySet;
-        return {
-          key: x.id,
-          cols: [{ text: isDefault ? (a ? '* ' : '★ ') : '  ', style: { fg: C(t.star) } }, { text: x.label, style: { fg: C(t.strong), bold: isDefault } }, { text: `  ${ready ? (x.needsKey ? `key ${x.keyHint ?? 'set'}${x.keySource === 'env' ? ' (env)' : ''}` : 'no key needed') : 'no key'}`, style: { fg: C(ready ? t.ok : t.warn) } }, ...(isDefault ? [{ text: `  default · ${p.default.model || 'default model'}`, style: dim }] : [])],
+      const rows: PanelItem[] = [];
+      const bot = m.openId ? m.agents.find((x) => x.id === m.openId) : undefined;
+      if (bot) {
+        const r = m.runSettings[bot.id];
+        rows.push({
+          key: ':hdr-bot',
+          header: true,
+          cols: [{ text: `This bot — ${bot.name}`, style: { fg: C(t.accent), bold: true } }],
           detail: '',
-        };
-      });
+        });
+        if (!r?.loaded) {
+          rows.push({ key: ':bot-model', immediateClick: true, cols: [{ text: '  Model      ', style: dim }, { text: 'Loading…', style: { fg: C(t.faint) } }], detail: '' });
+          rows.push({ key: ':bot-context', immediateClick: true, cols: [{ text: '  Context    ', style: dim }, { text: 'Loading…', style: { fg: C(t.faint) } }], detail: '' });
+          rows.push({ key: ':bot-effort', immediateClick: true, cols: [{ text: '  Effort     ', style: dim }, { text: 'Loading…', style: { fg: C(t.faint) } }], detail: '' });
+        } else {
+          const modSrc = r.layered
+            ? sourceLabel(r.sources.model || r.sources.provider, r.cliConfigSource)
+            : (r.overrideModel ? 'this bot' : 'server default');
+          const modVal = [r.provider && r.provider !== r.model ? r.provider : '', r.model || (r.provider ? '' : '—')].filter(Boolean).join(' · ') || '—';
+          rows.push({
+            key: ':bot-model',
+            immediateClick: true,
+            cols: [
+              { text: '  Model      ', style: dim },
+              { text: modVal, style: { fg: C(t.strong), bold: true } },
+              ...(modSrc ? [{ text: `  (${modSrc})`, style: dim }] : []),
+            ],
+            detail: '',
+          });
+          const ctxSrc = sourceLabel(r.windowSource);
+          const ctxVal = r.window ? tokens(r.window) : '—';
+          rows.push({
+            key: ':bot-context',
+            immediateClick: true,
+            cols: [
+              { text: '  Context    ', style: dim },
+              { text: ctxVal, style: { fg: C(t.strong) } },
+              ...(ctxSrc ? [{ text: `  (${ctxSrc})`, style: dim }] : []),
+            ],
+            detail: '',
+          });
+          const effSrc = r.layered ? sourceLabel(r.sources.effort, r.cliConfigSource) : '';
+          const effVal = r.effortSupported ? (r.effort ?? 'default') : (r.layered ? (r.effortNote ?? 'not supported by this model') : 'needs a newer Maestro');
+          rows.push({
+            key: ':bot-effort',
+            immediateClick: true,
+            cols: [
+              { text: '  Effort     ', style: dim },
+              { text: effVal, style: { fg: C(r.effortSupported ? t.strong : t.faint) } },
+              ...(r.effortSupported && effSrc ? [{ text: `  (${effSrc})`, style: dim }] : []),
+            ],
+            detail: '',
+          });
+          if (r.layered) {
+            rows.push({
+              key: ':bot-scope',
+              immediateClick: true,
+              cols: [
+                { text: '  Applies to ', style: dim },
+                { text: r.scope === 'chat' ? 'This chat only' : 'This bot (all chats)', style: { fg: C(t.accent2), bold: true } },
+                { text: '  (click or enter to toggle)', style: { fg: C(t.faint) } },
+              ],
+              detail: '',
+            });
+          }
+        }
+      }
+      const p = m.panels.providers;
+      if (p) {
+        if (bot) {
+          rows.push({
+            key: ':hdr-global',
+            header: true,
+            cols: [{ text: 'Global providers & keys', style: { fg: C(t.accent), bold: true } }],
+            detail: '',
+          });
+        }
+        for (const x of p.providers) {
+          const isDefault = p.default.provider === x.id;
+          const ready = !x.needsKey || x.keySet;
+          rows.push({
+            key: x.id,
+            cols: [{ text: isDefault ? (a ? '* ' : '★ ') : '  ', style: { fg: C(t.star) } }, { text: x.label, style: { fg: C(t.strong), bold: isDefault } }, { text: `  ${ready ? (x.needsKey ? `key ${x.keyHint ?? 'set'}${x.keySource === 'env' ? ' (env)' : ''}` : 'no key needed') : 'no key'}`, style: { fg: C(ready ? t.ok : t.warn) } }, ...(isDefault ? [{ text: `  default · ${p.default.model || 'default model'}`, style: dim }] : [])],
+            detail: '',
+          });
+        }
+      }
+      return rows;
     }
     default: return [];
   }
@@ -109,6 +203,7 @@ const EMPTY = { tasks: 'No background tasks. n starts one (the bot works on it i
 
 export function drawPanel(f: Frame, m: Model, r: Rect, headerH: number) {
   const t = m.theme;
+  f.hits.add(r, { kind: 'chat-body' }, HIT_Z.container);
   const agent = m.agents.find((a) => a.id === m.openId);
   if (agent) drawHeader(f, m, { x: r.x, y: r.y, w: r.w, h: headerH }, agent, headerH === 7);
   drawTabs(f, m, r, r.y + headerH);
@@ -139,16 +234,26 @@ export function drawPanel(f: Frame, m: Model, r: Rect, headerH: number) {
   }
   const emptyText = m.view === 'memory' && (m.panels.memory?.length ?? 0) > 0 ? 'Nothing matches this filter. f changes the type, v who sees it.' : EMPTY[m.view];
   if (!items.length && !m.panels.loading) { for (const l of wrap([{ text: emptyText, style: { fg: C(t.dim) } }], w)) f.line(x, y++, l, w); return; }
-  const idx = Math.min(m.panels.idx, items.length - 1);
+  const idx = clampPanelIdx(items, m.panels.idx, 1);
   const detail = items[idx]?.detail;
   const listH = Math.max(3, detail ? Math.floor((bottom - y) * 0.55) : bottom - y);
   const start = Math.max(0, Math.min(idx - Math.floor(listH / 2), items.length - listH));
   for (let i = 0; i < listH && start + i < items.length; i++) {
-    const it = items[start + i];
-    const sel = start + i === idx;
+    const itemIdx = start + i;
+    const it = items[itemIdx];
+    if (it.header) {
+      const clipped = clipLine(it.cols, w);
+      f.line(x, y, clipped, w);
+      const rw = w - lineWidth(clipped) - 1;
+      if (rw > 0) f.text(x + lineWidth(clipped) + 1, y, (ascii(m) ? '-' : '─').repeat(rw), { fg: C(t.rule) });
+      y++;
+      continue;
+    }
+    const sel = itemIdx === idx;
     const st: Style | undefined = sel ? (t.name === 'mono' ? { inverse: true } : { bg: C(t.selBg) }) : undefined;
     if (st) f.fill({ x: x - 1, y, w: w + 2, h: 1 }, st);
     f.line(x, y, clipLine(it.cols, w), w, sel ? { ...st } : undefined);
+    f.hits.add({ x: x - 1, y, w: w + 2, h: 1 }, { kind: 'panel-row', idx: itemIdx, key: it.key, immediate: it.immediateClick }, HIT_Z.control);
     y++;
   }
   if (detail && bottom - y > 3) {

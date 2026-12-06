@@ -118,7 +118,11 @@ describe('layered run settings (chat → agent → global, CLI providers)', () =
     const r = emptyRun();
     readLayered(r, { override: { effort: 'high' }, agentOverride: { provider: 'codex' }, effective: eff({ effort: 'high', sources: { provider: 'agent', model: 'agent', effort: 'chat', contextWindow: 'default' } }) });
     expect(r).toMatchObject({ layered: true, provider: 'codex', effortSupported: true, effort: 'high', chatOverride: { effort: 'high' }, agentOverride: { provider: 'codex' }, contextPerBot: true, agentic: true });
-    expect(runLabel(r)).toBe('codex · gpt-5-codex · 32k ctx · effort high · chat override');
+    expect(runLabel(r)).toBe('codex · gpt-5-codex (bot) · 32k ctx · effort high (chat)');
+    const cli = emptyRun();
+    readLayered(cli, { override: {}, agentOverride: {}, effective: eff({ providerId: 'claude-code', model: 'opus', effort: null, cliConfigSource: '~/.claude/settings.json', sources: { provider: 'agent', model: 'cli-config', effort: 'default', contextWindow: 'table' }, window: { tokens: 200000, source: 'table' } }) });
+    expect(cli.cliConfigSource).toBe('~/.claude/settings.json');
+    expect(runLabel(cli)).toBe('claude-code · opus (cli) · 200k ctx est · effort default');
     const none = emptyRun();
     readLayered(none, { override: {}, agentOverride: {}, effective: eff({ providerId: 'mock', model: 'mock', effortLevels: null }) });
     expect(none).toMatchObject({ effortSupported: false, effortNote: 'mock has no effort setting' });
@@ -138,14 +142,16 @@ describe('layered run settings (chat → agent → global, CLI providers)', () =
   it('effort writes to the agent layer by default and to the chat layer after switching scope', async () => {
     const t = setup({ override: {}, agentOverride: { provider: 'codex' }, effective: eff() });
     t.press('alt+m'); await settle(t.ctx); t.press('alt+m'); await settle(t.ctx);
-    t.press('down', 'down', 'enter'); // Effort
+    t.press('down', 'down', 'enter'); // Effort (pushed on top of sticky runMenu)
     const pick = (label: string) => { const o = t.m().overlays.at(-1) as { items: { label: string }[]; idx: number }; o.idx = o.items.findIndex((i) => i.label === label); t.press('enter'); };
     pick('high'); await settle(t.ctx);
     const put1 = t.ctx.calls.filter((c) => c.name === 'put').at(-1)!;
     expect(put1.args).toEqual([`/api/agents/${A.id}/llm`, { provider: 'codex', effort: 'high' }]);
-    t.press('alt+m'); t.press('end', 'enter'); // "Applies to" → this chat
+    // Sticky runMenu is still open underneath; toggle "Applies to" → this chat
+    expect(t.m().overlays.at(-1)).toMatchObject({ kind: 'picker', id: 'run-settings', sticky: true });
+    t.press('end', 'enter');
     expect(t.m().runSettings[A.id].scope).toBe('chat');
-    t.press('down', 'down', 'enter'); pick('low'); await settle(t.ctx);
+    t.press('up', 'enter'); pick('low'); await settle(t.ctx);
     const put2 = t.ctx.calls.filter((c) => c.name === 'put').at(-1)!;
     expect(put2.args).toEqual([`/api/threads/${encodeURIComponent(`agent:${A.id}`)}/llm`, { effort: 'low' }]);
   });

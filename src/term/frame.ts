@@ -1,5 +1,6 @@
 import type { Line, Style } from './style.js';
 import { graphemes, gwidth, sanitizeInline } from './width.js';
+import { HitCollector } from '../ui/hits.js';
 
 /** One terminal cell. A wide grapheme occupies its cell plus a following `cont` cell. */
 export interface Cell { ch: string; style: Style; cont?: boolean }
@@ -11,6 +12,7 @@ const EMPTY: Style = {};
 /** A screen-sized grid of cells that views draw into. Pure data: the output layer diffs and flushes it. */
 export class Frame {
   readonly cells: Cell[];
+  readonly hits = new HitCollector();
   cursor: { x: number; y: number } | null = null;
   constructor(readonly cols: number, readonly rows: number, bg?: Style) {
     this.cells = new Array(cols * rows);
