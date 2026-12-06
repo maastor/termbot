@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { view } from '../../src/ui/view.js';
+import { botsLayout, TILE_H, TILE_W } from '../../src/ui/layout.js';
 import type { Model } from '../../src/state/model.js';
 import { agent, msg, onlineModel, NOW } from '../helpers/fixtures.js';
 import { lineWidth } from '../../src/ui/wrap.js';
@@ -108,5 +109,42 @@ describe('transcript memo (regression: 10k-message chats cost ~0.5 s per frame)'
     tool.meta!.status = 'ok';
     many[many.length - 1] = { ...many[many.length - 1], content: 'edited last' };
     expect(view(m).toText()).toContain('edited last');
+  });
+});
+
+describe('Grok Bot visual adaptation layout and styling', () => {
+  it('lays out 4 pinned columns at 140×40 with active pill, section hairlines, row-0 unread dot, and unbroken tab strip', () => {
+    const bots = ['Zero', 'House Mgr', 'Family Bot', 'Finance', 'Task Mgr', 'Shopping', 'Subs', 'Github'].map((n) => agent(n));
+    const m = onlineModel(bots, { open: bots[5].id, cols: 140, rows: 40 });
+    m.local.pins = bots.slice(0, 6).map((b) => b.id);
+    m.local.primary = bots[0].id;
+    m.local.sections = { [bots[6].id]: 'Personal Organization', [bots[7].id]: 'Coding & Development' };
+    m.previews = {
+      [bots[6].id]: { text: 'Hack The Box Academy update', at: NOW - 300_000, role: 'assistant' },
+      [bots[7].id]: { text: 'PR merged cleanly', at: NOW - 60_000, role: 'assistant' },
+    };
+    m.unread = { [bots[7].id]: 1 };
+
+    const bl = botsLayout(m, 44);
+    expect(TILE_W).toBe(11);
+    expect(TILE_H).toBe(7);
+    expect(bl.gridCols).toBe(4);
+
+    const frame = view(m);
+    const text = frame.toText();
+    // Primary star prefix on pinned tile
+    expect(text).toContain('★ Zero');
+    // Section header with trailing hairline
+    expect(text).toMatch(/PERSONAL ORGANIZATION ─+/);
+    expect(text).toMatch(/CODING & DEVELOPMENT ─+/);
+    // Row-0 inline unread dot after timestamp on Github
+    expect(text).toMatch(/Github\s+\d+:\d+ [AP]M ●/);
+    // Active open pinned tile uses pinActiveBg (#ced6f4) and pinActiveFg (#1e1e2c)
+    const pillCells = frame.cells.filter((c) => c.style.bg === '#ced6f4' && c.style.fg === '#1e1e2c');
+    expect(pillCells.map((c) => c.ch).join('')).toContain('Shopping');
+    // Active composer uses accent border (#84c0fe)
+    expect(frame.cells.some((c) => c.ch === '╭' && c.style.fg === '#84c0fe')).toBe(true);
+    // No dashes between tabs in the unbroken tab strip
+    expect(text).not.toMatch(/1 Chat ─ 2 Tasks/);
   });
 });

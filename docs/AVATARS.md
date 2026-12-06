@@ -1,8 +1,9 @@
 # Avatar algorithm (termBot)
 
-termBot draws each bot as a 12×12 pixel sprite (6 terminal rows) and a 6×4 icon. This file pins the algorithm
-so the Maestro web app can draw the same bot the same way. The shared spec, with golden values both
-repos test, is Maestro's `docs/AVATARS.md`; the web app vendors this repo's `src/ui/avatar.ts`.
+termBot draws each bot as a 12×12 header pixel sprite (6 terminal rows), a 10×10 pinned-grid sprite (5 rows),
+and a 6×4 sidebar icon (2 rows, with row 3 always transparent `'......'` so stacked rows never bleed). This file
+pins the algorithm so the Maestro web app can draw the same bot the same way. The shared spec, with golden values
+both repos test, is Maestro's `docs/AVATARS.md`; the web app vendors this repo's `src/ui/avatar.ts`.
 
 ## Which body
 
@@ -42,7 +43,8 @@ round eyes, grille mouth, ear bolts. `test/unit/text.test.ts` checks this.
 ## Palette
 
 From `hue` and `saturation` (`s`), HSL: outline `(hue, 0.6s, 27)`, body `(hue, s, 60)`, light
-`(hue, s+10, 76)`, shadow `(hue, 0.9s, 44)`, eye white `#f6f7fb`, pupil `#141826`, cheek `(350, 85, 74)`,
-accent (antenna tip, eyes) `(hue+160, 90, 62)`.
+`(hue, s+10, 76)`, shadow `(hue, 0.9s, 44)`, eye white `#f6f7fb`, pupil `#1e1e2c`, cheek `(350, 85, 74)`,
+accent `(hue+160, 90, 62)`.
 
-The sprite shapes are in `src/ui/avatar.ts` (`robotSprite`, `SMALL_ROBOT`).
+The sprite shapes are in `src/ui/avatar.ts` (`robotSprite12`, `robotSprite10`, `SMALL_ROBOT`) — chunky 3-tone
+(`l`/`b`/`s`) rounded smiling faces without heavy 1px outlines, and zero-bleed small icons (`row 3 = '......'`).

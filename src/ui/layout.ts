@@ -49,8 +49,10 @@ export function layout(m: Model): Layout {
 
 // ---- bots pane ---------------------------------------------------------------------------------------
 
-export const TILE_W = 14;
-export const TILE_H = 8; // 6 sprite rows + name + gap
+export const BOTS_PAD = 1;
+export const TILE_W = 11;
+export const TILE_H = 7; // 5 sprite rows (10×10) + name + gap
+export const MAX_GRID_COLS = 4;
 export const ROW_H = 2;
 /** Rows sit flush, like the mockup: the bold name line is the visual separator. */
 export const ROW_GAP = 0;
@@ -93,7 +95,7 @@ export function botsLayout(m: Model, width: number): BotsLayout {
     for (const a of m.agents.filter((a) => matchesFilter(a, q))) { entries.push({ id: a.id, kind: 'row', x: 0, y, w: width, h: ROW_H }); y += ROW_H + ROW_GAP; }
     return { entries, headers, height: y, gridCols: 1, filtered: true, empty: !entries.length };
   }
-  const gridCols = Math.max(1, Math.floor((width + 1) / TILE_W));
+  const gridCols = Math.max(1, Math.min(MAX_GRID_COLS, Math.floor((width + 1) / TILE_W)));
   const pinned = pinnedAgents(m);
   let y = 0;
   pinned.forEach((a, i) => {

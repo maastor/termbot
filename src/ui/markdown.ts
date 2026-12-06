@@ -132,7 +132,7 @@ function trySimpleMarkdown(clean: string, w: number, t: Theme, base: Style, asci
       if (prevKind === 'para') return null;
       const spans = parseSimpleInline(rl.slice(2), base, boldSt, linkSt, links);
       if (!spans) return null;
-      const mk: Line = [{ text: ` ${bulletChar} `, style: { fg: t.accent || undefined } }];
+      const mk: Line = [{ text: ` ${bulletChar} `, style: { fg: t.dim || undefined } }];
       const wrapped = wrap(spans, w, mk, hang);
       for (let j = 0; j < wrapped.length; j++) lines.push(wrapped[j]);
       prevKind = 'list';
@@ -223,7 +223,7 @@ export function renderMarkdown(src: string, w: number, o: MdOpts): RenderedMd {
           for (const item of list.items) {
             const marker = item.task ? (item.checked ? (o.ascii ? '[x]' : '☑') : (o.ascii ? '[ ]' : '☐')) : list.ordered ? `${n++}.` : bullet[depth % bullet.length];
             const mw = width(marker);
-            const mk: Line = [{ text: ` ${marker} `, style: { fg: (list.ordered ? t.dim : t.accent) || undefined } }];
+            const mk: Line = [{ text: ` ${marker} `, style: { fg: t.dim || undefined } }];
             const start = out.lines.length;
             const hang: Line = [...indent, { text: ' '.repeat(mw + 2) }];
             block(item.tokens.filter((x) => x.type !== 'space'), hang, width0, st, depth + 1);

@@ -5,7 +5,7 @@ import { THEMES } from '../../src/ui/theme.js';
 import { highlight } from '../../src/ui/highlight.js';
 import { shortWhen, toolSummary, previewOf, dur, bytes } from '../../src/ui/format.js';
 import { createHash } from 'node:crypto';
-import { type AvatarSource, BODY_TYPES, bigSprite, creatureFor, hash, HUES, mix, renderSprite, ROBOT_AXES, robotVariant, smallSprite } from '../../src/ui/avatar.js';
+import { type AvatarSource, BODY_TYPES, bigSprite, creatureFor, hash, HUES, mix, pinnedSprite, renderSprite, ROBOT_AXES, robotVariant, smallSprite } from '../../src/ui/avatar.js';
 
 /** Independent FNV-1a (32-bit) over UTF-16 code units, as documented for the web app. */
 // Golden values for id 'abc' (FNV-1a 0x1a47e90b → fmix32 0x1cc93dbc): change only together with the web app.
@@ -100,27 +100,29 @@ describe('format', () => {
 
 describe('avatars match the shared spec (Maestro docs/AVATARS.md golden values)', () => {
   const sha = (g: string[][]) => createHash('sha256').update(g.map((r) => r.join('')).join('/')).digest('hex').slice(0, 16);
-  const GOLDEN: [AvatarSource, string, number, string, string, string][] = [
-    [{ id: 'abc' }, 'robot', 192, '#59c0d9', '9a47c26098d76406', '66cdaa211983aaa6'],
-    [{ id: 'V1StGXR8_Z' }, 'robot', 4, '#e95349', '54aba9ed7a8625da', '078958750517cb07'],
-    [{ id: 'bot-1' }, 'robot', 95, '#8edb57', 'ea2f7a46806f9a64', '823392b6d7c7119b'],
-    [{ id: 'bot-2' }, 'robot', 210, '#5699dc', '84d8aab3d56bda43', '388fcd08a6bd68b8'],
-    [{ id: 'abc', avatar: '🤖', color: '#6366f1' }, 'robot', 192, '#59c0d9', '9a47c26098d76406', '66cdaa211983aaa6'],
-    [{ id: 'x9', avatar: '🍄' }, 'mushroom', 210, '#5599dd', 'f01fd4782b8bc6ab', 'c8a9a9294ba133db'],
-    [{ id: 'x9', avatar: '🧠' }, 'ghost', 192, '#59c0d9', '1126c3f7d039809e', '516574904db29a06'],
+  const GOLDEN: [AvatarSource, string, number, string, string, string, string][] = [
+    [{ id: 'abc' }, 'robot', 192, '#59c0d9', 'd64590ef17bdf723', 'bbe9c5babe20ad9a', '8dda4d3c9bc56b30'],
+    [{ id: 'V1StGXR8_Z' }, 'robot', 4, '#e95349', '65ebb255e0295713', '253b5878776a4973', '30089c1e9f829bba'],
+    [{ id: 'bot-1' }, 'robot', 95, '#8edb57', '9328958e102b6a4f', '13ce741ddbc9e28f', '6a08d8e4e821a322'],
+    [{ id: 'bot-2' }, 'robot', 210, '#5699dc', 'b26ba193822e6888', '459e644db9628cd4', '3466a1671a50f25d'],
+    [{ id: 'abc', avatar: '🤖', color: '#6366f1' }, 'robot', 192, '#59c0d9', 'd64590ef17bdf723', 'bbe9c5babe20ad9a', '8dda4d3c9bc56b30'],
+    [{ id: 'x9', avatar: '🍄' }, 'mushroom', 210, '#5599dd', '024b27531984d290', '42930ee9df845ad9', 'd5ab6c5240c19884'],
+    [{ id: 'x9', avatar: '🧠' }, 'ghost', 192, '#59c0d9', 'ca19a925683855bf', '84ed4fbe90cb055d', '74cf7e13bd77798f'],
   ];
-  it.each(GOLDEN)('%o → %s', (src, body, hue, colour, grid, small) => {
+  it.each(GOLDEN)('%o → %s', (src, body, hue, colour, grid, pinned, small) => {
     const c = creatureFor(src);
     expect(c.body).toBe(body);
     expect(c.hue).toBe(hue);
     expect(c.palette.b).toBe(colour);
     expect(sha(bigSprite(c))).toBe(grid);
+    expect(sha(pinnedSprite(c))).toBe(pinned);
     expect(sha(smallSprite(c))).toBe(small);
   });
   it('custom colour #10b981 keeps the abc robot shape with the colour hue', () => {
     const c = creatureFor({ id: 'abc', color: '#10b981' });
     expect(c.palette.b).toBe('#43efb6');
-    expect(sha(bigSprite(c))).toBe('9a47c26098d76406');
+    expect(sha(bigSprite(c))).toBe('d64590ef17bdf723');
+    expect(sha(pinnedSprite(c))).toBe('bbe9c5babe20ad9a');
   });
   it('pictures, bundled art paths and the ✦ spark draw as the robot', () => {
     for (const avatar of ['data:image/webp;base64,AAAA', '/avatars/owl.png', '✦']) expect(creatureFor({ id: 'abc', avatar })).toEqual(creatureFor({ id: 'abc' }));
@@ -184,7 +186,13 @@ describe('avatars', () => {
       const big = renderSprite(bigSprite(c), c, { mode: 'color', bg: '#000000' });
       expect(big).toHaveLength(6);
       expect(big.every((l) => lineWidth(l) === 12)).toBe(true);
-      const small = renderSprite(smallSprite(c), c, { mode: 'ascii' });
+      const pin = renderSprite(pinnedSprite(c), c, { mode: 'color', bg: '#000000' });
+      expect(pin).toHaveLength(5);
+      expect(pin.every((l) => lineWidth(l) === 10)).toBe(true);
+      const sg = smallSprite(c);
+      expect(sg).toHaveLength(4);
+      expect(sg[3].join('')).toBe('......');
+      const small = renderSprite(sg, c, { mode: 'ascii' });
       expect(small).toHaveLength(2);
       expect(small.every((l) => lineWidth(l) === 6 && /^[\x20-\x7e]*$/.test(l.map((s) => s.text).join('')))).toBe(true);
     }
