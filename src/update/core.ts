@@ -202,8 +202,43 @@ export class GitHubFeed implements Feed {
       fs.renameSync(tmp, dest);
       return;
     }
-    // The API asset URL redirects to a signed storage URL; fetch drops Authorization on the cross-origin hop.
-    const res = await this.f(a.url, { headers: this.headers('application/octet-stream'), redirect: 'follow', signal: AbortSignal.timeout(10 * 60_000) });
+    let apiUrl: URL;
+    let assetUrl: URL;
+    try {
+      apiUrl = new URL(this.api);
+      assetUrl = new URL(a.url);
+    } catch {
+      throw new UpdateError(`Invalid asset URL for ${name}.`, 'feed');
+    }
+    const isLocalApi = apiUrl.protocol === 'http:' && (apiUrl.hostname === '127.0.0.1' || apiUrl.hostname === 'localhost');
+    if (
+      (assetUrl.protocol !== 'https:' && !(isLocalApi && assetUrl.protocol === 'http:'))
+      || assetUrl.origin !== apiUrl.origin
+    ) {
+      throw new UpdateError(`Refusing to send GitHub credentials to unexpected origin (${assetUrl.origin}).`, 'feed');
+    }
+    // Use manual redirect on the authenticated API call, then follow Location WITHOUT Authorization.
+    const timeout = AbortSignal.timeout(10 * 60_000);
+    let res = await this.f(assetUrl.toString(), {
+      headers: this.headers('application/octet-stream'),
+      redirect: 'manual',
+      signal: timeout,
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) throw new UpdateError(`Downloading ${name} redirected (${res.status}) without Location.`, 'feed');
+      let nextUrl: URL;
+      try { nextUrl = new URL(loc, assetUrl); } catch { throw new UpdateError(`Downloading ${name} redirected to an invalid URL.`, 'feed'); }
+      const nextIsLocal = isLocalApi && nextUrl.protocol === 'http:' && (nextUrl.hostname === '127.0.0.1' || nextUrl.hostname === 'localhost');
+      if (nextUrl.protocol !== 'https:' && !nextIsLocal) {
+        throw new UpdateError(`Refusing non-HTTPS redirect for ${name} (${nextUrl.protocol}).`, 'feed');
+      }
+      res = await this.f(nextUrl.toString(), {
+        headers: { accept: 'application/octet-stream', 'user-agent': this.o.userAgent ?? 'maastor-updater' },
+        redirect: 'follow',
+        signal: timeout,
+      });
+    }
     if (!res.ok) throw new UpdateError(`Downloading ${name} failed (${res.status}).`, res.status === 404 || res.status === 401 ? 'auth' : 'feed');
     await streamToFile(res, dest, maxBytes, opts.onProgress);
   }

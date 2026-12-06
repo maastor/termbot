@@ -18,8 +18,11 @@
 #   --version <tag>          TERMBOT_VERSION: release tag (default: latest)
 #   --source                 TERMBOT_FROM_SOURCE=1: skip the prebuilt binaries
 #   --no-server              TERMBOT_NO_SERVER=1: client only
+#   --allow-unsigned         TERMBOT_ALLOW_UNSIGNED=1: allow SHA-256-only / unsigned archives
+#                            when manifest.json.sig or an Ed25519 verifier is unavailable
 #   TERMBOT_ROOT             install folder (default ~/.termbot)
 #   TERMBOT_NO_MODIFY_PATH=1 don't edit shell profiles
+#   TERMBOT_REQUIRE_SIGNATURE=1 require a verified Ed25519 release signature (overrides --allow-unsigned)
 set -eu
 NPM_CONFIG_UPDATE_NOTIFIER=false; export NPM_CONFIG_UPDATE_NOTIFIER
 
@@ -36,6 +39,7 @@ SERVER_SOURCE="${TERMBOT_SERVER_SOURCE:-}"
 VERSION="${TERMBOT_VERSION:-latest}"
 FROM_SOURCE="${TERMBOT_FROM_SOURCE:-}"
 NO_SERVER="${TERMBOT_NO_SERVER:-}"
+ALLOW_UNSIGNED="${TERMBOT_ALLOW_UNSIGNED:-}"
 UNINSTALL=""
 KEEP_DATA=""
 NODE_MIN_MAJOR=22
@@ -51,7 +55,8 @@ while [ $# -gt 0 ]; do
     --version) VERSION="$2"; shift ;;
     --source) FROM_SOURCE=1 ;;
     --no-server) NO_SERVER=1 ;;
-    -h|--help) sed -n '2,26p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --allow-unsigned) ALLOW_UNSIGNED=1 ;;
+    -h|--help) sed -n '2,29p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "termbot installer: unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -114,17 +119,51 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/termbot-install.XXXXXX")
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
 
-# ---- GitHub auth (never printed, only in a 0600 header file) ----
+# ---- GitHub auth (never printed, only in 0600 temp files) ----
 TOKEN="${TERMBOT_GITHUB_TOKEN:-${GITHUB_TOKEN:-${GH_TOKEN:-}}}"
 if [ -z "$TOKEN" ] && have gh; then TOKEN=$(gh auth token 2>/dev/null || true); fi
 HDR="$TMP/auth.hdr"
-( umask 077; : > "$HDR"; if [ -n "$TOKEN" ]; then printf 'Authorization: Bearer %s\n' "$TOKEN" > "$HDR"; fi )
-fetch() { # url dest [accept]
-  if have curl; then curl -fsSL -H "@$HDR" -H "Accept: ${3:-application/vnd.github+json}" -o "$2" "$1"
-  elif have wget; then wget -q --header="$(cat "$HDR")" --header="Accept: ${3:-application/vnd.github+json}" -O "$2" "$1"
+WGETRC="$TMP/wget.cfg"
+(
+  umask 077
+  : > "$HDR"
+  : > "$WGETRC"
+  if [ -n "$TOKEN" ]; then
+    printf 'Authorization: Bearer %s\n' "$TOKEN" > "$HDR"
+    printf 'header = Authorization: Bearer %s\n' "$TOKEN" > "$WGETRC"
+  fi
+)
+fetch_public() {
+  if have curl; then curl -fsSL -o "$2" "$1"
+  elif have wget; then wget -q -O "$2" "$1"
   else die "curl or wget is required."; fi
 }
-fetch_public() { if have curl; then curl -fsSL -o "$2" "$1"; else wget -q -O "$2" "$1"; fi; }
+fetch() { # url dest [accept]
+  case "$1" in
+    https://api.github.com/*|https://github.com/*) ;;
+    *) die "Refusing to send GitHub credentials to unexpected URL: $1" ;;
+  esac
+  if have curl; then
+    curl -fsSL -H "@$HDR" -H "Accept: ${3:-application/vnd.github+json}" -o "$2" "$1"
+  elif have wget; then
+    wget --help 2>&1 | grep -q -- '--config' \
+      || die "curl is required for authenticated GitHub downloads (installed wget does not support --config)."
+    wlog="$TMP/wget.hdr"
+    rm -f "$wlog"
+    if wget -q --config="$WGETRC" --max-redirect=0 --server-response --header="Accept: ${3:-application/vnd.github+json}" -O "$2" "$1" 2>"$wlog"; then
+      rm -f "$wlog"
+      return 0
+    fi
+    loc=$(awk 'tolower($0) ~ /^[[:space:]]*location:[[:space:]]*/ { sub(/^[[:space:]]*[Ll][Oo][Cc][Aa][Tt][Ii][Oo][Nn]:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }' "$wlog" 2>/dev/null || true)
+    rm -f "$wlog"
+    case "$loc" in
+      https://*) fetch_public "$loc" "$2" ;;
+      *) return 1 ;;
+    esac
+  else
+    die "curl or wget is required."
+  fi
+}
 
 gh_asset_id() { # release.json asset_name
   tr ',' '\n' < "$1" | sed '/^[[:space:]]*$/d' | grep -B4 "\"name\": *\"$2\"" | sed -n 's/.*"id": *\([0-9]*\).*/\1/p' | tail -1
@@ -137,11 +176,11 @@ sha256_file() { # file -> hex digest
   else die "sha256sum, shasum, or openssl is required to verify checksums."; fi
 }
 
-verify_manifest_js() { # runtime manifest.json manifest.json.sig archive asset_name keys_csv
+verify_manifest_js() { # runtime manifest.json manifest.json.sig archive asset_name keys_csv expected_version
   "$1" -e '
 const crypto = require("node:crypto");
 const fs = require("node:fs");
-const [mfPath, sfPath, archivePath, assetName, keysCsv] = process.argv.slice(1);
+const [mfPath, sfPath, archivePath, assetName, keysCsv, expectedVersion] = process.argv.slice(1);
 const keys = keysCsv.split(",").map((k) => k.trim()).filter(Boolean);
 const fail = (m) => { console.error(m); process.exit(1); };
 if (!keys.length) fail("no trusted release public keys configured");
@@ -160,25 +199,163 @@ try {
 if (!ok) fail("Ed25519 signature does not match manifest.json");
 let m;
 try { m = JSON.parse(bytes.toString("utf8")); } catch { fail("manifest.json is not valid JSON"); }
-if (m.schema !== 1 || m.product !== "termbot" || !Array.isArray(m.assets)) fail(`manifest is invalid or for product ${m && m.product}`);
+if (m.schema !== 1 || m.product !== "termbot" || typeof m.version !== "string" || !Array.isArray(m.assets)) {
+  fail(`manifest is invalid or for product ${m && m.product}`);
+}
+if (expectedVersion && expectedVersion !== "latest") {
+  const want = expectedVersion.replace(/^v/, "");
+  if (m.version !== want) fail(`signed manifest version (${m.version}) does not match requested version (${want})`);
+}
 const a = m.assets.find((x) => x && x.name === assetName);
 if (!a) fail(`${assetName} is not listed in the signed manifest`);
 const buf = fs.readFileSync(archivePath);
 const gotHash = crypto.createHash("sha256").update(buf).digest("hex");
 if (buf.length !== a.size || gotHash !== a.sha256) fail(`${assetName} does not match the signed manifest`);
 process.stdout.write(sig.keyId);
-' "$2" "$3" "$4" "$5" "$6"
+' "$2" "$3" "$4" "$5" "$6" "$7"
 }
 
-verify_manifest_openssl() { # manifest.json manifest.json.sig archive asset_name keys_csv
+verify_manifest_fields() { # manifest.json archive asset_name expected_version
+  mf="$1"; archive="$2"; aname="$3"; expected_ver="$4"
+  got_hash=$(sha256_file "$archive")
+  got_size=$(wc -c < "$archive" | tr -d ' \t\r\n')
+  if have python3; then
+    python3 -c '
+import json, sys
+mf, aname, got_hash, got_size, exp_ver = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
+try:
+    with open(mf, "r", encoding="utf-8") as f:
+        m = json.load(f)
+except Exception:
+    sys.stderr.write("manifest.json is not valid JSON\n")
+    sys.exit(1)
+if m.get("schema") != 1 or m.get("product") != "termbot" or not isinstance(m.get("version"), str) or not isinstance(m.get("assets"), list):
+    sys.stderr.write("manifest.json has an invalid schema or product\n")
+    sys.exit(1)
+if exp_ver and exp_ver != "latest":
+    want = exp_ver[1:] if exp_ver.startswith("v") else exp_ver
+    mv = m["version"]
+    if mv != want:
+        sys.stderr.write("manifest version (%s) does not match requested version (%s)\n" % (mv, want))
+        sys.exit(1)
+for a in m["assets"]:
+    if isinstance(a, dict) and a.get("name") == aname:
+        if a.get("size") != got_size or a.get("sha256") != got_hash:
+            sys.stderr.write(f"{aname} size/SHA-256 does not match manifest.json\n")
+            sys.exit(1)
+        sys.exit(0)
+sys.stderr.write(f"{aname} is not listed in manifest.json\n")
+sys.exit(1)
+' "$mf" "$aname" "$got_hash" "$got_size" "$expected_ver" || return 1
+    return 0
+  fi
+
+  # Strict awk JSON object parser fallback (no regex wildcards on asset names; matches name, size, sha256 in the SAME asset object).
+  want_ver=""
+  if [ -n "$expected_ver" ] && [ "$expected_ver" != "latest" ]; then
+    want_ver=${expected_ver#v}
+  fi
+  awk -v aname="$aname" -v ghash="$got_hash" -v gsize="$got_size" -v wver="$want_ver" '
+  BEGIN {
+    text = ""
+  }
+  { text = text $0 "\n" }
+  END {
+    # Validate top-level schema=1, product="termbot", and optional version
+    if (text !~ /"schema"[[:space:]]*:[[:space:]]*1([[:space:]]*,|[[:space:]]*\})/) {
+      print "manifest.json schema is not 1" > "/dev/stderr"; exit 1
+    }
+    if (text !~ /"product"[[:space:]]*:[[:space:]]*"termbot"/) {
+      print "manifest.json product is not termbot" > "/dev/stderr"; exit 1
+    }
+    if (wver != "") {
+      if (match(text, /"version"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
+        v = substr(text, RSTART, RLENGTH)
+        sub(/^"version"[[:space:]]*:[[:space:]]*"/, "", v)
+        sub(/"$/, "", v)
+        if (v != wver) {
+          print "manifest version (" v ") does not match requested version (" wver ")" > "/dev/stderr"; exit 1
+        }
+      } else {
+        print "manifest.json missing version" > "/dev/stderr"; exit 1
+      }
+    }
+    if (!match(text, /"assets"[[:space:]]*:[[:space:]]*\[/)) {
+      print "manifest.json missing assets array" > "/dev/stderr"; exit 1
+    }
+    rest = substr(text, RSTART + RLENGTH)
+    n = length(rest)
+    in_str = 0; esc = 0; depth = 0; obj = ""; matched = 0
+    for (i = 1; i <= n; i++) {
+      c = substr(rest, i, 1)
+      if (in_str) {
+        if (depth > 0) obj = obj c
+        if (esc) { esc = 0 }
+        else if (c == "\\") { esc = 1 }
+        else if (c == "\"") { in_str = 0 }
+        continue
+      }
+      if (c == "\"") {
+        in_str = 1
+        if (depth > 0) obj = obj c
+        continue
+      }
+      if (c == "]" && depth == 0) break
+      if (c == "{") {
+        depth++
+        obj = obj c
+        continue
+      }
+      if (c == "}") {
+        obj = obj c
+        depth--
+        if (depth == 0) {
+          # Extract literal name, size, sha256 from this single object
+          oname = ""; osha = ""; osize = ""
+          if (match(obj, /"name"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
+            oname = substr(obj, RSTART, RLENGTH)
+            sub(/^"name"[[:space:]]*:[[:space:]]*"/, "", oname)
+            sub(/"$/, "", oname)
+          }
+          if (match(obj, /"sha256"[[:space:]]*:[[:space:]]*"[0-9a-fA-F]+"/)) {
+            osha = substr(obj, RSTART, RLENGTH)
+            sub(/^"sha256"[[:space:]]*:[[:space:]]*"/, "", osha)
+            sub(/"$/, "", osha)
+          }
+          if (match(obj, /"size"[[:space:]]*:[[:space:]]*[0-9]+/)) {
+            osize = substr(obj, RSTART, RLENGTH)
+            sub(/^"size"[[:space:]]*:[[:space:]]*/, "", osize)
+          }
+          if (oname == aname) {
+            if (osize == gsize && tolower(osha) == tolower(ghash)) {
+              matched = 1
+              break
+            } else {
+              print aname " size/SHA-256 does not match manifest.json" > "/dev/stderr"; exit 1
+            }
+          }
+          obj = ""
+        }
+        continue
+      }
+      if (depth > 0) obj = obj c
+    }
+    if (!matched) {
+      print aname " is not listed in manifest.json" > "/dev/stderr"; exit 1
+    }
+  }' "$mf"
+}
+
+verify_manifest_openssl() { # manifest.json manifest.json.sig archive asset_name keys_csv expected_version
   have openssl || return 2
-  have base64 || return 2
-  mf="$1"; sf="$2"; archive="$3"; aname="$4"; keys_csv="$5"
+  mf="$1"; sf="$2"; archive="$3"; aname="$4"; keys_csv="$5"; expected_ver="$6"
   # Check OpenSSL supports Ed25519 rawin verification (GNU/Linux OpenSSL 1.1.1+ / 3.x; LibreSSL returns non-zero)
   openssl pkeyutl -help 2>&1 | grep -q -- '-rawin' || return 2
+  sig_alg=$(sed -n 's/.*"alg"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$sf" | head -1)
   sig_key_id=$(sed -n 's/.*"keyId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$sf" | head -1)
   sig_b64=$(sed -n 's/.*"sig"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$sf" | head -1)
-  [ -n "$sig_key_id" ] && [ -n "$sig_b64" ] || die "manifest.json.sig has an unknown format."
+  [ "$sig_alg" = "ed25519" ] && [ -n "$sig_key_id" ] && [ -n "$sig_b64" ] \
+    || die "manifest.json.sig has an unknown format or unsupported algorithm."
   matched_key=""
   old_ifs=$IFS; IFS=','
   for k in $keys_csv; do
@@ -198,10 +375,8 @@ verify_manifest_openssl() { # manifest.json manifest.json.sig archive asset_name
   printf '%s' "$sig_b64" | openssl base64 -d -A > "$TMP/manifest.sig.bin" 2>/dev/null || die "Invalid base64 in manifest.json.sig."
   openssl pkeyutl -verify -pubin -inkey "$TMP/pub.pem" -rawin -in "$mf" -sigfile "$TMP/manifest.sig.bin" >/dev/null 2>&1 \
     || die "Ed25519 signature does not match manifest.json."
-  grep -q '"product"[[:space:]]*:[[:space:]]*"termbot"' "$mf" || die "Signed manifest is not for termbot."
-  got_hash=$(sha256_file "$archive")
-  grep -q "\"name\"[[:space:]]*:[[:space:]]*\"$aname\"" "$mf" || die "$aname is not listed in the signed manifest."
-  grep -q "\"sha256\"[[:space:]]*:[[:space:]]*\"$got_hash\"" "$mf" || die "$aname SHA-256 does not match the signed manifest."
+  verify_manifest_fields "$mf" "$archive" "$aname" "$expected_ver" \
+    || die "Signed manifest verification failed for $aname."
   printf '%s' "$sig_key_id"
   return 0
 }
@@ -223,34 +398,52 @@ verify_binary_archive() { # archive_path asset_name meta_dir
     fi
   fi
 
-  # 2. Verify signed manifest.json + manifest.json.sig when present (never execute an unverified binary).
+  # 2. Enforce signed manifest verification (fail closed unless --allow-unsigned / TERMBOT_ALLOW_UNSIGNED=1).
+  has_manifest=""
   if [ -n "$mdir" ] && [ -f "$mdir/manifest.json" ] && [ -f "$mdir/manifest.json.sig" ]; then
-    sig_kid=""
-    if have node; then
-      sig_kid=$(verify_manifest_js node "$mdir/manifest.json" "$mdir/manifest.json.sig" "$arch_p" "$aname" "$all_keys") \
-        || die "Release signature verification failed."
+    has_manifest=1
+  fi
+
+  if [ -z "$has_manifest" ]; then
+    if [ "${TERMBOT_REQUIRE_SIGNATURE:-}" = "1" ]; then
+      die "Ed25519 signature verification required (TERMBOT_REQUIRE_SIGNATURE=1), but manifest.json and manifest.json.sig were not found."
+    fi
+    if [ "$ALLOW_UNSIGNED" = "1" ]; then
+      warn "No manifest.json + manifest.json.sig found for $aname; continuing without Ed25519 signature verification (--allow-unsigned)."
+      return 0
+    fi
+    die "Refusing to install unsigned binary archive $aname (manifest.json and manifest.json.sig not found). Re-run with --allow-unsigned (or TERMBOT_ALLOW_UNSIGNED=1) for SHA-256-only / unsigned installs."
+  fi
+
+  # manifest.json + manifest.json.sig exist: verify Ed25519 signature (never execute an unverified binary).
+  sig_kid=""
+  if have node; then
+    sig_kid=$(verify_manifest_js node "$mdir/manifest.json" "$mdir/manifest.json.sig" "$arch_p" "$aname" "$all_keys" "$VERSION") \
+      || die "Release signature verification failed."
+    say "Verified $aname Ed25519 signature (key $sig_kid)"
+  elif have bun; then
+    sig_kid=$(verify_manifest_js bun "$mdir/manifest.json" "$mdir/manifest.json.sig" "$arch_p" "$aname" "$all_keys" "$VERSION") \
+      || die "Release signature verification failed."
+    say "Verified $aname Ed25519 signature (key $sig_kid)"
+  else
+    rc=0
+    sig_kid=$(verify_manifest_openssl "$mdir/manifest.json" "$mdir/manifest.json.sig" "$arch_p" "$aname" "$all_keys" "$VERSION") || rc=$?
+    if [ "$rc" -eq 0 ]; then
       say "Verified $aname Ed25519 signature (key $sig_kid)"
-    elif have bun; then
-      sig_kid=$(verify_manifest_js bun "$mdir/manifest.json" "$mdir/manifest.json.sig" "$arch_p" "$aname" "$all_keys") \
-        || die "Release signature verification failed."
-      say "Verified $aname Ed25519 signature (key $sig_kid)"
-    else
-      rc=0
-      sig_kid=$(verify_manifest_openssl "$mdir/manifest.json" "$mdir/manifest.json.sig" "$arch_p" "$aname" "$all_keys") || rc=$?
-      if [ "$rc" -eq 0 ]; then
-        say "Verified $aname Ed25519 signature (key $sig_kid)"
-      elif [ "$rc" -eq 2 ]; then
-        # No Ed25519 tool installed (e.g., macOS without Node/Bun): still verify archive hash against manifest.json.
-        got=$(sha256_file "$arch_p")
-        grep -q "\"sha256\"[[:space:]]*:[[:space:]]*\"$got\"" "$mdir/manifest.json" \
-          || die "$aname SHA-256 does not match manifest.json."
-        if [ "${TERMBOT_REQUIRE_SIGNATURE:-}" = "1" ]; then
-          die "Ed25519 signature verification required (TERMBOT_REQUIRE_SIGNATURE=1) but node, bun, or OpenSSL with Ed25519 is not available."
-        fi
-        warn "Verified SHA-256 checksum for $aname, but no Ed25519 verifier (node, bun, or OpenSSL 1.1.1+) was found to check manifest.json.sig."
-      else
-        die "Release signature verification failed."
+    elif [ "$rc" -eq 2 ]; then
+      # No Ed25519 verifier installed (e.g., stock macOS without Node/Bun/OpenSSL 3).
+      verify_manifest_fields "$mdir/manifest.json" "$arch_p" "$aname" "$VERSION" \
+        || die "$aname does not match manifest.json."
+      if [ "${TERMBOT_REQUIRE_SIGNATURE:-}" = "1" ]; then
+        die "Ed25519 signature verification required (TERMBOT_REQUIRE_SIGNATURE=1) but node, bun, or OpenSSL with -rawin is not available."
       fi
+      if [ "$ALLOW_UNSIGNED" = "1" ]; then
+        warn "Verified SHA-256 checksum for $aname, but no Ed25519 verifier (node, bun, or OpenSSL 1.1.1+) was found to check manifest.json.sig (--allow-unsigned)."
+        return 0
+      fi
+      die "Cannot verify Ed25519 release signature for $aname: no verifier (node, bun, or OpenSSL with -rawin) is available. Install Node.js or OpenSSL 3, or re-run with --allow-unsigned (TERMBOT_ALLOW_UNSIGNED=1) for SHA-256-only verification."
+    else
+      die "Release signature verification failed."
     fi
   fi
 }
@@ -276,7 +469,18 @@ extract() {
 local_or_download() { # source repo ref name -> path to a file or dir
   s="$1"
   case "$s" in
-    http://*|https://*) f="$TMP/$4.$(echo "$s" | sed 's/.*\.\(zip\|tgz\|tar\.gz\)$/\1/;t;s/.*/tar.gz/')"; fetch_public "$s" "$f" || fetch "$s" "$f" application/octet-stream; echo "$f" ;;
+    http://*|https://*)
+      f="$TMP/$4.$(echo "$s" | sed 's/.*\.\(zip\|tgz\|tar\.gz\)$/\1/;t;s/.*/tar.gz/')"
+      case "$s" in
+        https://api.github.com/*|https://github.com/*)
+          fetch_public "$s" "$f" || fetch "$s" "$f" application/octet-stream || die "Couldn't download $s."
+          ;;
+        *)
+          fetch_public "$s" "$f" || die "Couldn't download $s."
+          ;;
+      esac
+      echo "$f"
+      ;;
     "") f="$TMP/$4.tar.gz"; fetch "https://api.github.com/repos/$2/tarball/$3" "$f" || die "Couldn't download $2@$3. It is private: set GITHUB_TOKEN or run 'gh auth login'."; echo "$f" ;;
     *) [ -e "$s" ] || die "Not found: $s"; (cd "$(dirname "$s")" && echo "$(pwd)/$(basename "$s")") ;;
   esac
@@ -286,23 +490,38 @@ swap_in() { # new_dir target_dir
   rm -rf "$2.old"; [ -d "$2" ] && mv "$2" "$2.old"; mv "$1" "$2"; rm -rf "$2.old"
 }
 
-write_shim() { # command...
-  { echo '#!/bin/sh'; echo "# termBot launcher $MARK"; echo "export TERMBOT_ROOT=\"$ROOT\""; printf 'exec %s "$@"\n' "$1"; } > "$ROOT/bin/termbot.new"
+sh_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+write_shim() { # cmd [arg...]
+  qroot=$(sh_quote "$ROOT")
+  {
+    echo '#!/bin/sh'
+    echo "# termBot launcher $MARK"
+    printf 'export TERMBOT_ROOT=%s\n' "$qroot"
+    printf 'exec'
+    for arg in "$@"; do
+      printf ' %s' "$(sh_quote "$arg")"
+    done
+    printf ' "$@"\n'
+  } > "$ROOT/bin/termbot.new"
   chmod 755 "$ROOT/bin/termbot.new"; mv "$ROOT/bin/termbot.new" "$ROOT/bin/termbot"
 }
 
-macos_sign_installed() {
+macos_sign_dir() { # app_dir [server_dir]
   [ "$OS" = darwin ] || return 0
+  app_d="$1"; srv_d="${2:-}"
   if have xattr; then
-    xattr -dr com.apple.quarantine "$ROOT/app" 2>/dev/null || true
-    [ -d "$ROOT/server" ] && xattr -dr com.apple.quarantine "$ROOT/server" 2>/dev/null || true
+    xattr -dr com.apple.quarantine "$app_d" 2>/dev/null || true
+    [ -n "$srv_d" ] && [ -d "$srv_d" ] && xattr -dr com.apple.quarantine "$srv_d" 2>/dev/null || true
   fi
   if have codesign; then
-    codesign --force --sign - --identifier dev.maastor.termbot "$ROOT/app/bin/termbot" >/dev/null 2>&1 \
-      || warn "codesign failed for $ROOT/app/bin/termbot"
-    if [ -x "$ROOT/server/maestro" ]; then
-      codesign --force --sign - --identifier dev.maastor.maestro "$ROOT/server/maestro" >/dev/null 2>&1 \
-        || warn "codesign failed for $ROOT/server/maestro"
+    codesign --force --sign - --identifier dev.maastor.termbot "$app_d/bin/termbot" >/dev/null 2>&1 \
+      || warn "codesign failed for $app_d/bin/termbot (continuing with build-time ad-hoc signature)"
+    if [ -n "$srv_d" ] && [ -x "$srv_d/maestro" ]; then
+      codesign --force --sign - --identifier dev.maastor.maestro "$srv_d/maestro" >/dev/null 2>&1 \
+        || warn "codesign failed for $srv_d/maestro (continuing with build-time ad-hoc signature)"
     fi
   fi
 }
@@ -338,11 +557,14 @@ if [ -z "$FROM_SOURCE" ] && { [ -n "$FROM_BINARY" ] || [ -z "$SOURCE" ]; }; then
         mkdir -p "$TMP/rel"
         META_DIR="$TMP/rel"
         say "Downloading $asset"
-        fetch "https://api.github.com/repos/$REPO/releases/assets/$id" "$TMP/rel/$asset" application/octet-stream && arch_file="$TMP/rel/$asset"
+        fetch "https://api.github.com/repos/$REPO/releases/assets/$id" "$TMP/rel/$asset" application/octet-stream \
+          || die "Failed to download $asset."
+        arch_file="$TMP/rel/$asset"
         for meta in SHA256SUMS manifest.json manifest.json.sig; do
           mid=$(gh_asset_id "$TMP/release.json" "$meta")
           if [ -n "$mid" ]; then
-            fetch "https://api.github.com/repos/$REPO/releases/assets/$mid" "$TMP/rel/$meta" application/octet-stream 2>/dev/null || true
+            fetch "https://api.github.com/repos/$REPO/releases/assets/$mid" "$TMP/rel/$meta" application/octet-stream \
+              || die "Failed to download release metadata $meta."
           fi
         done
       fi
@@ -354,10 +576,12 @@ if [ -z "$FROM_SOURCE" ] && { [ -n "$FROM_BINARY" ] || [ -z "$SOURCE" ]; }; then
     extract "$arch_file" "$TMP/bin-new"
     [ -x "$TMP/bin-new/bin/termbot" ] || die "$arch_file is not a termBot release archive."
     mkdir -p "$TMP/app-new"; cp -R "$TMP/bin-new/." "$TMP/app-new/"; rm -rf "$TMP/app-new/server"
+    srv_stage=""
+    if [ -d "$TMP/bin-new/server" ] && [ -z "$NO_SERVER" ]; then srv_stage="$TMP/bin-new/server"; fi
+    macos_sign_dir "$TMP/app-new" "$srv_stage"
     swap_in "$TMP/app-new" "$ROOT/app"
-    if [ -d "$TMP/bin-new/server" ] && [ -z "$NO_SERVER" ]; then swap_in "$TMP/bin-new/server" "$ROOT/server"; fi
-    macos_sign_installed
-    write_shim "\"$ROOT/app/bin/termbot\""
+    if [ -n "$srv_stage" ]; then swap_in "$srv_stage" "$ROOT/server"; fi
+    write_shim "$ROOT/app/bin/termbot"
     INSTALLED=$("$ROOT/app/bin/termbot" --version)
     KIND=binary
   fi
@@ -402,7 +626,7 @@ if [ -z "$INSTALLED" ]; then
   rm -rf "$TMP/app-new"
   "$NPM" install -g --prefix "$TMP/app-new" --no-audit --no-fund --loglevel=error "$tgz" >/dev/null
   swap_in "$TMP/app-new" "$ROOT/app"
-  write_shim "\"$NODE\" \"$ROOT/app/lib/node_modules/termbot/bin/termbot.js\""
+  write_shim "$NODE" "$ROOT/app/lib/node_modules/termbot/bin/termbot.js"
   INSTALLED=$("$ROOT/bin/termbot" --version)
   KIND=source
 

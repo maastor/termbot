@@ -170,6 +170,18 @@ describe('macho-adhoc-sign', () => {
     expect(() => signMachOAdhoc(buildSyntheticMachO({ trailingAfterSig: 64 }), 'dev.maastor.termbot')).toThrow(/trailing bytes/);
   });
 
+  it('rejects a CodeDirectory with cdLen < 44 cleanly without reading out of bounds', () => {
+    const raw = buildSyntheticMachO();
+    const signed = signMachOAdhoc(raw, 'dev.maastor.termbot');
+    const csOff = signed.readUInt32LE(32 + 72 * 3 + 8);
+    const cdOff = csOff + signed.readUInt32BE(csOff + 16);
+    const malformed = Buffer.from(signed);
+    malformed.writeUInt32BE(20, cdOff + 4); // cdLen = 20 (< 44)
+    const res = verifyMachOAdhoc(malformed);
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/CodeDirectory length/i);
+  });
+
   it('signMachOFile signs on disk, preserves executable mode, and verifies', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'macho-sign-test-'));
     try {

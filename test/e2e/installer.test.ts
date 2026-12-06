@@ -83,24 +83,40 @@ run('installer (install.sh) in a clean HOME', () => {
     execFileSync('bun', ['scripts/build-binaries.ts', '--server', SERVER_DIR, '--targets', target, '--out', out], { cwd: ROOT, stdio: 'ignore' });
     const archive = path.join(out, `termbot-${target}.tar.gz`);
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-home-')); tmps.push(home);
-    const i = spawnSync('sh', [path.join(ROOT, 'install.sh'), '--from', archive], { env: cleanEnv(home), encoding: 'utf8' });
+
+    // Unsigned release directory fails closed without --allow-unsigned
+    const unsignedFail = spawnSync('sh', [path.join(ROOT, 'install.sh'), '--from', out], { env: cleanEnv(home), encoding: 'utf8' });
+    expect(unsignedFail.status).not.toBe(0);
+    expect(unsignedFail.stderr).toContain('--allow-unsigned');
+
+    // Sign the built release folder with an ephemeral key and install via --from <signed-dir>
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const pubB64 = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    const pkgVer = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version as string;
+    execFileSync(process.execPath, [path.join(ROOT, 'scripts/release/sign.mjs'), '--dir', out, '--product', 'termbot', '--version', pkgVer], {
+      env: { ...process.env, RELEASE_SIGNING_KEY: privPem }, stdio: 'pipe',
+    });
+
+    const i = spawnSync('sh', [path.join(ROOT, 'install.sh'), '--from', out], {
+      env: cleanEnv(home, { TERMBOT_UPDATE_TRUSTED_KEYS: pubB64 }), encoding: 'utf8',
+    });
     expect(i.status, i.stderr + i.stdout).toBe(0);
-    expect(i.stdout).toContain('Verified');
+    expect(i.stdout).toContain('Ed25519 signature');
     expect(i.stdout).toContain('installed (binary)');
     const { root, pid } = await exercise(home, 'binary');
     // no Node.js used: the shim runs the compiled binary
     expect(fs.readFileSync(path.join(root, 'bin', 'termbot'), 'utf8')).toContain(`${root}/app/bin/termbot`);
-    const again = spawnSync('sh', [path.join(ROOT, 'install.sh'), '--from', archive], { env: cleanEnv(home), encoding: 'utf8' });
+    const again = spawnSync('sh', [path.join(ROOT, 'install.sh'), '--from', out], {
+      env: cleanEnv(home, { TERMBOT_UPDATE_TRUSTED_KEYS: pubB64 }), encoding: 'utf8',
+    });
     expect(again.status, again.stderr).toBe(0);
     expect(fs.readFileSync(path.join(home, '.profile'), 'utf8').match(/termBot installer/g)?.length).toBe(1);
     let alive = true; try { process.kill(pid, 0); } catch { alive = false; }
     expect(alive, 'upgrade stops the old server').toBe(false);
     expect(fs.existsSync(path.join(root, 'data'))).toBe(true);
 
-    // Signed release folder: install.sh --from <dir> verifies Ed25519 signature, then termbot update --from + --rollback
-    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-    const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-    const pubB64 = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    // termbot update --from <signed-v2> + --rollback
     const signedV2 = fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-rel-v2-')); tmps.push(signedV2);
     fs.copyFileSync(archive, path.join(signedV2, path.basename(archive)));
     execFileSync(process.execPath, [path.join(ROOT, 'scripts/release/sign.mjs'), '--dir', signedV2, '--product', 'termbot', '--version', '9.9.9'], {

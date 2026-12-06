@@ -55,6 +55,7 @@ export interface InstallRecord {
   channel?: Channel;
   os?: string;
   arch?: string;
+  appDir?: string;
   server?: { version?: string; ref?: string };
 }
 
@@ -71,7 +72,7 @@ export interface DarwinPostInstallPaths {
   maestroBin: string | null;
 }
 
-export type DarwinPostInstallHook = (paths: DarwinPostInstallPaths) => Promise<void> | void;
+export type DarwinPostInstallHook = (paths: DarwinPostInstallPaths, warn?: (line: string) => void) => Promise<void> | void;
 
 export interface RunUpdateOpts {
   env?: NodeJS.ProcessEnv;
@@ -142,6 +143,7 @@ export function readInstallRecord(dir: string): InstallRecord | null {
     channel: isChannel(r.channel) ? r.channel : undefined,
     os: typeof r.os === 'string' ? r.os : undefined,
     arch: typeof r.arch === 'string' ? r.arch : undefined,
+    appDir: typeof r.appDir === 'string' && r.appDir.trim() ? r.appDir.trim() : undefined,
     server: r.server && typeof r.server === 'object' ? (r.server as { version?: string; ref?: string }) : undefined,
   };
 }
@@ -176,6 +178,8 @@ export function feedFor(env: NodeJS.ProcessEnv = process.env, version: string = 
 
 // ---------- safe archive extraction ----------
 const TAR_BLOCK = 512;
+const MAX_PAX_BYTES = 64 * 1024;
+const MAX_GNU_LONGNAME_BYTES = 4096;
 
 function safeMemberPath(name: string): string {
   const n = name.replace(/^\.\//, '');
@@ -183,10 +187,15 @@ function safeMemberPath(name: string): string {
     throw new UpdateError(`Unsafe path in release archive: ${JSON.stringify(name)}`, 'io');
   }
   const parts = n.split('/').filter(Boolean);
-  if (parts.some((p) => p === '..' || p === '.')) {
+  if (!parts.length || parts.some((p) => p === '..' || p === '.')) {
     throw new UpdateError(`Unsafe path in release archive: ${JSON.stringify(name)}`, 'io');
   }
   return parts.join('/');
+}
+
+function resolveAppRel(rec: InstallRecord | null): string {
+  if (!rec?.appDir) return 'app';
+  return safeMemberPath(rec.appDir);
 }
 
 async function extractTarStream(
@@ -202,7 +211,8 @@ async function extractTarStream(
   let cur: { fd: number; left: number; pad: number } | null = null;
   let skip = 0;
   let paxPath: string | null = null;
-  let paxBuf: { left: number; pad: number; data: Buffer[] } | null = null;
+  let gnuLongName: string | null = null;
+  let metaBuf: { kind: 'pax' | 'gnu'; left: number; pad: number; data: Buffer[] } | null = null;
   let ended = false;
 
   const openFile = (name: string, mode: number): number => {
@@ -244,17 +254,21 @@ async function extractTarStream(
           cur = null;
           continue;
         }
-        if (paxBuf) {
-          const n = Math.min(paxBuf.left, buf.length);
-          paxBuf.data.push(buf.subarray(0, n));
-          paxBuf.left -= n;
+        if (metaBuf) {
+          const n = Math.min(metaBuf.left, buf.length);
+          metaBuf.data.push(buf.subarray(0, n));
+          metaBuf.left -= n;
           buf = buf.subarray(n);
-          if (paxBuf.left) break;
-          const text = Buffer.concat(paxBuf.data).toString('utf8');
-          const m = /(?:^|\n)\d+ path=([^\n]*)\n/.exec(text);
-          paxPath = m ? m[1] : null;
-          skip = paxBuf.pad;
-          paxBuf = null;
+          if (metaBuf.left) break;
+          const text = Buffer.concat(metaBuf.data).toString('utf8');
+          if (metaBuf.kind === 'pax') {
+            const m = /(?:^|\n)\d+ path=([^\n]*)\n/.exec(text);
+            paxPath = m ? m[1] : null;
+          } else {
+            gnuLongName = text.replace(/\0.*$/s, '');
+          }
+          skip = metaBuf.pad;
+          metaBuf = null;
           continue;
         }
         if (buf.length < TAR_BLOCK) break;
@@ -272,25 +286,46 @@ async function extractTarStream(
           throw new UpdateError(`Release archive has too many entries (> ${limits.maxEntries}).`, 'io');
         }
         const type = String.fromCharCode(h[156] || 48);
-        const mode = parseInt(h.subarray(100, 108).toString('ascii').replace(/\0.*$/, '').trim() || '644', 8);
-        const size = parseInt(h.subarray(124, 136).toString('ascii').replace(/\0.*$/, '').trim() || '0', 8);
+        const modeRaw = h.subarray(100, 108).toString('ascii').replace(/\0.*$/, '').trim();
+        const mode = modeRaw && /^[0-7]+$/.test(modeRaw) ? parseInt(modeRaw, 8) : 0o644;
+        const sizeRaw = h.subarray(124, 136).toString('ascii').replace(/\0.*$/, '').trim();
+        if (sizeRaw && !/^[0-7]+$/.test(sizeRaw)) {
+          throw new UpdateError('Corrupt release archive (invalid tar entry size).', 'io');
+        }
+        const size = sizeRaw ? parseInt(sizeRaw, 8) : 0;
+        if (!Number.isSafeInteger(size) || size < 0) {
+          throw new UpdateError('Corrupt release archive (invalid tar entry size).', 'io');
+        }
         const prefix = h.subarray(345, 500).toString('utf8').replace(/\0.*$/s, '');
         const base = h.subarray(0, 100).toString('utf8').replace(/\0.*$/s, '');
-        const name = paxPath ?? (prefix ? `${prefix}/${base}` : base);
+        const name = paxPath ?? gnuLongName ?? (prefix ? `${prefix}/${base}` : base);
         const pad = (TAR_BLOCK - (size % TAR_BLOCK)) % TAR_BLOCK;
         if (type === 'x') {
-          if (size > 64 * 1024) throw new UpdateError('Release archive pax header is too large.', 'io');
-          paxBuf = { left: size, pad, data: [] };
+          if (size > MAX_PAX_BYTES) throw new UpdateError('Release archive pax header is too large.', 'io');
+          metaBuf = { kind: 'pax', left: size, pad, data: [] };
+          continue;
+        }
+        if (type === 'L') {
+          if (size === 0 || size > MAX_GNU_LONGNAME_BYTES) {
+            throw new UpdateError('Release archive GNU longname header has invalid size.', 'io');
+          }
+          metaBuf = { kind: 'gnu', left: size, pad, data: [] };
           continue;
         }
         paxPath = null;
+        gnuLongName = null;
         if (type === 'g') {
+          if (size > MAX_PAX_BYTES) throw new UpdateError('Release archive global pax header is too large.', 'io');
           skip = size + pad;
           continue;
         }
         if (type === '5') {
-          const rel = safeMemberPath(name);
-          fs.mkdirSync(path.join(resolvedDest, rel), { recursive: true });
+          const rel = safeMemberPath(name.replace(/\/+$/, ''));
+          const full = path.join(resolvedDest, rel);
+          if (!full.startsWith(resolvedDest + path.sep)) {
+            throw new UpdateError(`Unsafe path in release archive: ${name}`, 'io');
+          }
+          fs.mkdirSync(full, { recursive: true });
           continue;
         }
         if (type !== '0') {
@@ -311,41 +346,200 @@ async function extractTarStream(
   } finally {
     if (cur) fs.closeSync(cur.fd);
   }
-  if (cur || paxBuf || (!ended && entries === 0)) {
+  if (cur || metaBuf || (!ended && entries === 0)) {
     throw new UpdateError('Release archive is truncated or empty.', 'io');
   }
 }
 
-async function extractArchive(archiveFile: string, dest: string): Promise<void> {
+interface ZipEntry {
+  rel: string;
+  isDir: boolean;
+  method: number;
+  compSize: number;
+  uncompSize: number;
+  dataStart: number;
+  fileMode: number;
+}
+
+function extractZipArchive(
+  archiveFile: string,
+  dest: string,
+  limits: { maxBytes: number; maxEntries: number },
+): void {
+  const stat = fs.statSync(archiveFile);
+  if (stat.size > limits.maxBytes) {
+    throw new UpdateError(`Release archive exceeds maximum size (${limits.maxBytes} bytes).`, 'io');
+  }
+  const buf = fs.readFileSync(archiveFile);
+  const resolvedDest = path.resolve(dest);
+  fs.mkdirSync(resolvedDest, { recursive: true });
+
+  // Locate End of Central Directory (EOCD: 0x06054b50)
+  const minEocd = Math.max(0, buf.length - 22 - 65535);
+  let eocdOff = -1;
+  for (let i = buf.length - 22; i >= minEocd; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      const commentLen = buf.readUInt16LE(i + 20);
+      if (i + 22 + commentLen === buf.length) {
+        eocdOff = i;
+        break;
+      }
+    }
+  }
+  if (eocdOff < 0) throw new UpdateError('Corrupt zip release archive (missing EOCD).', 'io');
+
+  const cdCount = buf.readUInt16LE(eocdOff + 10);
+  const cdSize = buf.readUInt32LE(eocdOff + 12);
+  const cdOff = buf.readUInt32LE(eocdOff + 16);
+  if (cdCount === 0xffff || cdSize === 0xffffffff || cdOff === 0xffffffff) {
+    throw new UpdateError('Unsupported ZIP64 release archive.', 'io');
+  }
+  if (cdCount > limits.maxEntries) {
+    throw new UpdateError(`Release archive has too many entries (> ${limits.maxEntries}).`, 'io');
+  }
+  if (cdOff + cdSize > eocdOff) {
+    throw new UpdateError('Corrupt zip release archive (central directory out of bounds).', 'io');
+  }
+
+  // Pass 1: inspect & validate EVERY central-directory entry before writing any file.
+  const entries: ZipEntry[] = [];
+  let pos = cdOff;
+  const cdEnd = cdOff + cdSize;
+  let declaredBytes = 0;
+
+  for (let i = 0; i < cdCount; i++) {
+    if (pos + 46 > cdEnd || buf.readUInt32LE(pos) !== 0x02014b50) {
+      throw new UpdateError('Corrupt zip release archive (invalid central directory header).', 'io');
+    }
+    const flags = buf.readUInt16LE(pos + 8);
+    const method = buf.readUInt16LE(pos + 10);
+    const compSize = buf.readUInt32LE(pos + 20);
+    const uncompSize = buf.readUInt32LE(pos + 24);
+    const nameLen = buf.readUInt16LE(pos + 28);
+    const extraLen = buf.readUInt16LE(pos + 30);
+    const commentLen = buf.readUInt16LE(pos + 32);
+    const extAttrs = buf.readUInt32LE(pos + 38);
+    const localOff = buf.readUInt32LE(pos + 42);
+
+    if (pos + 46 + nameLen + extraLen + commentLen > cdEnd) {
+      throw new UpdateError('Corrupt zip release archive (truncated entry metadata).', 'io');
+    }
+    if ((flags & 1) !== 0) {
+      throw new UpdateError('Encrypted zip release archives are not supported.', 'io');
+    }
+    if (method !== 0 && method !== 8) {
+      throw new UpdateError(`Unsupported zip compression method (${method}).`, 'io');
+    }
+    if (compSize === 0xffffffff || uncompSize === 0xffffffff || localOff === 0xffffffff) {
+      throw new UpdateError('Unsupported ZIP64 entry in release archive.', 'io');
+    }
+
+    const rawName = buf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
+    pos += 46 + nameLen + extraLen + commentLen;
+
+    const unixType = (extAttrs >>> 16) & 0o170000;
+    if (unixType === 0o120000 || (unixType !== 0 && unixType !== 0o100000 && unixType !== 0o040000)) {
+      throw new UpdateError(`Release archive entry "${rawName}" has disallowed file type (symlinks/special files are not allowed).`, 'io');
+    }
+    const isDir = rawName.endsWith('/') || unixType === 0o040000;
+    const rel = safeMemberPath(isDir ? rawName.replace(/\/+$/, '') : rawName);
+    const full = path.join(resolvedDest, rel);
+    if (!full.startsWith(resolvedDest + path.sep)) {
+      throw new UpdateError(`Unsafe path in release archive: ${JSON.stringify(rawName)}`, 'io');
+    }
+
+    declaredBytes += uncompSize;
+    if (declaredBytes > limits.maxBytes) {
+      throw new UpdateError(`Release archive exceeds maximum unpacked size (${limits.maxBytes} bytes).`, 'io');
+    }
+
+    if (localOff + 30 > cdOff || buf.readUInt32LE(localOff) !== 0x04034b50) {
+      throw new UpdateError(`Corrupt zip release archive (invalid local header for ${rawName}).`, 'io');
+    }
+    const localNameLen = buf.readUInt16LE(localOff + 26);
+    const localExtraLen = buf.readUInt16LE(localOff + 28);
+    const dataStart = localOff + 30 + localNameLen + localExtraLen;
+    if (dataStart + compSize > cdOff) {
+      throw new UpdateError(`Corrupt zip release archive (data out of bounds for ${rawName}).`, 'io');
+    }
+
+    const unixMode = (extAttrs >>> 16) & 0o777;
+    const fileMode = (unixMode & 0o111) !== 0 ? 0o755 : 0o644;
+    entries.push({ rel, isDir, method, compSize, uncompSize, dataStart, fileMode });
+  }
+
+  // Pass 2: extract validated entries with actual decompressed size enforcement.
+  let actualBytes = 0;
+  for (const e of entries) {
+    const full = path.join(resolvedDest, e.rel);
+    if (e.isDir) {
+      fs.mkdirSync(full, { recursive: true });
+      continue;
+    }
+    const comp = buf.subarray(e.dataStart, e.dataStart + e.compSize);
+    let data: Buffer;
+    if (e.method === 0) {
+      data = comp;
+    } else {
+      const remaining = limits.maxBytes - actualBytes;
+      try {
+        data = zlib.inflateRawSync(comp, { maxOutputLength: remaining });
+      } catch (err) {
+        const code = (err as { code?: string }).code;
+        if (code === 'ERR_BUFFER_TOO_LARGE') {
+          throw new UpdateError(`Release archive exceeds maximum unpacked size (${limits.maxBytes} bytes).`, 'io');
+        }
+        throw new UpdateError(`Corrupt zip release archive (${e.rel}): ${(err as Error).message}`, 'io');
+      }
+    }
+    if (data.length !== e.uncompSize) {
+      throw new UpdateError(`Corrupt zip release archive (${e.rel}: unpacked size mismatch).`, 'io');
+    }
+    actualBytes += data.length;
+    if (actualBytes > limits.maxBytes) {
+      throw new UpdateError(`Release archive exceeds maximum unpacked size (${limits.maxBytes} bytes).`, 'io');
+    }
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, data, { flag: 'wx', mode: e.fileMode });
+  }
+}
+
+export async function extractArchive(
+  archiveFile: string,
+  dest: string,
+  limits: { maxBytes: number; maxEntries: number } = { maxBytes: 1024 ** 3, maxEntries: 100_000 },
+): Promise<void> {
   fs.rmSync(dest, { recursive: true, force: true });
   fs.mkdirSync(dest, { recursive: true });
   if (archiveFile.endsWith('.zip')) {
-    try {
-      execFileSync('tar', ['-xf', archiveFile, '-C', dest], { stdio: 'pipe', windowsHide: true });
-    } catch {
-      try {
-        execFileSync('unzip', ['-q', archiveFile, '-d', dest], { stdio: 'pipe', windowsHide: true });
-      } catch (e) {
-        throw new UpdateError(`Could not unpack ${path.basename(archiveFile)}: ${(e as Error).message}`, 'io');
-      }
-    }
+    extractZipArchive(archiveFile, dest, limits);
     return;
   }
   await extractTarStream(
     fs.createReadStream(archiveFile).pipe(zlib.createGunzip()),
     dest,
-    { maxBytes: 1024 ** 3, maxEntries: 100_000 },
+    limits,
   );
 }
 
 // ---------- macOS post-install hook & shim ----------
-export function defaultDarwinPostInstall(p: DarwinPostInstallPaths): void {
+export function defaultDarwinPostInstall(
+  p: DarwinPostInstallPaths,
+  warn: (line: string) => void = (m) => { process.stderr.write(`${m}\n`); },
+): void {
+  if (!fs.existsSync(p.termbotBin)) {
+    throw new UpdateError(`Staged macOS binary is missing: ${p.termbotBin}`, 'io');
+  }
   const dirs = [p.appDir, ...(p.serverDir ? [p.serverDir] : [])];
   for (const d of dirs) {
     try {
-      execFileSync('xattr', ['-dr', 'com.apple.quarantine', d], { stdio: 'ignore' });
-    } catch {
-      /* xattr missing or attribute absent */
+      execFileSync('xattr', ['-dr', 'com.apple.quarantine', d], { stdio: 'pipe' });
+    } catch (e: unknown) {
+      const err = e as { stderr?: Buffer | string; message?: string };
+      const stderr = typeof err.stderr === 'string' ? err.stderr : err.stderr?.toString('utf8') ?? '';
+      if (!/No such xattr/i.test(stderr)) {
+        throw new UpdateError(`Failed to clear macOS quarantine attribute on ${d}: ${stderr.trim() || err.message || String(e)}`, 'io');
+      }
     }
   }
   try {
@@ -353,7 +547,7 @@ export function defaultDarwinPostInstall(p: DarwinPostInstallPaths): void {
       stdio: 'pipe',
     });
   } catch (e) {
-    throw new UpdateError(`macOS ad-hoc codesign failed for termbot: ${(e as Error).message}`, 'io');
+    warn(`warning: macOS codesign skipped for termbot (${(e as Error).message}); using build-time embedded ad-hoc signature.`);
   }
   if (p.maestroBin && fs.existsSync(p.maestroBin)) {
     try {
@@ -361,27 +555,49 @@ export function defaultDarwinPostInstall(p: DarwinPostInstallPaths): void {
         stdio: 'pipe',
       });
     } catch (e) {
-      throw new UpdateError(`macOS ad-hoc codesign failed for maestro: ${(e as Error).message}`, 'io');
+      warn(`warning: macOS codesign skipped for maestro (${(e as Error).message}); using build-time embedded ad-hoc signature.`);
     }
   }
 }
 
-function writeShim(root: string, target: PlatformTarget): void {
+function posixQuote(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+function writeShim(root: string, target: PlatformTarget, appRel = 'app'): void {
   const binDir = path.join(root, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
   if (target.os === 'windows') {
     const dest = path.join(binDir, 'termbot.cmd');
     const tmp = `${dest}.new-${process.pid}`;
-    const body = `@echo off\r\nrem termBot launcher (installer)\r\nset "TERMBOT_ROOT=${root}"\r\n"${root}\\app\\bin\\termbot.exe" %*\r\n`;
+    const winApp = appRel.replace(/\//g, '\\');
+    const body = `@echo off\r\nrem termBot launcher (installer)\r\nset "TERMBOT_ROOT=${root}"\r\n"${root}\\${winApp}\\bin\\termbot.exe" %*\r\n`;
     fs.writeFileSync(tmp, body, 'ascii');
     fs.renameSync(tmp, dest);
     return;
   }
   const dest = path.join(binDir, 'termbot');
   const tmp = `${dest}.new-${process.pid}`;
-  const body = `#!/bin/sh\n# termBot launcher # added by the termBot installer\nexport TERMBOT_ROOT="${root}"\nexec "${root}/app/bin/termbot" "$@"\n`;
+  const binPath = path.join(root, appRel, 'bin', 'termbot');
+  const body = `#!/bin/sh\n# termBot launcher # added by the termBot installer\nexport TERMBOT_ROOT=${posixQuote(root)}\nexec ${posixQuote(binPath)} "$@"\n`;
   fs.writeFileSync(tmp, body, { mode: 0o755 });
   fs.renameSync(tmp, dest);
+}
+
+function sweepStaleWindowsApps(root: string, keepRels: Set<string>): void {
+  try {
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith('app-')) continue;
+      if (keepRels.has(entry.name)) continue;
+      try {
+        fs.rmSync(path.join(root, entry.name), { recursive: true, force: true });
+      } catch {
+        /* ignore EBUSY/EPERM on still-open binaries; cleaned on a later run */
+      }
+    }
+  } catch {
+    /* ignore */
+  }
 }
 
 function readServerVersion(serverDir: string): string {
@@ -458,12 +674,104 @@ export async function runUpdate(o: RunUpdateOpts = {}): Promise<RunUpdateResult>
 
   // ---- rollback ----
   if (o.rollback) {
-    ensureBinaryInstall();
+    const curInstall = ensureBinaryInstall();
     const prevDir = path.join(root, 'previous');
     const prevApp = path.join(prevDir, 'app');
+    const prevServer = path.join(prevDir, 'server');
+    const curServer = path.join(root, 'server');
+    const curInstallFile = path.join(root, 'install.json');
+    const prevInstallFile = path.join(prevDir, 'install.json');
     const prevInstall = readInstallRecord(prevDir);
+
+    if (target.os === 'windows') {
+      // Windows NTFS: switch bin/termbot.cmd back to the previous versioned app dir without renaming the running exe's parent dir.
+      const prevAppRel = prevInstall ? resolveAppRel(prevInstall) : null;
+      const targetExe = prevAppRel ? path.join(root, prevAppRel, 'bin', 'termbot.exe') : '';
+      if (!prevInstall || !prevAppRel || !fs.existsSync(targetExe)) {
+        throw new UpdateError('There is no previous version to roll back to.', 'none');
+      }
+
+      const wasRunning = (await server.status(effectiveEnv)).running;
+      if (wasRunning) {
+        say('› Stopping bundled Maestro server');
+        await server.stop(effectiveEnv);
+      }
+
+      const hasPrevServer = fs.existsSync(prevServer);
+      const swapDir = path.join(root, `.rollback-swap-${process.pid}-${Date.now()}`);
+      const swapServer = path.join(swapDir, 'server');
+      let liveSwapped = false;
+      try {
+        if (hasPrevServer) {
+          fs.mkdirSync(swapDir, { recursive: true });
+          if (fs.existsSync(curServer)) fs.renameSync(curServer, swapServer);
+          fs.renameSync(prevServer, curServer);
+          liveSwapped = true;
+          if (fs.existsSync(swapServer)) fs.renameSync(swapServer, prevServer);
+        }
+        writeShim(root, target, prevAppRel);
+        const curAppRel = resolveAppRel(curInstall);
+        writeJsonAtomic(prevInstallFile, { ...curInstall, appDir: curAppRel });
+        writeJsonAtomic(curInstallFile, { ...prevInstall, appDir: prevAppRel });
+      } catch (e) {
+        if (!liveSwapped && hasPrevServer) {
+          if (fs.existsSync(curServer) && !fs.existsSync(prevServer) && fs.existsSync(swapServer)) {
+            try { fs.renameSync(curServer, prevServer); } catch { /* best effort */ }
+          }
+          if (!fs.existsSync(curServer) && fs.existsSync(swapServer)) {
+            try { fs.renameSync(swapServer, curServer); } catch { /* best effort */ }
+          }
+        }
+        throw new UpdateError(`Rollback failed: ${(e as Error).message}`, 'io');
+      } finally {
+        const stranded = hasPrevServer && !fs.existsSync(curServer) && fs.existsSync(swapServer);
+        if (!stranded) fs.rmSync(swapDir, { recursive: true, force: true });
+      }
+
+      let restarted = false;
+      if (wasRunning) {
+        say('› Restarting bundled Maestro server');
+        try {
+          await server.start(effectiveEnv);
+          restarted = true;
+        } catch (e) {
+          throw new UpdateError(
+            `Rolled back termBot to ${prevInstall.version}, but failed to restart the bundled server: ${(e as Error).message}. Run 'termbot server logs' to inspect.`,
+            'io',
+          );
+        }
+      }
+
+      return {
+        changed: true,
+        available: false,
+        from: current,
+        to: prevInstall.version,
+        channel,
+        restarted,
+        rollback: true,
+        message: `Rolled back termBot to ${prevInstall.version} (was ${current}).${restarted ? ' Bundled server restarted.' : ''}`,
+      };
+    }
+
     if (!fs.existsSync(prevApp) || !prevInstall) {
       throw new UpdateError('There is no previous version to roll back to.', 'none');
+    }
+
+    // Run macOS quarantine strip + best-effort codesign on previous binaries BEFORE swapping them live.
+    if (target.os === 'darwin') {
+      const prevTermbotBin = path.join(prevApp, 'bin', `termbot${target.exe}`);
+      const prevMaestroBin = path.join(prevServer, `maestro${target.exe}`);
+      say('› Applying macOS quarantine removal and ad-hoc signature');
+      await darwinHook(
+        {
+          appDir: prevApp,
+          serverDir: fs.existsSync(prevServer) ? prevServer : null,
+          termbotBin: prevTermbotBin,
+          maestroBin: fs.existsSync(prevMaestroBin) ? prevMaestroBin : null,
+        },
+        say,
+      );
     }
 
     const wasRunning = (await server.status(effectiveEnv)).running;
@@ -474,68 +782,68 @@ export async function runUpdate(o: RunUpdateOpts = {}): Promise<RunUpdateResult>
 
     const swapDir = path.join(root, `.rollback-swap-${process.pid}-${Date.now()}`);
     const curApp = path.join(root, 'app');
-    const curServer = path.join(root, 'server');
-    const prevServer = path.join(prevDir, 'server');
-    const curInstallFile = path.join(root, 'install.json');
-    const prevInstallFile = path.join(prevDir, 'install.json');
+    const swapApp = path.join(swapDir, 'app');
+    const swapServer = path.join(swapDir, 'server');
+    const swapInstall = path.join(swapDir, 'install.json');
+    const hasPrevServer = fs.existsSync(prevServer);
 
-    let swappedApp = false;
-    let swappedServer = false;
+    let liveSwapped = false;
     try {
       fs.mkdirSync(swapDir, { recursive: true });
-      if (fs.existsSync(curApp)) fs.renameSync(curApp, path.join(swapDir, 'app'));
+      // Phase 1: move current live files aside into swapDir
+      if (fs.existsSync(curApp)) fs.renameSync(curApp, swapApp);
+      if (hasPrevServer && fs.existsSync(curServer)) fs.renameSync(curServer, swapServer);
+      if (fs.existsSync(curInstallFile)) fs.renameSync(curInstallFile, swapInstall);
+
+      // Phase 2: complete ALL renames into curApp / curServer / curInstallFile first
       fs.renameSync(prevApp, curApp);
-      swappedApp = true;
-      if (fs.existsSync(path.join(swapDir, 'app'))) fs.renameSync(path.join(swapDir, 'app'), prevApp);
-
-      if (fs.existsSync(prevServer)) {
-        if (fs.existsSync(curServer)) fs.renameSync(curServer, path.join(swapDir, 'server'));
-        fs.renameSync(prevServer, curServer);
-        swappedServer = true;
-        if (fs.existsSync(path.join(swapDir, 'server'))) fs.renameSync(path.join(swapDir, 'server'), prevServer);
-      }
-
-      if (fs.existsSync(curInstallFile)) fs.renameSync(curInstallFile, path.join(swapDir, 'install.json'));
+      if (hasPrevServer) fs.renameSync(prevServer, curServer);
       fs.renameSync(prevInstallFile, curInstallFile);
-      if (fs.existsSync(path.join(swapDir, 'install.json'))) {
-        fs.renameSync(path.join(swapDir, 'install.json'), prevInstallFile);
-      }
+      liveSwapped = true;
+
+      // Phase 3: move swapDir/* into previous/ ONLY after all live swaps succeed
+      if (fs.existsSync(swapApp)) fs.renameSync(swapApp, prevApp);
+      if (hasPrevServer && fs.existsSync(swapServer)) fs.renameSync(swapServer, prevServer);
+      if (fs.existsSync(swapInstall)) fs.renameSync(swapInstall, prevInstallFile);
     } catch (e) {
-      // Best-effort undo if rollback failed partway
-      if (swappedApp && fs.existsSync(curApp) && !fs.existsSync(prevApp)) {
-        try { fs.renameSync(curApp, prevApp); } catch { /* best effort */ }
-        if (fs.existsSync(path.join(swapDir, 'app'))) {
-          try { fs.renameSync(path.join(swapDir, 'app'), curApp); } catch { /* best effort */ }
-        }
-      }
-      if (swappedServer && fs.existsSync(curServer) && !fs.existsSync(prevServer)) {
-        try { fs.renameSync(curServer, prevServer); } catch { /* best effort */ }
-        if (fs.existsSync(path.join(swapDir, 'server'))) {
-          try { fs.renameSync(path.join(swapDir, 'server'), curServer); } catch { /* best effort */ }
+      if (!liveSwapped) {
+        const pairs: Array<[string, string, string]> = [
+          [curInstallFile, prevInstallFile, swapInstall],
+          ...(hasPrevServer ? [[curServer, prevServer, swapServer] as [string, string, string]] : []),
+          [curApp, prevApp, swapApp],
+        ];
+        for (const [cur, prev, swp] of pairs) {
+          if (fs.existsSync(cur) && !fs.existsSync(prev) && fs.existsSync(swp)) {
+            try { fs.renameSync(cur, prev); } catch { /* best effort */ }
+          }
+          if (!fs.existsSync(cur) && fs.existsSync(swp)) {
+            try { fs.renameSync(swp, cur); } catch { /* best effort */ }
+          }
         }
       }
       throw new UpdateError(`Rollback failed: ${(e as Error).message}`, 'io');
     } finally {
-      fs.rmSync(swapDir, { recursive: true, force: true });
+      const hasStranded =
+        (!fs.existsSync(curApp) && fs.existsSync(swapApp)) ||
+        (hasPrevServer && !fs.existsSync(curServer) && fs.existsSync(swapServer)) ||
+        (!fs.existsSync(curInstallFile) && fs.existsSync(swapInstall));
+      if (!hasStranded) fs.rmSync(swapDir, { recursive: true, force: true });
     }
 
-    const termbotBin = path.join(curApp, 'bin', `termbot${target.exe}`);
-    const maestroBin = path.join(curServer, `maestro${target.exe}`);
-    if (target.os === 'darwin') {
-      await darwinHook({
-        appDir: curApp,
-        serverDir: fs.existsSync(curServer) ? curServer : null,
-        termbotBin,
-        maestroBin: fs.existsSync(maestroBin) ? maestroBin : null,
-      });
-    }
     writeShim(root, target);
 
     let restarted = false;
     if (wasRunning) {
       say('› Restarting bundled Maestro server');
-      await server.start(effectiveEnv);
-      restarted = true;
+      try {
+        await server.start(effectiveEnv);
+        restarted = true;
+      } catch (e) {
+        throw new UpdateError(
+          `Rolled back termBot to ${prevInstall.version}, but failed to restart the bundled server: ${(e as Error).message}. Run 'termbot server logs' to inspect.`,
+          'io',
+        );
+      }
     }
 
     return {
@@ -700,10 +1008,24 @@ export async function runUpdate(o: RunUpdateOpts = {}): Promise<RunUpdateResult>
       if (!fs.existsSync(stagedTermbotBin)) {
         throw new UpdateError(`Release archive is missing bin/termbot${target.exe}.`, 'manifest');
       }
+      const stagedMaestroBin = path.join(stageServer, `maestro${target.exe}`);
       if (target.os !== 'windows') {
         fs.chmodSync(stagedTermbotBin, 0o755);
-        const stagedMaestro = path.join(stageServer, 'maestro');
-        if (shouldUpdateServer && fs.existsSync(stagedMaestro)) fs.chmodSync(stagedMaestro, 0o755);
+        if (shouldUpdateServer && fs.existsSync(stagedMaestroBin)) fs.chmodSync(stagedMaestroBin, 0o755);
+      }
+
+      // Run macOS quarantine strip + best-effort codesign on staged binaries BEFORE touching live install.
+      if (target.os === 'darwin') {
+        say('› Applying macOS quarantine removal and ad-hoc signature');
+        await darwinHook(
+          {
+            appDir: stageApp,
+            serverDir: shouldUpdateServer ? stageServer : null,
+            termbotBin: stagedTermbotBin,
+            maestroBin: shouldUpdateServer && fs.existsSync(stagedMaestroBin) ? stagedMaestroBin : null,
+          },
+          say,
+        );
       }
 
       // Stop bundled server if running before swapping binaries.
@@ -713,82 +1035,138 @@ export async function runUpdate(o: RunUpdateOpts = {}): Promise<RunUpdateResult>
         await server.stop(effectiveEnv);
       }
 
-      // Back up existing app, server, and install.json, then swap new dirs in atomically.
-      fs.mkdirSync(prevStage, { recursive: true });
-      let appMovedOut = false;
-      let serverMovedOut = false;
-      let appMovedIn = false;
-      let serverMovedIn = false;
+      let activeAppRel = 'app';
+      if (target.os === 'windows') {
+        // Windows NTFS cannot rename a directory holding the running termbot.exe.
+        // Stage into a versioned app-<version> dir and atomically repoint bin/termbot.cmd.
+        const prevAppRel = resolveAppRel(install);
+        const safeVer = manifest.version.replace(/[^0-9A-Za-z._-]/g, '_');
+        let nextAppRel = `app-${safeVer}`;
+        if (nextAppRel === prevAppRel || fs.existsSync(path.join(root, nextAppRel))) {
+          nextAppRel = `app-${safeVer}-${Date.now()}`;
+        }
+        activeAppRel = nextAppRel;
+        const nextAppAbs = path.join(root, nextAppRel);
 
-      try {
-        if (fs.existsSync(curApp)) {
-          fs.renameSync(curApp, path.join(prevStage, 'app'));
-          appMovedOut = true;
-        }
-        if (shouldUpdateServer && fs.existsSync(curServer)) {
-          fs.renameSync(curServer, path.join(prevStage, 'server'));
-          serverMovedOut = true;
-        }
-        if (fs.existsSync(curInstallFile)) {
-          fs.copyFileSync(curInstallFile, path.join(prevStage, 'install.json'));
+        fs.mkdirSync(prevStage, { recursive: true });
+        let serverMovedOut = false;
+        let serverMovedIn = false;
+        let appMovedIn = false;
+
+        try {
+          fs.renameSync(stageApp, nextAppAbs);
+          appMovedIn = true;
+          if (shouldUpdateServer && fs.existsSync(curServer)) {
+            fs.renameSync(curServer, path.join(prevStage, 'server'));
+            serverMovedOut = true;
+          }
+          if (shouldUpdateServer) {
+            fs.renameSync(stageServer, curServer);
+            serverMovedIn = true;
+          }
+          if (install) {
+            writeJsonAtomic(path.join(prevStage, 'install.json'), { ...install, appDir: prevAppRel });
+          } else if (fs.existsSync(curInstallFile)) {
+            fs.copyFileSync(curInstallFile, path.join(prevStage, 'install.json'));
+          }
+        } catch (e) {
+          if (serverMovedIn) fs.rmSync(curServer, { recursive: true, force: true });
+          if (serverMovedOut && fs.existsSync(path.join(prevStage, 'server'))) {
+            try { fs.renameSync(path.join(prevStage, 'server'), curServer); } catch { /* best effort */ }
+          }
+          if (appMovedIn) fs.rmSync(nextAppAbs, { recursive: true, force: true });
+          throw new UpdateError(`Failed to swap updated files into ${root}: ${(e as Error).message}`, 'io');
         }
 
-        fs.renameSync(stageApp, curApp);
-        appMovedIn = true;
-        if (shouldUpdateServer) {
-          fs.renameSync(stageServer, curServer);
-          serverMovedIn = true;
+        replaceDirAtomic(prevStage, path.join(root, 'previous'));
+        writeShim(root, target, activeAppRel);
+        const serverVer = fs.existsSync(curServer) ? readServerVersion(curServer) : '';
+        const nextRecord: InstallRecord = {
+          version: manifest.version,
+          kind: 'binary',
+          channel,
+          installedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+          os: target.os,
+          arch: target.arch,
+          appDir: activeAppRel,
+          server: shouldUpdateServer
+            ? { version: serverVer, ref: `release ${target.asset}` }
+            : (install?.server ?? { version: serverVer, ref: '' }),
+        };
+        writeJsonAtomic(curInstallFile, nextRecord);
+        sweepStaleWindowsApps(root, new Set([activeAppRel, prevAppRel]));
+      } else {
+        // POSIX: back up existing app, server, and install.json, then swap new dirs in atomically.
+        fs.mkdirSync(prevStage, { recursive: true });
+        let appMovedOut = false;
+        let serverMovedOut = false;
+        let appMovedIn = false;
+        let serverMovedIn = false;
+
+        try {
+          if (fs.existsSync(curApp)) {
+            fs.renameSync(curApp, path.join(prevStage, 'app'));
+            appMovedOut = true;
+          }
+          if (shouldUpdateServer && fs.existsSync(curServer)) {
+            fs.renameSync(curServer, path.join(prevStage, 'server'));
+            serverMovedOut = true;
+          }
+          if (fs.existsSync(curInstallFile)) {
+            fs.copyFileSync(curInstallFile, path.join(prevStage, 'install.json'));
+          }
+
+          fs.renameSync(stageApp, curApp);
+          appMovedIn = true;
+          if (shouldUpdateServer) {
+            fs.renameSync(stageServer, curServer);
+            serverMovedIn = true;
+          }
+        } catch (e) {
+          // Restore prior state on swap failure
+          if (appMovedIn) fs.rmSync(curApp, { recursive: true, force: true });
+          if (appMovedOut && fs.existsSync(path.join(prevStage, 'app'))) {
+            try { fs.renameSync(path.join(prevStage, 'app'), curApp); } catch { /* best effort */ }
+          }
+          if (serverMovedIn) fs.rmSync(curServer, { recursive: true, force: true });
+          if (serverMovedOut && fs.existsSync(path.join(prevStage, 'server'))) {
+            try { fs.renameSync(path.join(prevStage, 'server'), curServer); } catch { /* best effort */ }
+          }
+          throw new UpdateError(`Failed to swap updated files into ${root}: ${(e as Error).message}`, 'io');
         }
-      } catch (e) {
-        // Restore prior state on swap failure
-        if (appMovedIn) fs.rmSync(curApp, { recursive: true, force: true });
-        if (appMovedOut && fs.existsSync(path.join(prevStage, 'app'))) {
-          try { fs.renameSync(path.join(prevStage, 'app'), curApp); } catch { /* best effort */ }
-        }
-        if (serverMovedIn) fs.rmSync(curServer, { recursive: true, force: true });
-        if (serverMovedOut && fs.existsSync(path.join(prevStage, 'server'))) {
-          try { fs.renameSync(path.join(prevStage, 'server'), curServer); } catch { /* best effort */ }
-        }
-        throw new UpdateError(`Failed to swap updated files into ${root}: ${(e as Error).message}`, 'io');
+
+        // Publish backup as ~/.termbot/previous
+        replaceDirAtomic(prevStage, path.join(root, 'previous'));
+
+        // Refresh launcher shim and install.json
+        writeShim(root, target);
+        const serverVer = fs.existsSync(curServer) ? readServerVersion(curServer) : '';
+        const nextRecord: InstallRecord = {
+          version: manifest.version,
+          kind: 'binary',
+          channel,
+          installedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+          os: target.os,
+          arch: target.arch,
+          server: shouldUpdateServer
+            ? { version: serverVer, ref: `release ${target.asset}` }
+            : (install?.server ?? { version: serverVer, ref: '' }),
+        };
+        writeJsonAtomic(curInstallFile, nextRecord);
       }
-
-      // Publish backup as ~/.termbot/previous
-      replaceDirAtomic(prevStage, path.join(root, 'previous'));
-
-      // Run macOS quarantine strip + ad-hoc codesign on Darwin
-      const liveTermbotBin = path.join(curApp, 'bin', `termbot${target.exe}`);
-      const liveMaestroBin = path.join(curServer, `maestro${target.exe}`);
-      if (target.os === 'darwin') {
-        say('› Applying macOS quarantine removal and ad-hoc signature');
-        await darwinHook({
-          appDir: curApp,
-          serverDir: fs.existsSync(curServer) ? curServer : null,
-          termbotBin: liveTermbotBin,
-          maestroBin: fs.existsSync(liveMaestroBin) ? liveMaestroBin : null,
-        });
-      }
-
-      // Refresh launcher shim and install.json
-      writeShim(root, target);
-      const serverVer = fs.existsSync(curServer) ? readServerVersion(curServer) : '';
-      const nextRecord: InstallRecord = {
-        version: manifest.version,
-        kind: 'binary',
-        channel,
-        installedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-        os: target.os,
-        arch: target.arch,
-        server: shouldUpdateServer
-          ? { version: serverVer, ref: `release ${target.asset}` }
-          : (install?.server ?? { version: serverVer, ref: '' }),
-      };
-      writeJsonAtomic(curInstallFile, nextRecord);
 
       let restarted = false;
       if (wasRunning) {
         say('› Restarting bundled Maestro server');
-        await server.start(effectiveEnv);
-        restarted = true;
+        try {
+          await server.start(effectiveEnv);
+          restarted = true;
+        } catch (e) {
+          throw new UpdateError(
+            `Updated termBot to ${manifest.version}, but failed to restart the bundled server: ${(e as Error).message}. Run 'termbot update --rollback' to restore ${current} or 'termbot server logs' to inspect.`,
+            'io',
+          );
+        }
       }
 
       return {

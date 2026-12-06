@@ -342,7 +342,9 @@ export function verifyMachOAdhoc(buf: Buffer): MachOVerifyResult {
     return fail(`Invalid CodeDirectory magic 0x${cdMagic.toString(16)}.`);
   }
   const cdLen = buf.readUInt32BE(cdOff + 4);
-  if (cdOff + cdLen > csOff + sbLen) return fail('CodeDirectory extends past SuperBlob.');
+  if (cdLen < 44 || cdOff + cdLen > csOff + sbLen) {
+    return fail(`Invalid CodeDirectory length (${cdLen}).`);
+  }
 
   const version = buf.readUInt32BE(cdOff + 8);
   const flags = buf.readUInt32BE(cdOff + 12);
@@ -356,6 +358,9 @@ export function verifyMachOAdhoc(buf: Buffer): MachOVerifyResult {
 
   const adhoc = (flags & CS_ADHOC) !== 0;
 
+  if (identOffset < 44 || identOffset >= cdLen) {
+    return fail(`CodeDirectory identOffset (${identOffset}) out of bounds.`, { adhoc });
+  }
   const identStart = cdOff + identOffset;
   const identEnd = buf.indexOf(0, identStart);
   if (identEnd < 0 || identEnd >= cdOff + cdLen) {

@@ -1,14 +1,17 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign as edSign } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parse, updateCmd, UsageError } from '../../src/cli.js';
-import { keyIdOf, UpdateError, type Feed, type Release, type TrustedKey } from '../../src/update/core.js';
+import { GitHubFeed, keyIdOf, UpdateError, type Feed, type Release, type TrustedKey } from '../../src/update/core.js';
 import { RELEASE_KEYS } from '../../src/update/keys.js';
 import {
+  defaultDarwinPostInstall,
+  extractArchive,
   feedFor,
   platformTarget,
   readInstallRecord,
@@ -49,32 +52,116 @@ function makeKeyPair(): EphemeralKey {
   return { privPem, pubSpkiB64, keyId, trusted: { id: keyId, publicKey: pubSpkiB64, comment: 'test-key' } };
 }
 
-/** Creates a valid ustar `.tar.gz` archive with arbitrary entries (including custom paths/modes for tests). */
-function writeTarGz(dest: string, entries: Array<{ name: string; content: string | Buffer; mode?: number }>): void {
+/** Creates a valid ustar `.tar.gz` archive with arbitrary entries (including custom paths/modes/types for tests). */
+function writeTarGz(
+  dest: string,
+  entries: Array<{ name: string; content: string | Buffer; mode?: number; type?: string; rawSize?: string }>,
+): void {
   const chunks: Buffer[] = [];
   const octal = (n: number, w: number) => n.toString(8).padStart(w - 1, '0') + '\0';
-  for (const e of entries) {
-    const data = Buffer.isBuffer(e.content) ? e.content : Buffer.from(e.content, 'utf8');
+  const makeHeader = (name: string, size: number, mode: number, type: string, rawSize?: string): Buffer => {
     const h = Buffer.alloc(512);
-    h.write(e.name.slice(0, 100), 0, 'utf8');
-    h.write(octal(e.mode ?? 0o644, 8), 100);
+    h.write(name.slice(0, 100), 0, 'utf8');
+    h.write(octal(mode, 8), 100);
     h.write(octal(0, 8), 108);
     h.write(octal(0, 8), 116);
-    h.write(octal(data.length, 12), 124);
+    h.write(rawSize !== undefined ? rawSize : octal(size, 12), 124);
     h.write(octal(Math.floor(Date.now() / 1000), 12), 136);
     h.fill(' ', 148, 156);
-    h.write('0', 156);
+    h.write(type, 156);
     h.write('ustar\0', 257);
     h.write('00', 263);
     let sum = 0;
     for (const b of h) sum += b;
     h.write(octal(sum, 7) + ' ', 148);
-    chunks.push(h, data);
-    const pad = (512 - (data.length % 512)) % 512;
-    if (pad) chunks.push(Buffer.alloc(pad));
+    return h;
+  };
+  for (const e of entries) {
+    const data = Buffer.isBuffer(e.content) ? e.content : Buffer.from(e.content, 'utf8');
+    const type = e.type ?? '0';
+    if (type === '0' && e.name.length > 100) {
+      // Emit GNU 'L' longname header
+      const nameBuf = Buffer.from(e.name + '\0', 'utf8');
+      chunks.push(makeHeader('././@LongLink', nameBuf.length, 0o644, 'L'), nameBuf);
+      const npad = (512 - (nameBuf.length % 512)) % 512;
+      if (npad) chunks.push(Buffer.alloc(npad));
+    }
+    chunks.push(makeHeader(e.name, data.length, e.mode ?? 0o644, type, e.rawSize));
+    if (data.length) {
+      chunks.push(data);
+      const pad = (512 - (data.length % 512)) % 512;
+      if (pad) chunks.push(Buffer.alloc(pad));
+    }
   }
   chunks.push(Buffer.alloc(1024));
   fs.writeFileSync(dest, zlib.gzipSync(Buffer.concat(chunks)));
+}
+
+/** Creates a minimal valid `.zip` archive (stored or deflate) with optional custom Unix attrs / forged uncompressed size. */
+function writeZip(
+  dest: string,
+  entries: Array<{
+    name: string;
+    content: string | Buffer;
+    deflate?: boolean;
+    unixMode?: number;
+    declaredUncompSize?: number;
+  }>,
+): void {
+  const localParts: Buffer[] = [];
+  const cdParts: Buffer[] = [];
+  let offset = 0;
+  for (const e of entries) {
+    const raw = Buffer.isBuffer(e.content) ? e.content : Buffer.from(e.content, 'utf8');
+    const comp = e.deflate ? zlib.deflateRawSync(raw) : raw;
+    const method = e.deflate ? 8 : 0;
+    const nameBuf = Buffer.from(e.name, 'utf8');
+    const uncompSize = e.declaredUncompSize ?? raw.length;
+    const extAttrs = ((e.unixMode ?? (e.name.endsWith('/') ? 0o040755 : 0o100644)) << 16) >>> 0;
+
+    const lfh = Buffer.alloc(30);
+    lfh.writeUInt32LE(0x04034b50, 0);
+    lfh.writeUInt16LE(20, 4);
+    lfh.writeUInt16LE(0, 6);
+    lfh.writeUInt16LE(method, 8);
+    lfh.writeUInt32LE(0, 14); // crc
+    lfh.writeUInt32LE(comp.length, 18);
+    lfh.writeUInt32LE(uncompSize, 22);
+    lfh.writeUInt16LE(nameBuf.length, 26);
+    lfh.writeUInt16LE(0, 28);
+    localParts.push(lfh, nameBuf, comp);
+
+    const cdh = Buffer.alloc(46);
+    cdh.writeUInt32LE(0x02014b50, 0);
+    cdh.writeUInt16LE(0x0314, 4); // version made by: Unix
+    cdh.writeUInt16LE(20, 6);
+    cdh.writeUInt16LE(0, 8);
+    cdh.writeUInt16LE(method, 10);
+    cdh.writeUInt32LE(0, 16); // crc
+    cdh.writeUInt32LE(comp.length, 20);
+    cdh.writeUInt32LE(uncompSize, 24);
+    cdh.writeUInt16LE(nameBuf.length, 28);
+    cdh.writeUInt16LE(0, 30);
+    cdh.writeUInt16LE(0, 32);
+    cdh.writeUInt16LE(0, 34);
+    cdh.writeUInt16LE(0, 36);
+    cdh.writeUInt32LE(extAttrs, 38);
+    cdh.writeUInt32LE(offset, 42);
+    cdParts.push(cdh, nameBuf);
+
+    offset += 30 + nameBuf.length + comp.length;
+  }
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+  fs.writeFileSync(dest, Buffer.concat([...localParts, cdBuf, eocd]));
 }
 
 function makeSignedReleaseDir(opts: {
@@ -287,12 +374,12 @@ describe('signed termbot update', () => {
     expect(fs.readFileSync(path.join(root, 'data', 'user.db'), 'utf8')).toBe('precious-user-data');
   });
 
-  it('invokes macOS quarantine + codesign hook on darwin update and rollback', async () => {
+  it('invokes macOS quarantine + codesign hook on staged paths BEFORE swap on darwin update and rollback', async () => {
     const key = makeKeyPair();
     const root = makeInstalledRoot({ version: '0.1.0', os: 'darwin', arch: 'arm64' });
     const rel = makeSignedReleaseDir({ version: '0.2.0', assetName: 'termbot-darwin-arm64.tar.gz', key });
     const srv = mockServer(false);
-    const darwinCalls: DarwinPostInstallPaths[] = [];
+    const darwinCalls: Array<{ paths: DarwinPostInstallPaths; liveVerDuringHook: string }> = [];
 
     const res = await runUpdate({
       root,
@@ -301,28 +388,81 @@ describe('signed termbot update', () => {
       platform: 'darwin',
       arch: 'arm64',
       server: srv.lifecycle,
-      onDarwinPostInstall: (p) => { darwinCalls.push(p); },
+      onDarwinPostInstall: (p) => {
+        darwinCalls.push({
+          paths: p,
+          liveVerDuringHook: fs.readFileSync(path.join(root, 'app', 'bin', 'termbot'), 'utf8'),
+        });
+      },
     });
     expect(res.changed).toBe(true);
     expect(res.restarted).toBe(false);
     expect(srv.events).toEqual(['status']); // not running -> no stop/start
     expect(darwinCalls).toHaveLength(1);
-    expect(darwinCalls[0]).toEqual({
-      appDir: path.join(root, 'app'),
-      serverDir: path.join(root, 'server'),
-      termbotBin: path.join(root, 'app', 'bin', 'termbot'),
-      maestroBin: path.join(root, 'server', 'maestro'),
-    });
+    // Ran BEFORE swapping into live root/app (live app was still 0.1.0!)
+    expect(darwinCalls[0]!.liveVerDuringHook).toContain('0.1.0');
+    expect(darwinCalls[0]!.paths.appDir).not.toBe(path.join(root, 'app'));
+    expect(darwinCalls[0]!.paths.appDir).toContain('.update-staging-');
+    expect(darwinCalls[0]!.paths.termbotBin).toBe(path.join(darwinCalls[0]!.paths.appDir, 'bin', 'termbot'));
+    expect(darwinCalls[0]!.paths.maestroBin).toBe(path.join(darwinCalls[0]!.paths.serverDir!, 'maestro'));
 
+    // Rollback also invokes hook on previous/ BEFORE swapping live
     await runUpdate({
       root,
       rollback: true,
       platform: 'darwin',
       arch: 'arm64',
       server: srv.lifecycle,
-      onDarwinPostInstall: (p) => { darwinCalls.push(p); },
+      onDarwinPostInstall: (p) => {
+        darwinCalls.push({
+          paths: p,
+          liveVerDuringHook: fs.readFileSync(path.join(root, 'app', 'bin', 'termbot'), 'utf8'),
+        });
+      },
     });
     expect(darwinCalls).toHaveLength(2);
+    expect(darwinCalls[1]!.liveVerDuringHook).toContain('0.2.0');
+    expect(darwinCalls[1]!.paths.appDir).toBe(path.join(root, 'previous', 'app'));
+  });
+
+  it('defaultDarwinPostInstall warns non-fatally when codesign fails (CLT-less macOS) and fails on missing binary', () => {
+    const fakeBin = mkTmp('fake-darwin-bin-');
+    const stage = mkTmp('fake-darwin-stage-');
+    fs.mkdirSync(path.join(stage, 'app', 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(stage, 'server'), { recursive: true });
+    const termbotBin = path.join(stage, 'app', 'bin', 'termbot');
+    const maestroBin = path.join(stage, 'server', 'maestro');
+    fs.writeFileSync(termbotBin, '#!/bin/sh\necho ok\n', { mode: 0o755 });
+    fs.writeFileSync(maestroBin, '#!/bin/sh\necho ok\n', { mode: 0o755 });
+
+    // Stub xattr (succeeds) and codesign (fails as on stock macOS without CLT)
+    fs.writeFileSync(path.join(fakeBin, 'xattr'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(fakeBin, 'codesign'), '#!/bin/sh\necho "codesign_allocate: not found" >&2\nexit 1\n', { mode: 0o755 });
+
+    const origPath = process.env.PATH;
+    process.env.PATH = `${fakeBin}:${origPath ?? ''}`;
+    try {
+      const warnings: string[] = [];
+      expect(() => defaultDarwinPostInstall({
+        appDir: path.join(stage, 'app'),
+        serverDir: path.join(stage, 'server'),
+        termbotBin,
+        maestroBin,
+      }, (w) => warnings.push(w))).not.toThrow();
+      expect(warnings).toHaveLength(2);
+      expect(warnings[0]).toContain('build-time embedded ad-hoc signature');
+      expect(warnings[1]).toContain('maestro');
+
+      // Missing binary must still fail
+      expect(() => defaultDarwinPostInstall({
+        appDir: path.join(stage, 'app'),
+        serverDir: null,
+        termbotBin: path.join(stage, 'app', 'bin', 'missing'),
+        maestroBin: null,
+      })).toThrow(UpdateError);
+    } finally {
+      process.env.PATH = origPath;
+    }
   });
 
   it('rejects tampered signature, unknown key, tampered archive checksum, wrong product, and path traversal before touching install', async () => {
@@ -494,5 +634,367 @@ describe('CLI parse & updateCmd', () => {
     expect(failCode).toBe(1);
     const errJson = JSON.parse(lines.join('\n'));
     expect(errJson.code).toBe('signature');
+  });
+});
+
+describe('security & reliability hardening (review fixes)', () => {
+  it('GitHubFeed.download rejects wrong-origin & non-HTTPS URLs and strips Authorization on manual 302 redirect', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      calls.push({ url, init });
+      if (url.startsWith('https://api.github.com/repos/maastor/termbot/releases/assets/1')) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://objects.githubusercontent.com/signed/asset.tar.gz?token=s3' },
+        });
+      }
+      if (url.startsWith('https://objects.githubusercontent.com/signed/asset.tar.gz')) {
+        return new Response('archive-payload', { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const feed = new GitHubFeed({ repo: 'maastor/termbot', token: 'ghp_supersecret', useGh: false, fetchImpl: mockFetch });
+    const dest = path.join(mkTmp('gh-dl-'), 'out.tar.gz');
+
+    // 1. Wrong origin rejected BEFORE any fetch
+    const evilRel: Release = {
+      tag: 'v0.2.0', version: '0.2.0', prerelease: false,
+      assets: [{ name: 'a.tar.gz', size: 10, url: 'https://evil.example/a.tar.gz' }],
+    };
+    await expect(feed.download(evilRel, 'a.tar.gz', dest)).rejects.toMatchObject({ code: 'feed' });
+    expect(calls).toHaveLength(0);
+
+    // 2. Non-HTTPS asset URL rejected BEFORE any fetch
+    const httpRel: Release = {
+      tag: 'v0.2.0', version: '0.2.0', prerelease: false,
+      assets: [{ name: 'a.tar.gz', size: 10, url: 'http://api.github.com/repos/maastor/termbot/releases/assets/1' }],
+    };
+    await expect(feed.download(httpRel, 'a.tar.gz', dest)).rejects.toMatchObject({ code: 'feed' });
+    expect(calls).toHaveLength(0);
+
+    // 3. Valid GitHub API URL uses redirect:'manual', then follows 302 Location WITHOUT Authorization
+    const okRel: Release = {
+      tag: 'v0.2.0', version: '0.2.0', prerelease: false,
+      assets: [{ name: 'a.tar.gz', size: 15, url: 'https://api.github.com/repos/maastor/termbot/releases/assets/1' }],
+    };
+    await feed.download(okRel, 'a.tar.gz', dest);
+    expect(fs.readFileSync(dest, 'utf8')).toBe('archive-payload');
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.init?.redirect).toBe('manual');
+    expect((calls[0]!.init?.headers as Record<string, string>).authorization).toBe('Bearer ghp_supersecret');
+    expect(calls[1]!.url).toContain('objects.githubusercontent.com');
+    expect((calls[1]!.init?.headers as Record<string, string>).authorization).toBeUndefined();
+  });
+
+  it('extractArchive supports GNU L longnames (>100 bytes) and rejects invalid tar sizes and oversized g headers', async () => {
+    const tmp = mkTmp('tar-edge-');
+    const longPath = `termbot/deep/${'segment-'.repeat(16)}file.txt`;
+    expect(longPath.length).toBeGreaterThan(120);
+    const okTar = path.join(tmp, 'long.tar.gz');
+    writeTarGz(okTar, [{ name: longPath, content: 'long-name-ok' }]);
+    const out1 = path.join(tmp, 'out1');
+    await extractArchive(okTar, out1);
+    expect(fs.readFileSync(path.join(out1, longPath), 'utf8')).toBe('long-name-ok');
+
+    // Invalid (non-octal / negative) size rejected
+    const badSizeTar = path.join(tmp, 'bad-size.tar.gz');
+    writeTarGz(badSizeTar, [{ name: 'termbot/a.txt', content: '', rawSize: '-0000000001\0' }]);
+    await expect(extractArchive(badSizeTar, path.join(tmp, 'out2'))).rejects.toMatchObject({ code: 'io' });
+
+    // Oversized 'g' global pax header (> 64 KiB) rejected
+    const bigGTar = path.join(tmp, 'big-g.tar.gz');
+    writeTarGz(bigGTar, [{ name: 'pax_global_header', content: '', type: 'g', rawSize: (70 * 1024).toString(8).padStart(11, '0') + '\0' }]);
+    await expect(extractArchive(bigGTar, path.join(tmp, 'out3'))).rejects.toMatchObject({ code: 'io' });
+  });
+
+  it('extractArchive validates .zip entries (rejects traversal, symlinks, zip bombs) and Windows update uses versioned app dirs + safe rollback', async () => {
+    const tmp = mkTmp('zip-sec-');
+
+    // 1. Path traversal in zip rejected BEFORE writing any file
+    const travZip = path.join(tmp, 'trav.zip');
+    writeZip(travZip, [
+      { name: 'termbot/ok.txt', content: 'ok' },
+      { name: '../pwned.txt', content: 'nope' },
+    ]);
+    const travOut = path.join(tmp, 'trav-out');
+    await expect(extractArchive(travZip, travOut)).rejects.toMatchObject({ code: 'io' });
+    expect(fs.existsSync(path.join(travOut, 'termbot', 'ok.txt'))).toBe(false);
+    expect(fs.existsSync(path.join(tmp, 'pwned.txt'))).toBe(false);
+
+    // 2. Symlink in zip rejected
+    const symZip = path.join(tmp, 'sym.zip');
+    writeZip(symZip, [{ name: 'termbot/link', content: '/etc/passwd', unixMode: 0o120777 }]);
+    await expect(extractArchive(symZip, path.join(tmp, 'sym-out'))).rejects.toMatchObject({ code: 'io' });
+
+    // 3. Forged-header deflate zip bomb rejected via maxBytes
+    const bombZip = path.join(tmp, 'bomb.zip');
+    writeZip(bombZip, [{ name: 'termbot/big.bin', content: Buffer.alloc(64 * 1024, 0x41), deflate: true, declaredUncompSize: 16 }]);
+    await expect(extractArchive(bombZip, path.join(tmp, 'bomb-out'), { maxBytes: 4096, maxEntries: 100 })).rejects.toMatchObject({ code: 'io' });
+
+    // 4. Full Windows versioned app-<version> update, stale sweep, and rollback without renaming running exe dir
+    const key = makeKeyPair();
+    const root = mkTmp('termbot-win-');
+    fs.mkdirSync(path.join(root, 'app', 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'app-0.0.1', 'bin'), { recursive: true }); // stale inactive dir
+    fs.mkdirSync(path.join(root, 'server'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'data'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'app', 'bin', 'termbot.exe'), 'exe-0.1.0');
+    fs.writeFileSync(path.join(root, 'server', 'maestro.exe'), 'srv-0.1.0');
+    fs.writeFileSync(path.join(root, 'server', 'package.json'), JSON.stringify({ name: 'maestro', version: '0.1.0' }));
+    fs.writeFileSync(path.join(root, 'install.json'), JSON.stringify({ version: '0.1.0', kind: 'binary', os: 'windows', arch: 'x64', server: { version: '0.1.0', ref: 'release' } }));
+
+    const makeWinRel = (ver: string) => {
+      const dir = mkTmp(`win-rel-${ver}-`);
+      const asset = 'termbot-windows-x64.zip';
+      const zipPath = path.join(dir, asset);
+      writeZip(zipPath, [
+        { name: 'termbot/bin/termbot.exe', content: `exe-${ver}`, deflate: true },
+        { name: 'termbot/server/maestro.exe', content: `srv-${ver}`, deflate: true },
+        { name: 'termbot/server/package.json', content: JSON.stringify({ name: 'maestro', version: ver }), deflate: true },
+      ]);
+      const buf = fs.readFileSync(zipPath);
+      const sha256 = createHash('sha256').update(buf).digest('hex');
+      const m = { schema: 1, product: 'termbot', version: ver, tag: `v${ver}`, createdAt: new Date().toISOString(), assets: [{ name: asset, size: buf.length, sha256 }] };
+      const bytes = Buffer.from(JSON.stringify(m, null, 2) + '\n');
+      const sig = { alg: 'ed25519', keyId: key.keyId, sig: edSign(null, bytes, key.privPem).toString('base64') };
+      fs.writeFileSync(path.join(dir, 'manifest.json'), bytes);
+      fs.writeFileSync(path.join(dir, 'manifest.json.sig'), JSON.stringify(sig) + '\n');
+      return dir;
+    };
+
+    const srv = mockServer(false);
+    const r020 = makeWinRel('0.2.0');
+    const upd = await runUpdate({ root, from: r020, keys: [key.trusted], platform: 'win32', arch: 'x64', server: srv.lifecycle });
+    expect(upd.changed).toBe(true);
+    expect(readInstallRecord(root)?.appDir).toBe('app-0.2.0');
+    // Original running `app` directory was NOT renamed/moved, while stale `app-0.0.1` was swept
+    expect(fs.readFileSync(path.join(root, 'app', 'bin', 'termbot.exe'), 'utf8')).toBe('exe-0.1.0');
+    expect(fs.readFileSync(path.join(root, 'app-0.2.0', 'bin', 'termbot.exe'), 'utf8')).toBe('exe-0.2.0');
+    expect(fs.existsSync(path.join(root, 'app-0.0.1'))).toBe(false);
+    expect(fs.readFileSync(path.join(root, 'bin', 'termbot.cmd'), 'utf8')).toContain('app-0.2.0\\bin\\termbot.exe');
+
+    // Rollback repoints termbot.cmd back to `app` without renaming `app-0.2.0`
+    const rb = await runUpdate({ root, rollback: true, platform: 'win32', arch: 'x64', server: srv.lifecycle });
+    expect(rb.changed).toBe(true);
+    expect(rb.to).toBe('0.1.0');
+    expect(fs.existsSync(path.join(root, 'app-0.2.0', 'bin', 'termbot.exe'))).toBe(true);
+    expect(fs.readFileSync(path.join(root, 'bin', 'termbot.cmd'), 'utf8')).toContain('\\app\\bin\\termbot.exe');
+    expect(readInstallRecord(root)?.version).toBe('0.1.0');
+  });
+
+  it('rollback partial-failure recovery restores all live files from swapDir without deleting them', async () => {
+    const key = makeKeyPair();
+    const root = makeInstalledRoot({ version: '0.1.0' });
+    const rel = makeSignedReleaseDir({ version: '0.2.0', key });
+    const srv = mockServer(false);
+    await runUpdate({ root, from: rel.dir, keys: [key.trusted], platform: 'linux', arch: 'x64', server: srv.lifecycle });
+
+    // Inject EIO on the third Phase-2 rename (previous/install.json -> install.json) after curApp & curServer already moved
+    const realRename = fs.renameSync.bind(fs);
+    const prevInstall = path.join(root, 'previous', 'install.json');
+    const curInstall = path.join(root, 'install.json');
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(from) === prevInstall && String(to) === curInstall) {
+        throw Object.assign(new Error('simulated EIO during rollback'), { code: 'EIO' });
+      }
+      return realRename(from, to);
+    });
+    try {
+      await expect(
+        runUpdate({ root, rollback: true, platform: 'linux', arch: 'x64', server: srv.lifecycle }),
+      ).rejects.toMatchObject({ code: 'io' });
+    } finally {
+      spy.mockRestore();
+    }
+
+    // Live 0.2.0 files AND previous 0.1.0 backup are completely intact
+    expect(fs.readFileSync(path.join(root, 'app', 'bin', 'termbot'), 'utf8')).toContain('0.2.0');
+    expect(fs.readFileSync(path.join(root, 'server', 'maestro'), 'utf8')).toContain('maestro-0.2.0');
+    expect(readInstallRecord(root)?.version).toBe('0.2.0');
+    expect(fs.readFileSync(path.join(root, 'previous', 'app', 'bin', 'termbot'), 'utf8')).toContain('0.1.0');
+    expect(readInstallRecord(path.join(root, 'previous'))?.version).toBe('0.1.0');
+  });
+
+  it('wraps server.start() failures in UpdateError(io) with --rollback guidance and quotes special-char root in POSIX shim', async () => {
+    const key = makeKeyPair();
+    const base = mkTmp('termbot-q-');
+    const weirdRoot = path.join(base, "my 'bot' $HOME");
+    fs.mkdirSync(path.join(weirdRoot, 'app', 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(weirdRoot, 'server'), { recursive: true });
+    fs.writeFileSync(path.join(weirdRoot, 'app', 'bin', 'termbot'), '#!/bin/sh\necho 0.1.0\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(weirdRoot, 'server', 'maestro'), '#!/bin/sh\necho 0.1.0\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(weirdRoot, 'server', 'package.json'), JSON.stringify({ name: 'maestro', version: '0.1.0' }));
+    fs.writeFileSync(path.join(weirdRoot, 'install.json'), JSON.stringify({ version: '0.1.0', kind: 'binary', os: 'linux', arch: 'x64', server: { version: '0.1.0', ref: 'release' } }));
+
+    const rel = makeSignedReleaseDir({ version: '0.2.0', key });
+    const failingServer: ServerLifecycle = {
+      async status() { return { running: true }; },
+      async stop() { return true; },
+      async start() { throw new Error('port busy'); },
+    };
+
+    await expect(
+      runUpdate({ root: weirdRoot, from: rel.dir, keys: [key.trusted], platform: 'linux', arch: 'x64', server: failingServer }),
+    ).rejects.toMatchObject({ code: 'io', message: expect.stringContaining('--rollback') });
+
+    // Verify POSIX shim uses single-quote escaping and runs cleanly without expanding $HOME
+    const shim = path.join(weirdRoot, 'bin', 'termbot');
+    const shimText = fs.readFileSync(shim, 'utf8');
+    expect(shimText).toContain(`'\\''bot'\\'' $HOME'`);
+    const runOut = execFileSync(shim, [], { encoding: 'utf8' });
+    expect(runOut.trim()).toBe('0.2.0');
+  });
+
+  it('scripts/release/verify.mjs fails closed on missing asset, bad alg, bad schema, and size mismatch', () => {
+    const key = makeKeyPair();
+    const rel = makeSignedReleaseDir({ version: '0.2.0', key, useSignScript: true });
+    const verifyScript = path.join(REPO_ROOT, 'scripts/release/verify.mjs');
+
+    // Missing asset fails closed
+    const missingDir = mkTmp('verify-missing-');
+    fs.copyFileSync(path.join(rel.dir, 'manifest.json'), path.join(missingDir, 'manifest.json'));
+    fs.copyFileSync(path.join(rel.dir, 'manifest.json.sig'), path.join(missingDir, 'manifest.json.sig'));
+    const rMissing = spawnSync(process.execPath, [verifyScript, '--dir', missingDir, '--pubkey', key.pubSpkiB64], { encoding: 'utf8' });
+    expect(rMissing.status).not.toBe(0);
+    expect(rMissing.stdout).toContain('missing');
+
+    // Bad alg fails closed
+    const badAlgDir = mkTmp('verify-alg-');
+    fs.cpSync(rel.dir, badAlgDir, { recursive: true });
+    const sigObj = JSON.parse(fs.readFileSync(path.join(badAlgDir, 'manifest.json.sig'), 'utf8'));
+    sigObj.alg = 'rsa';
+    fs.writeFileSync(path.join(badAlgDir, 'manifest.json.sig'), JSON.stringify(sigObj));
+    const rAlg = spawnSync(process.execPath, [verifyScript, '--dir', badAlgDir, '--pubkey', key.pubSpkiB64], { encoding: 'utf8' });
+    expect(rAlg.status).not.toBe(0);
+
+    // Wrong schema (signed with valid key) fails closed
+    const badSchemaDir = mkTmp('verify-schema-');
+    fs.cpSync(rel.dir, badSchemaDir, { recursive: true });
+    const m2 = JSON.parse(fs.readFileSync(path.join(badSchemaDir, 'manifest.json'), 'utf8'));
+    m2.schema = 2;
+    const b2 = Buffer.from(JSON.stringify(m2, null, 2) + '\n');
+    fs.writeFileSync(path.join(badSchemaDir, 'manifest.json'), b2);
+    fs.writeFileSync(path.join(badSchemaDir, 'manifest.json.sig'), JSON.stringify({ alg: 'ed25519', keyId: key.keyId, sig: edSign(null, b2, key.privPem).toString('base64') }));
+    const rSchema = spawnSync(process.execPath, [verifyScript, '--dir', badSchemaDir, '--pubkey', key.pubSpkiB64], { encoding: 'utf8' });
+    expect(rSchema.status).not.toBe(0);
+  });
+
+  it('install.sh enforces fail-closed signatures, OpenSSL/awk verification, --version binding, and never leaks tokens to non-GitHub hosts', async () => {
+    const key = makeKeyPair();
+    const osName = process.platform === 'darwin' ? 'darwin' : 'linux';
+    const archName = process.arch === 'arm64' ? 'arm64' : 'x64';
+    const assetName = `termbot-${osName}-${archName}.tar.gz`;
+    const signedRel = makeSignedReleaseDir({ version: '2.3.4', assetName, key, useSignScript: true });
+    const installSh = path.join(REPO_ROOT, 'install.sh');
+
+    // 1. Fail-closed on unsigned dir (SHA256SUMS only, no manifest.json.sig)
+    const unsignedDir = mkTmp('unsigned-rel-');
+    fs.copyFileSync(signedRel.archivePath, path.join(unsignedDir, assetName));
+    fs.copyFileSync(path.join(signedRel.dir, 'SHA256SUMS'), path.join(unsignedDir, 'SHA256SUMS'));
+    const home1 = mkTmp('home-unsigned-');
+    const rFail = spawnSync('sh', [installSh, '--from', unsignedDir, '--no-server'], {
+      env: { HOME: home1, PATH: process.env.PATH, TERMBOT_NO_MODIFY_PATH: '1' },
+      encoding: 'utf8',
+    });
+    expect(rFail.status).not.toBe(0);
+    expect(rFail.stderr).toContain('--allow-unsigned');
+
+    // 2. TERMBOT_REQUIRE_SIGNATURE=1 still fails even with --allow-unsigned
+    const rReq = spawnSync('sh', [installSh, '--from', unsignedDir, '--no-server', '--allow-unsigned'], {
+      env: { HOME: home1, PATH: process.env.PATH, TERMBOT_NO_MODIFY_PATH: '1', TERMBOT_REQUIRE_SIGNATURE: '1' },
+      encoding: 'utf8',
+    });
+    expect(rReq.status).not.toBe(0);
+    expect(rReq.stderr).toContain('TERMBOT_REQUIRE_SIGNATURE=1');
+
+    // 3. --allow-unsigned succeeds on SHA256SUMS-only dir
+    const rAllow = spawnSync('sh', [installSh, '--from', unsignedDir, '--no-server', '--allow-unsigned'], {
+      env: { HOME: home1, PATH: process.env.PATH, TERMBOT_NO_MODIFY_PATH: '1' },
+      encoding: 'utf8',
+    });
+    expect(rAllow.status, rAllow.stderr + rAllow.stdout).toBe(0);
+
+    // 4. Signed dir with --version binding (mismatch fails, match succeeds)
+    const home2 = mkTmp('home-signed-');
+    const rWrongVer = spawnSync('sh', [installSh, '--from', signedRel.dir, '--version', 'v1.0.0', '--no-server'], {
+      env: { HOME: home2, PATH: process.env.PATH, TERMBOT_NO_MODIFY_PATH: '1', TERMBOT_UPDATE_TRUSTED_KEYS: key.pubSpkiB64 },
+      encoding: 'utf8',
+    });
+    expect(rWrongVer.status).not.toBe(0);
+
+    // 5. OpenSSL + pure awk path (strip node, bun, and python3 from a restricted PATH)
+    const noJsBin = mkTmp('no-js-bin-');
+    for (const tool of ['sh', 'tar', 'gzip', 'mkdir', 'rm', 'mv', 'cp', 'chmod', 'cat', 'sed', 'awk', 'grep', 'cut', 'tr', 'head', 'tail', 'wc', 'uname', 'dirname', 'basename', 'find', 'mktemp', 'date', 'fold', 'sha256sum', 'shasum', 'openssl', 'base64']) {
+      const found = spawnSync('which', [tool], { encoding: 'utf8' }).stdout.trim();
+      if (found && fs.existsSync(found)) fs.symlinkSync(found, path.join(noJsBin, tool));
+    }
+    const rOpenSslWrongVer = spawnSync('sh', [installSh, '--from', signedRel.dir, '--version', 'v1.0.0', '--no-server'], {
+      env: { HOME: home2, PATH: noJsBin, TERMBOT_NO_MODIFY_PATH: '1', TERMBOT_UPDATE_TRUSTED_KEYS: key.pubSpkiB64 },
+      encoding: 'utf8',
+    });
+    expect(rOpenSslWrongVer.status).not.toBe(0);
+    const rOpenSsl = spawnSync('sh', [installSh, '--from', signedRel.dir, '--version', 'v2.3.4', '--no-server'], {
+      env: { HOME: home2, PATH: noJsBin, TERMBOT_NO_MODIFY_PATH: '1', TERMBOT_UPDATE_TRUSTED_KEYS: key.pubSpkiB64 },
+      encoding: 'utf8',
+    });
+    expect(rOpenSsl.status, rOpenSsl.stderr + rOpenSsl.stdout).toBe(0);
+    expect(rOpenSsl.stdout).toContain(`Verified ${assetName} Ed25519 signature (key ${key.keyId})`);
+
+    // 6. Non-GitHub --from URL never receives Authorization header even when GITHUB_TOKEN is set
+    const receivedAuth: Array<string | undefined> = [];
+    const srv = http.createServer((req, res) => {
+      receivedAuth.push(req.headers.authorization);
+      res.writeHead(401);
+      res.end('nope');
+    });
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const { port } = srv.address() as { port: number };
+      const home3 = mkTmp('home-noleak-');
+      const rNoLeak = await new Promise<{ status: number | null; stderr: string }>((resolve, reject) => {
+        const child = spawn('sh', [installSh, '--from', `http://127.0.0.1:${port}/${assetName}`, '--no-server'], {
+          env: { HOME: home3, PATH: process.env.PATH, TERMBOT_NO_MODIFY_PATH: '1', GITHUB_TOKEN: 'ghp_must_not_leak' },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stderr = '';
+        child.stderr.on('data', (d) => { stderr += d; });
+        child.on('error', reject);
+        child.on('close', (status) => resolve({ status, stderr }));
+      });
+      expect(rNoLeak.status).not.toBe(0);
+      expect(receivedAuth.length).toBeGreaterThanOrEqual(1);
+      expect(receivedAuth.every((h) => h === undefined)).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
+  it('install.ps1 embedded verify-manifest.cjs parses process.argv.slice(2) and enforces version binding', () => {
+    const ps1 = fs.readFileSync(path.join(REPO_ROOT, 'install.ps1'), 'utf8');
+    const match = /\$verifier = @'\r?\n([\s\S]*?)\r?\n'@/.exec(ps1);
+    expect(match).not.toBeNull();
+    const verifierScript = path.join(mkTmp('ps1-verify-'), 'verify-manifest.cjs');
+    fs.writeFileSync(verifierScript, match![1]!, 'utf8');
+
+    const key = makeKeyPair();
+    const rel = makeSignedReleaseDir({ version: '3.4.5', assetName: 'termbot-windows-x64.zip', key });
+    const ok = spawnSync(
+      process.execPath,
+      [verifierScript, path.join(rel.dir, 'manifest.json'), path.join(rel.dir, 'manifest.json.sig'), rel.archivePath, rel.assetName, key.pubSpkiB64, 'v3.4.5'],
+      { encoding: 'utf8' },
+    );
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stdout.trim()).toBe(key.keyId);
+
+    const badVer = spawnSync(
+      process.execPath,
+      [verifierScript, path.join(rel.dir, 'manifest.json'), path.join(rel.dir, 'manifest.json.sig'), rel.archivePath, rel.assetName, key.pubSpkiB64, 'v9.9.9'],
+      { encoding: 'utf8' },
+    );
+    expect(badVer.status).not.toBe(0);
+    expect(badVer.stderr).toContain('does not match requested version');
   });
 });

@@ -65,7 +65,7 @@ for (const t of targets) {
   const file = path.join(out, name);
   fs.rmSync(file, { force: true });
   if (win) run('python3', ['-c', `import shutil,sys; shutil.make_archive(sys.argv[1], 'zip', sys.argv[2], 'termbot')`, file.replace(/\.zip$/, ''), path.dirname(stage)]);
-  else run('tar', ['-czf', file, '-C', path.dirname(stage), 'termbot']);
+  else run('tar', ['--format=posix', '-czf', file, '-C', path.dirname(stage), 'termbot']);
   fs.rmSync(path.dirname(stage), { recursive: true, force: true });
   made.push(file);
   console.log('built', path.relative(ROOT, file), `${(fs.statSync(file).size / 1048576).toFixed(1)} MB`);

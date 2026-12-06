@@ -14,7 +14,8 @@ param(
   [string]$ServerFrom = $env:TERMBOT_SERVER_SOURCE,
   [string]$Version = $(if ($env:TERMBOT_VERSION) { $env:TERMBOT_VERSION } else { 'latest' }),
   [switch]$Source = [bool]$env:TERMBOT_FROM_SOURCE,
-  [switch]$NoServer = [bool]$env:TERMBOT_NO_SERVER
+  [switch]$NoServer = [bool]$env:TERMBOT_NO_SERVER,
+  [switch]$AllowUnsigned = ($env:TERMBOT_ALLOW_UNSIGNED -eq '1')
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -74,9 +75,41 @@ New-Item -ItemType Directory -Path $Tmp | Out-Null
 $Token = @($env:TERMBOT_GITHUB_TOKEN, $env:GITHUB_TOKEN, $env:GH_TOKEN) | Where-Object { $_ } | Select-Object -First 1
 if (-not $Token -and (Get-Command gh -ErrorAction SilentlyContinue)) { try { $Token = (& gh auth token 2>$null) } catch {} }
 function Get-GH($url, $out, $accept = 'application/vnd.github+json') {
-  $h = @{ Accept = $accept; 'User-Agent' = 'termbot-installer' }
-  if ($Token) { $h.Authorization = "Bearer $Token" }
-  Invoke-WebRequest -UseBasicParsing -Uri $url -Headers $h -OutFile $out
+  $uri = [Uri]$url
+  if ($uri.Scheme -ne 'https' -or ($uri.Host -ne 'api.github.com' -and $uri.Host -ne 'github.com')) {
+    Die "Refusing to send GitHub credentials to unexpected URL: $url"
+  }
+  $req = [System.Net.HttpWebRequest]::Create($uri)
+  $req.AllowAutoRedirect = $false
+  $req.Accept = $accept
+  $req.UserAgent = 'termbot-installer'
+  if ($Token) { $req.Headers['Authorization'] = "Bearer $Token" }
+  $resp = $null
+  try {
+    $resp = [System.Net.HttpWebResponse]$req.GetResponse()
+  } catch [System.Net.WebException] {
+    if ($_.Exception.Response) { $resp = [System.Net.HttpWebResponse]$_.Exception.Response } else { throw }
+  }
+  try {
+    $code = [int]$resp.StatusCode
+    if ($code -ge 300 -and $code -lt 400) {
+      $loc = $resp.Headers['Location']
+      if (-not $loc) { Die "Redirect without Location header from $url" }
+      $locUri = [Uri]::new($uri, $loc)
+      if ($locUri.Scheme -ne 'https') { Die "Refusing non-HTTPS redirect from GitHub: $locUri" }
+      # Follow redirect WITHOUT Authorization header so tokens never leave GitHub
+      Invoke-WebRequest -UseBasicParsing -Uri $locUri.AbsoluteUri -OutFile $out
+      return
+    }
+    if ($code -lt 200 -or $code -ge 300) {
+      throw "HTTP $code from $url"
+    }
+    $inStream = $resp.GetResponseStream()
+    $fs = [IO.File]::Create($out)
+    try { $inStream.CopyTo($fs) } finally { $fs.Dispose(); $inStream.Dispose() }
+  } finally {
+    if ($resp) { $resp.Dispose() }
+  }
 }
 
 function Verify-BinaryArchive([string]$archivePath, [string]$assetName, [string]$metaDir) {
@@ -85,6 +118,7 @@ function Verify-BinaryArchive([string]$archivePath, [string]$assetName, [string]
     $allKeys = if ($allKeys) { "$allKeys,$($env:TERMBOT_UPDATE_TRUSTED_KEYS)" } else { $env:TERMBOT_UPDATE_TRUSTED_KEYS }
   }
   $gotHash = (Get-FileHash $archivePath -Algorithm SHA256).Hash.ToLower()
+  $gotSize = (Get-Item $archivePath).Length
 
   if ($metaDir -and (Test-Path (Join-Path $metaDir 'SHA256SUMS'))) {
     $sumLine = Get-Content (Join-Path $metaDir 'SHA256SUMS') | Where-Object { $_ -match "^\s*([0-9a-fA-F]{64})\s+$([regex]::Escape($assetName))\s*$" } | Select-Object -First 1
@@ -97,44 +131,73 @@ function Verify-BinaryArchive([string]$archivePath, [string]$assetName, [string]
 
   $mf = if ($metaDir) { Join-Path $metaDir 'manifest.json' } else { '' }
   $sf = if ($metaDir) { Join-Path $metaDir 'manifest.json.sig' } else { '' }
-  if ($metaDir -and (Test-Path $mf) -and (Test-Path $sf)) {
-    $js = Get-Command node -ErrorAction SilentlyContinue
-    if (-not $js) { $js = Get-Command bun -ErrorAction SilentlyContinue }
-    if ($js) {
-      $verifier = @'
+  $hasManifest = $metaDir -and (Test-Path $mf) -and (Test-Path $sf)
+
+  if (-not $hasManifest) {
+    if ($env:TERMBOT_REQUIRE_SIGNATURE -eq '1') {
+      Die 'Ed25519 signature verification required (TERMBOT_REQUIRE_SIGNATURE=1), but manifest.json and manifest.json.sig were not found.'
+    }
+    if ($AllowUnsigned) {
+      Warn "No manifest.json + manifest.json.sig found for $assetName; continuing without Ed25519 signature verification (-AllowUnsigned)."
+      return
+    }
+    Die "Refusing to install unsigned binary archive $assetName (manifest.json and manifest.json.sig not found). Re-run with -AllowUnsigned (or TERMBOT_ALLOW_UNSIGNED=1) for SHA-256-only / unsigned installs."
+  }
+
+  $js = Get-Command node -ErrorAction SilentlyContinue
+  if (-not $js) { $js = Get-Command bun -ErrorAction SilentlyContinue }
+  if ($js) {
+    $verifier = @'
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const [mfPath, sfPath, archivePath, assetName, keysCsv] = process.argv.slice(1);
+const [mfPath, sfPath, archivePath, assetName, keysCsv, expectedVersion] = process.argv.slice(2);
 const keys = keysCsv.split(',').map((k) => k.trim()).filter(Boolean);
 const fail = (m) => { console.error(m); process.exit(1); };
 if (!keys.length) fail('no trusted release public keys configured');
 const bytes = fs.readFileSync(mfPath);
-const sig = JSON.parse(fs.readFileSync(sfPath, 'utf8'));
+let sig;
+try { sig = JSON.parse(fs.readFileSync(sfPath, 'utf8')); } catch { fail('manifest.json.sig is not valid JSON'); }
 if (!sig || sig.alg !== 'ed25519' || typeof sig.keyId !== 'string' || typeof sig.sig !== 'string') fail('manifest.json.sig has an unknown format');
 const key = keys.find((k) => crypto.createHash('sha256').update(Buffer.from(k, 'base64')).digest('hex').slice(0, 16) === sig.keyId);
 if (!key) fail(`release is signed with an unknown key (${sig.keyId})`);
-const ok = crypto.verify(null, bytes, crypto.createPublicKey({ key: Buffer.from(key, 'base64'), format: 'der', type: 'spki' }), Buffer.from(sig.sig, 'base64'));
+let ok = false;
+try {
+  ok = crypto.verify(null, bytes, crypto.createPublicKey({ key: Buffer.from(key, 'base64'), format: 'der', type: 'spki' }), Buffer.from(sig.sig, 'base64'));
+} catch { ok = false; }
 if (!ok) fail('Ed25519 signature does not match manifest.json');
-const m = JSON.parse(bytes.toString('utf8'));
-if (m.schema !== 1 || m.product !== 'termbot' || !Array.isArray(m.assets)) fail(`manifest is invalid or for product ${m && m.product}`);
+let m;
+try { m = JSON.parse(bytes.toString('utf8')); } catch { fail('manifest.json is not valid JSON'); }
+if (m.schema !== 1 || m.product !== 'termbot' || typeof m.version !== 'string' || !Array.isArray(m.assets)) fail(`manifest is invalid or for product ${m && m.product}`);
+if (expectedVersion && expectedVersion !== 'latest') {
+  const want = expectedVersion.replace(/^v/, '');
+  if (m.version !== want) fail(`signed manifest version (${m.version}) does not match requested version (${want})`);
+}
 const a = m.assets.find((x) => x && x.name === assetName);
 if (!a) fail(`${assetName} is not listed in the signed manifest`);
 const buf = fs.readFileSync(archivePath);
 if (buf.length !== a.size || crypto.createHash('sha256').update(buf).digest('hex') !== a.sha256) fail(`${assetName} does not match the signed manifest`);
 process.stdout.write(sig.keyId);
 '@
-      $vfile = Join-Path $Tmp 'verify-manifest.cjs'
-      Set-Content -Path $vfile -Value $verifier -Encoding UTF8
-      $kid = & $js.Source $vfile $mf $sf $archivePath $assetName $allKeys
-      if ($LASTEXITCODE) { Die 'Release signature verification failed.' }
-      Say "Verified $assetName Ed25519 signature (key $kid)"
-    } else {
-      $m = Get-Content $mf -Raw | ConvertFrom-Json
-      $a = $m.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1
-      if (-not $a -or $a.sha256.ToLower() -ne $gotHash) { Die "$assetName does not match manifest.json." }
-      if ($env:TERMBOT_REQUIRE_SIGNATURE -eq '1') { Die 'Ed25519 signature verification required (TERMBOT_REQUIRE_SIGNATURE=1) but node or bun is not installed.' }
-      Warn "Verified SHA-256 checksum for $assetName, but neither node nor bun is available to verify manifest.json.sig."
+    $vfile = Join-Path $Tmp 'verify-manifest.cjs'
+    Set-Content -Path $vfile -Value $verifier -Encoding UTF8
+    $kid = & $js.Source $vfile $mf $sf $archivePath $assetName $allKeys $Version
+    if ($LASTEXITCODE) { Die 'Release signature verification failed.' }
+    Say "Verified $assetName Ed25519 signature (key $kid)"
+  } else {
+    $m = Get-Content $mf -Raw | ConvertFrom-Json
+    if ($m.schema -ne 1 -or $m.product -ne 'termbot' -or -not $m.assets) { Die 'manifest.json has an invalid schema or product.' }
+    if ($Version -and $Version -ne 'latest') {
+      $wantVer = $Version -replace '^v', ''
+      if ($m.version -ne $wantVer) { Die "manifest version ($($m.version)) does not match requested version ($wantVer)." }
     }
+    $a = $m.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1
+    if (-not $a -or $a.size -ne $gotSize -or $a.sha256.ToLower() -ne $gotHash) { Die "$assetName does not match manifest.json." }
+    if ($env:TERMBOT_REQUIRE_SIGNATURE -eq '1') { Die 'Ed25519 signature verification required (TERMBOT_REQUIRE_SIGNATURE=1) but node or bun is not installed.' }
+    if ($AllowUnsigned) {
+      Warn "Verified SHA-256 checksum for $assetName, but neither node nor bun is available to verify manifest.json.sig (-AllowUnsigned)."
+      return
+    }
+    Die "Cannot verify Ed25519 release signature for $assetName: neither node nor bun is installed. Install Node.js, or re-run with -AllowUnsigned (TERMBOT_ALLOW_UNSIGNED=1) for SHA-256-only verification."
   }
 }
 
@@ -192,9 +255,13 @@ if (-not $Source -and ($FromBinary -or -not $From)) {
   else {
     Say "Looking for the termBot $Version release for windows-$arch"
     $rel = if ($Version -eq 'latest') { "https://api.github.com/repos/$Repo/releases/latest" } else { "https://api.github.com/repos/$Repo/releases/tags/$Version" }
+    $assets = $null
+    $j = Join-Path $Tmp 'release.json'
     try {
-      $j = Join-Path $Tmp 'release.json'; Get-GH $rel $j
+      Get-GH $rel $j
       $assets = (Get-Content $j -Raw | ConvertFrom-Json).assets
+    } catch {}
+    if ($assets) {
       $a = $assets | Where-Object { $_.name -eq $asset } | Select-Object -First 1
       if ($a) {
         $relDir = Join-Path $Tmp 'rel'; New-Item -ItemType Directory -Force -Path $relDir | Out-Null
@@ -204,10 +271,10 @@ if (-not $Source -and ($FromBinary -or -not $From)) {
         Get-GH "https://api.github.com/repos/$Repo/releases/assets/$($a.id)" $archive 'application/octet-stream'
         foreach ($meta in 'SHA256SUMS', 'manifest.json', 'manifest.json.sig') {
           $ma = $assets | Where-Object { $_.name -eq $meta } | Select-Object -First 1
-          if ($ma) { try { Get-GH "https://api.github.com/repos/$Repo/releases/assets/$($ma.id)" (Join-Path $relDir $meta) 'application/octet-stream' } catch {} }
+          if ($ma) { Get-GH "https://api.github.com/repos/$Repo/releases/assets/$($ma.id)" (Join-Path $relDir $meta) 'application/octet-stream' }
         }
       }
-    } catch {}
+    }
     if (-not $archive) { Write-Host "No prebuilt $asset found; installing from source (needs Node.js 22.13+)." -ForegroundColor Yellow }
   }
   if ($archive) {
