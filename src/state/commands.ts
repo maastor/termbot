@@ -49,6 +49,12 @@ export function commands(m: Model): Command[] {
   add('new-task', 'New background task', undefined, open);
   add('new-routine', 'New routine', undefined, open);
   add('add-memory', 'Remember something', undefined);
+  add('memory-recall', 'Toggle automatic memory recall');
+  add('memory-upkeep', 'Memory upkeep (schedule, run, proposals)', undefined, open);
+  add('memory-export', 'Export MEMORY.md');
+  add('memory-import', 'Import MEMORY.md');
+  add('identity-user', 'Edit shared USER.md', undefined, m.features.identity);
+  add('identity-approval', 'Identity edit approval policy', undefined, m.features.identity);
   add('view-chat', 'Go to Chat', '1'); add('view-tasks', 'Go to Tasks', '2'); add('view-routines', 'Go to Routines', '3');
   add('view-memory', 'Go to Memory', '4'); add('view-skills', 'Go to Skills', '5'); add('view-files', 'Go to Files', '6'); add('view-settings', 'Go to Settings', '7');
   if (m.features.identity) add('view-identity', 'Go to Identity (soul, rules, prompt)', '8');

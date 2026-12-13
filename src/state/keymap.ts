@@ -11,7 +11,7 @@ export type Action =
   | 'chats' | 'prev-chat' | 'next-chat' | 'chat-tasks'
   | 'browser-view' | 'takeover-open' | 'takeover-headed' | 'takeover-view' | 'takeover-copy' | 'takeover-done' | 'takeover-cancel' | 'takeover-later'
   | 'panel-new' | 'panel-delete' | 'panel-edit' | 'panel-run' | 'panel-toggle' | 'panel-cancel' | 'panel-up-dir' | 'panel-refresh' | 'panel-key' | 'panel-model' | 'panel-provider'
-  | 'memory-type' | 'memory-scope' | 'memory-set-type' | 'memory-move' | 'identity-workspace' | 'identity-prompt';
+  | 'memory-type' | 'memory-scope' | 'memory-set-type' | 'memory-move' | 'memory-upkeep' | 'memory-export' | 'memory-import' | 'memory-recall' | 'identity-workspace' | 'identity-prompt' | 'identity-history';
 
 export interface Binding { ctx: KeyCtx; keys: string[]; label: string; desc: string; action: Action; hint?: number; views?: View[] }
 
@@ -117,8 +117,13 @@ export const KEYMAP: Binding[] = [
   { ctx: 'panel', keys: ['v'], label: 'v', desc: 'Show this bot / shared / all', action: 'memory-scope', hint: 7, views: ['memory'] },
   { ctx: 'panel', keys: ['t'], label: 't', desc: 'Change the type', action: 'memory-set-type', views: ['memory'] },
   { ctx: 'panel', keys: ['s'], label: 's', desc: 'Move between this bot and shared', action: 'memory-move', views: ['memory'] },
+  { ctx: 'panel', keys: ['u'], label: 'u', desc: 'Memory upkeep (schedule, run, proposals)', action: 'memory-upkeep', views: ['memory'] },
+  { ctx: 'panel', keys: ['E'], label: 'E', desc: 'Export MEMORY.md', action: 'memory-export', views: ['memory'] },
+  { ctx: 'panel', keys: ['I'], label: 'I', desc: 'Import MEMORY.md', action: 'memory-import', views: ['memory'] },
+  { ctx: 'panel', keys: ['R'], label: 'R', desc: 'Toggle automatic memory recall', action: 'memory-recall', views: ['memory'] },
   { ctx: 'panel', keys: ['p'], label: 'p', desc: 'Show the exact system prompt', action: 'identity-prompt', hint: 5, views: ['identity'] },
   { ctx: 'panel', keys: ['w'], label: 'w', desc: 'Own workspace folder / shared', action: 'identity-workspace', views: ['identity'] },
+  { ctx: 'panel', keys: ['h'], label: 'h', desc: 'File revision history & restore', action: 'identity-history', hint: 6, views: ['identity'] },
   { ctx: 'panel', keys: ['c'], label: 'c', desc: 'Cancel task', action: 'panel-cancel', hint: 6, views: ['tasks'] },
   { ctx: 'panel', keys: ['backspace', 'h', 'left'], label: '⌫', desc: 'Parent folder', action: 'panel-up-dir', hint: 4, views: ['files'] },
   { ctx: 'panel', keys: ['p'], label: 'p', desc: 'Default provider', action: 'panel-provider', hint: 3, views: ['settings'] },

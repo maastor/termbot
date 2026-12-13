@@ -27,10 +27,11 @@ export interface IdentityFile {
 }
 export interface IdentityView {
   agentId: string; files: IdentityFile[];
+  sharedUser?: SharedUserFile;
   config?: { workspace?: 'own' | 'shared'; disabledSharedSkills?: string[] };
   homeDir?: string; workspaceDir?: string;
   prompt?: { chars: number; truncated?: boolean };
-  approval?: 'soul' | 'all' | 'none';
+  approval?: IdentityEditApproval;
 }
 export interface Template { id: string; name: string; title: string; description: string; avatar: string; color?: string; summary?: string; skills?: unknown[]; routines?: number }
 export interface Approval {
@@ -283,3 +284,18 @@ export interface Pause { all: boolean; bots: string[] }
 /** First-run setup (docs/ONBOARDING.md). */
 export interface OnboardingState { needed: boolean; [k: string]: unknown }
 export interface OnboardingBody { name?: string; timezone?: string; style?: 'concise' | 'balanced' | 'detailed'; about?: string; template?: string; botName?: string; brief?: { time: string; prompt?: string; agentId?: string } }
+
+/** Memory recall, nightly upkeep, and MEMORY.md export/import (docs/MEMORY.md). */
+export interface MemorySettings { recall: boolean }
+export interface MemoryUpkeepConfig { agentId: string; enabled: boolean; time: string; lastRunAt: number | null; lastStatus: string | null; lastError: string | null }
+export interface MemoryProposalOp { op: 'merge' | 'rewrite' | 'archive' | 'add'; id?: string; ids?: string[]; content?: string; type?: MemoryType; reason?: string; before: { id: string; content: string; type: string }[] }
+export interface MemoryProposal { id: string; agentId: string; status: 'pending' | 'applied' | 'dismissed' | 'superseded'; ops: MemoryProposalOp[]; note: string; createdAt: number; resolvedAt: number | null; results?: string[] }
+export interface MemoryUpkeepView { config: MemoryUpkeepConfig; nextRunAt: number | null; running: boolean; pending: MemoryProposal | null; recent: MemoryProposal[] }
+export interface MemoryUpkeepRunResult { proposal: MemoryProposal | null; note: string; dropped?: number }
+export interface MemoryImportResult { ok: boolean; dryRun: boolean; parsed: number; added?: number; skipped?: number; removed?: number; [k: string]: unknown }
+
+/** Identity extras: revision history, shared USER.md, self-edit approval policy. */
+export interface IdentityHistoryEntry { version: string; mtime: number; size: number }
+export interface IdentityHistoryVersion { version: string; content: string }
+export interface SharedUserFile { content: string; hash: string; exists: boolean; chars?: number; path?: string }
+export type IdentityEditApproval = 'soul' | 'all' | 'none';

@@ -1,4 +1,4 @@
-import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, Memory, MemoryType, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse } from './types.js';
+import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemorySettings, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse } from './types.js';
 
 /**
  * The server's CSRF marker. Maestro reads `x-maestro`; servers from before the rename only know `x-grokbot`, so both
@@ -220,13 +220,13 @@ export class Api {
   completeOnboarding = (b: OnboardingBody) => this.post<unknown>('/api/onboarding/complete', b);
   skipOnboarding = () => this.post<unknown>('/api/onboarding/skip', {});
 
-  // ---- binary bodies (bot export/import). Owner header, no JSON. ----
-  async bin(method: string, path: string, body?: Uint8Array): Promise<{ status: number; buf: Buffer; json: any }> {
+  // ---- binary bodies (bot export/import, backup download/restore, MEMORY.md). Owner header, no JSON. ----
+  async bin(method: string, path: string, body?: Uint8Array, opts: { contentType?: string; timeoutMs?: number } = {}): Promise<{ status: number; buf: Buffer; json: any }> {
     const headers: Record<string, string> = { ...OWNER_HEADERS };
     if (this.o.userAgent) headers['user-agent'] = this.o.userAgent;
-    if (body) headers['content-type'] = 'application/octet-stream';
+    if (body) headers['content-type'] = opts.contentType ?? 'application/octet-stream';
     let res: Response;
-    try { res = await this.f(this.base + path, { method, headers, body: body as any, signal: AbortSignal.timeout(60_000) }); }
+    try { res = await this.f(this.base + path, { method, headers, body: body as any, signal: AbortSignal.timeout(opts.timeoutMs ?? 60_000) }); }
     catch (e: any) { throw new ApiError(0, 'offline', `Can't reach ${this.base} (${e?.cause?.code ?? e?.message ?? 'network error'})`); }
     const buf = Buffer.from(await res.arrayBuffer());
     let json: any; try { json = JSON.parse(buf.toString('utf8')); } catch { /* binary */ }
@@ -277,6 +277,30 @@ export class Api {
   routineEvents = async (routineId: string, limit = 100) => { const r = await this.get<{ events: any[] } | any[]>(`/api/routines/${enc(routineId)}/events?limit=${limit}`); return Array.isArray(r) ? r : r.events ?? []; };
   triggerSettings = () => this.get<{ watchRoots: string[] }>('/api/routine-triggers/settings');
   putTriggerSettings = (watchRoots: string[]) => this.put<{ watchRoots: string[] }>('/api/routine-triggers/settings', { watchRoots });
+
+  // ---- memory recall, upkeep, MEMORY.md export/import (docs/MEMORY.md) ----
+  memorySettings = () => this.get<MemorySettings>('/api/memory/settings');
+  putMemorySettings = (recall: boolean) => this.put<MemorySettings>('/api/memory/settings', { recall });
+  memoryUpkeep = (agentId: string) => this.get<MemoryUpkeepView>(`/api/agents/${enc(agentId)}/memory-upkeep`);
+  putMemoryUpkeep = (agentId: string, patch: { enabled?: boolean; time?: string }) => this.put<MemoryUpkeepView>(`/api/agents/${enc(agentId)}/memory-upkeep`, patch);
+  runMemoryUpkeep = (agentId: string) => this.req<MemoryUpkeepRunResult>('POST', `/api/agents/${enc(agentId)}/memory-upkeep/run`, {}, { timeoutMs: 60_000 });
+  applyMemoryProposal = (id: string, ops?: number[]) => this.post<MemoryProposal>(`/api/memory/proposals/${enc(id)}/apply`, ops ? { ops } : {});
+  dismissMemoryProposal = (id: string) => this.post<MemoryProposal>(`/api/memory/proposals/${enc(id)}/dismiss`, {});
+  exportMemoryMd = async (o: { agentId?: string; scope?: 'agent' | 'shared' } = {}) => {
+    const q = new URLSearchParams({ ...(o.agentId ? { agentId: o.agentId } : {}), ...(o.scope ? { scope: o.scope } : {}) });
+    return (await this.bin('GET', `/api/memory/export${q.size ? `?${q}` : ''}`)).buf;
+  };
+  importMemoryMd = (b: { markdown: string; agentId?: string | null; mode?: 'merge' | 'replace'; dryRun?: boolean }) => this.post<MemoryImportResult>('/api/memory/import', b);
+
+  // ---- identity extras: history, shared USER.md, self-edit approval policy ----
+  identityHistory = (agentId: string, file: string) => this.get<IdentityHistoryEntry[]>(`/api/agents/${enc(agentId)}/identity/${enc(file)}/history`);
+  identityHistoryVersion = (agentId: string, file: string, version: string) => this.get<IdentityHistoryVersion>(`/api/agents/${enc(agentId)}/identity/${enc(file)}/history/${enc(version)}`);
+  sharedUser = () => this.get<SharedUserFile>('/api/identity/user');
+  putSharedUser = (content: string, baseHash?: string) => this.put<SharedUserFile>('/api/identity/user', { content, ...(baseHash ? { baseHash } : {}) });
+  sharedUserHistory = () => this.get<IdentityHistoryEntry[]>('/api/identity/user/history');
+  sharedUserHistoryVersion = (version: string) => this.get<IdentityHistoryVersion>(`/api/identity/user/history/${enc(version)}`);
+  identitySettings = () => this.get<{ identityEditApproval: IdentityEditApproval }>('/api/identity/settings');
+  putIdentitySettings = (identityEditApproval: IdentityEditApproval) => this.put<{ identityEditApproval: IdentityEditApproval }>('/api/identity/settings', { identityEditApproval });
 }
 
 const enc = encodeURIComponent;

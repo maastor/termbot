@@ -1,6 +1,6 @@
 import { Frame, type Rect } from '../term/frame.js';
 import type { Line, Style } from '../term/style.js';
-import { truncate, width } from '../term/width.js';
+import { sanitize, truncate, width } from '../term/width.js';
 import { filteredCommands } from '../state/commands.js';
 import { KEYMAP, NOT_TYPING, type KeyCtx } from '../state/keymap.js';
 import type { Model, Overlay } from '../state/model.js';
@@ -68,10 +68,10 @@ export function drawOverlay(f: Frame, m: Model, o: Overlay, top: boolean) {
     }
     case 'form': return form(f, m, o, top);
     case 'confirm': {
-      const r = overlayRect(m, 60, 8);
+      const r = overlayRect(m, 64, Math.min(m.rows - 4, Math.max(8, wrap([{ text: sanitize(o.body), style: {} }], 60).length + 5)));
       const footer = 'y yes · n no · esc cancel';
-      const bg = panel(f, m, r, o.title, footer, o.danger ? m.theme.err : undefined, top);
-      wrap([{ text: o.body, style: { fg: C(m.theme.fg), bg } }], r.w - 4).slice(0, r.h - 3).forEach((l, i) => f.line(r.x + 2, r.y + 2 + i, l, r.w - 4));
+      const bg = panel(f, m, r, truncate(o.title, r.w - 6), footer, o.danger ? m.theme.err : undefined, top);
+      wrap([{ text: sanitize(o.body), style: { fg: C(m.theme.fg), bg } }], r.w - 4).slice(0, r.h - 3).forEach((l, i) => f.line(r.x + 2, r.y + 2 + i, l, r.w - 4));
       if (top && r.w - 4 >= 4) {
         const fw = Math.min(footer.length + 2, r.w - 4);
         const fx = Math.max(r.x + 2, r.x + r.w - 2 - fw) + 1;
@@ -420,7 +420,7 @@ function adminView(f: Frame, m: Model, a: AdminState, isTop: boolean) {
   const t = m.theme; const A = ascii(m);
   const head = a.head ?? [];
   const r = overlayRect(m, 100, Math.min(m.rows - 2, Math.max(10, head.length + a.rows.length + 5)));
-  const bg = panel(f, m, r, a.title, adminFooter(a), t.accent2, isTop);
+  const bg = panel(f, m, r, truncate(a.title, r.w - 6), truncate(adminFooter(a), r.w - 6), t.accent2, isTop);
   const inner = r.w - 6;
   head.forEach((h, i) => { if (i < r.h - 4) f.text(r.x + 3, r.y + 1 + i, truncate(h, inner), { fg: C(t.strong), bg }); });
   let top = r.y + 1 + head.length + (head.length ? 1 : 0);

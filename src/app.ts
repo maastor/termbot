@@ -17,6 +17,7 @@ import type { Caps } from './term/caps.js';
 import { ESC_TIMEOUT_MS, InputParser } from "./term/input.js";
 import { Output } from './term/output.js';
 import { osc52, osc9, passthrough, Terminal } from './term/terminal.js';
+import { sanitize, sanitizeInline } from './term/width.js';
 import { view } from './ui/view.js';
 import { VERSION } from './version.js';
 import { cmpVersion } from './api/client.js';
@@ -42,6 +43,20 @@ export interface AppOpts {
 
 const MAX_IMAGE = 8 * 1024 * 1024;
 const MIME: [number[], string][] = [[[0x89, 0x50, 0x4e, 0x47], 'image/png'], [[0xff, 0xd8, 0xff], 'image/jpeg'], [[0x47, 0x49, 0x46, 0x38], 'image/gif'], [[0x52, 0x49, 0x46, 0x46], 'image/webp']];
+
+/** Safe local file read: rejects null bytes, non-regular files (FIFOs/dirs/devices), and files exceeding maxBytes. */
+export async function safeReadBytes(p: string, maxBytes = 200 * 1024 * 1024): Promise<Buffer> {
+  if (!p || p.includes('\0')) throw new Error('Invalid file path.');
+  const file = path.resolve(p);
+  let st: fs.Stats;
+  try { st = await fs.promises.stat(file); } catch { throw new Error(`No such file: ${p}`); }
+  if (!st.isFile()) throw new Error(`Not a regular file: ${p}`);
+  if (st.size > maxBytes) {
+    const lim = maxBytes >= 1024 * 1024 ? `${(maxBytes / (1024 * 1024)).toFixed(0)} MB` : `${Math.ceil(maxBytes / 1024)} KB`;
+    throw new Error(`${path.basename(file)} is too large (${(st.size / (1024 * 1024)).toFixed(1)} MB; limit is ${lim}).`);
+  }
+  return fs.promises.readFile(file);
+}
 
 export async function readImage(p: string) {
   const file = path.resolve(p.replace(/^~(?=$|\/|\\)/, os.homedir()));
@@ -155,13 +170,17 @@ export async function runApp(o: AppOpts): Promise<number> {
     }),
     page: (text) => suspendFor(() => {
       const pager = process.env.PAGER || (process.platform === 'win32' ? 'more' : 'less -R');
-      spawnSync(pager, { stdio: ['pipe', 'inherit', 'inherit'], input: text, shell: true });
+      spawnSync(pager, { stdio: ['pipe', 'inherit', 'inherit'], input: sanitize(text), shell: true });
     }),
     notify(title, body, urgent) {
       const mode = m.cfg.notify;
       if (mode === 'off') { if (urgent) term.write('\x07'); return; }
       if (mode === 'bell' || mode === 'all' || (urgent && mode === 'osc')) term.write('\x07');
-      if (mode === 'osc' || mode === 'all') term.write(passthrough(osc9(body ? `${title}: ${body}` : title), o.caps.tmux));
+      if (mode === 'osc' || mode === 'all') {
+        const t = sanitizeInline(title);
+        const b = sanitizeInline(body);
+        term.write(passthrough(osc9(b ? `${t}: ${b}` : t), o.caps.tmux));
+      }
     },
     quit,
     connect(next) { connectTo(next); },
@@ -170,8 +189,8 @@ export async function runApp(o: AppOpts): Promise<number> {
       else { if (healthTimer) clearTimeout(healthTimer); healthAttempt = 0; void checkHealth(); }
     },
     readImage,
-    readText: (p) => fs.promises.readFile(expandHome(p), 'utf8'),
-    readBytes: (p) => fs.promises.readFile(expandHome(p)),
+    readText: async (p, maxBytes = 10 * 1024 * 1024) => (await safeReadBytes(expandHome(p), maxBytes)).toString('utf8'),
+    readBytes: (p, maxBytes = 200 * 1024 * 1024) => safeReadBytes(expandHome(p), maxBytes),
     async writeBytes(p, data) {
       const full = path.resolve(expandHome(p));
       await fs.promises.mkdir(path.dirname(full), { recursive: true });

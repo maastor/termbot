@@ -62,9 +62,10 @@ export function width(s: string): number {
   return w;
 }
 
-const HAS_SANITIZE_CTRL = /[\x00-\x09\x0b-\x1f\x7f-\x9f]/;
+const HAS_SANITIZE_CTRL = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
+const BIDI_CTRL = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
 
-/** Remove C0/C1 control characters and escape sequences: server text must never drive the terminal. */
+/** Remove C0/C1 control characters, Unicode bidi overrides, and escape sequences: server text must never drive the terminal. */
 export function sanitize(s: string): string {
   if (!HAS_SANITIZE_CTRL.test(s)) return s;
   return s
@@ -75,10 +76,11 @@ export function sanitize(s: string): string {
     .replace(/\x1b[PX^_][^\x1b]*(\x1b\\)?/g, '')
     .replace(/\x1b[@-Z\\-_]/g, '')
     .replace(/\t/g, '    ')
+    .replace(BIDI_CTRL, '')
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
 }
 
-const HAS_CTRL = /[\x00-\x1f\x7f-\x9f]/;
+const HAS_CTRL = /[\x00-\x1f\x7f-\x9f\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
 
 /** Single-line sanitization: strips escape sequences/controls and flattens line breaks to spaces. */
 export function sanitizeInline(s: string): string {

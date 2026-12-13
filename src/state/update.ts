@@ -21,6 +21,8 @@ import { adminKey, onAdminEvent } from './admin.js';
 import { openPolicy, pickLevel, openSecretsList, openMcp } from './manage.js';
 import { openTriggers } from './triggers.js';
 import { exportBot, importBot } from './portable.js';
+import { exportMemoryMd, importMemoryMd, openMemoryUpkeep, toggleMemoryRecall } from './memory-ops.js';
+import { editSharedUser, openIdentityHistory, pickIdentityApproval, saveWithConflict } from './identity-extras.js';
 import { loadRooms, onRoomEvent, openRooms, roomsKey } from './rooms.js';
 import { loadPause, onUsageEvent, openUsage, openPrices, usageKey, togglePauseBot, togglePauseAll } from './usage.js';
 import { checkOnboarding } from './onboarding.js';
@@ -34,9 +36,9 @@ import { activeTasksForThread, advertisesFeature, chatIdForApprovalOrSecret, cha
 /** Side effects the update function may request. The runtime implements them; tests fake them. */
 export interface Ctx {
   /** Read a text file (UTF-8). Tests fake it. */
-  readText(path: string): Promise<string>;
+  readText(path: string, maxBytes?: number): Promise<string>;
   /** Binary file I/O for bot export/import (`~` is expanded; writes never overwrite). */
-  readBytes(path: string): Promise<Buffer>;
+  readBytes(path: string, maxBytes?: number): Promise<Buffer>;
   writeBytes(path: string, data: Uint8Array): Promise<string>;
   api: Api;
   /** Apply a change later (async results) and redraw. */
@@ -1060,6 +1062,12 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'prices': openPrices(m, ctx); return;
     case 'export-bot': exportBot(m, ctx); return;
     case 'import-bot': importBot(m, ctx); return;
+    case 'memory-recall': toggleMemoryRecall(m, ctx); return;
+    case 'memory-upkeep': openMemoryUpkeep(m, ctx); return;
+    case 'memory-export': exportMemoryMd(m, ctx); return;
+    case 'memory-import': importMemoryMd(m, ctx); return;
+    case 'identity-user': editSharedUser(m, ctx); return;
+    case 'identity-approval': pickIdentityApproval(m, ctx); return;
     case 'pause-bot': togglePauseBot(m, ctx); return;
     case 'pause-all': togglePauseAll(m, ctx); return;
     case 'answer-secret': answerFirstSecret(m, ctx); return;
@@ -1597,25 +1605,11 @@ function editIdentity(m: Model, ctx: Ctx, agentId: string, f: IdentityFile) {
 }
 
 function saveIdentity(m: Model, ctx: Ctx, agentId: string, file: string, text: string, baseHash: string | undefined) {
-  run(ctx, ctx.api.putIdentity(agentId, file, text, baseHash), (m) => { toast(m, `${file} saved.`, 'ok'); if (m.view === 'identity') loadPanel(m, ctx); }, (m, e) => {
-    const cur = e instanceof ApiError && e.status === 409 ? (e.body as { current?: { hash?: string; content?: string } } | undefined)?.current : undefined;
-    if (!cur || typeof cur.hash !== 'string') {
-      if (e instanceof ApiError && e.status === 413) return void toast(m, `${file} is over the 64 KB limit.`, 'error');
-      toast(m, errText(e), 'error'); return;
-    }
-    // Changed on the server since it was opened (usually: the bot edited it). Never overwrite silently.
-    ctx.copy(text);
-    const theirs = cur.content ?? '';
-    const items = [
-      { label: 'Merge in $EDITOR', value: 'merge', hint: 'both versions, with markers' },
-      { label: 'Keep mine', value: 'mine', hint: 'overwrite theirs (it stays in history)' },
-      { label: 'Load theirs', value: 'theirs', hint: 'drop my edit' },
-    ];
-    m.overlays.push({ kind: 'picker', title: `${file} changed on the server`, note: 'It was edited while you had it open (probably by the bot). Your text is on the clipboard.', idx: 0, items, pick: (v) => {
-      if (v === 'mine') return saveIdentity(m, ctx, agentId, file, text, cur.hash);
-      if (v === 'theirs') return void (toast(m, 'Loaded theirs; your edit was dropped.', 'info'), loadPanel(m, ctx));
-      run(ctx, ctx.edit(`<<<<<<< mine\n${text.replace(/\n$/, '')}\n=======\n${theirs.replace(/\n$/, '')}\n>>>>>>> theirs\n`, 'md'), (m, merged) => { if (merged !== null) saveIdentity(m, ctx, agentId, file, merged, cur.hash); });
-    } });
+  saveWithConflict(m, ctx, {
+    label: file,
+    text,
+    baseHash,
+    save: (content, hash) => ctx.api.putIdentity(agentId, file, content, hash),
   });
 }
 
@@ -1701,6 +1695,10 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
     }
     case 'memory': {
       if (a === 'panel-new') return act(m, 'add-memory', ctx);
+      if (a === 'memory-upkeep') return openMemoryUpkeep(m, ctx);
+      if (a === 'memory-export') return exportMemoryMd(m, ctx);
+      if (a === 'memory-import') return importMemoryMd(m, ctx);
+      if (a === 'memory-recall') return toggleMemoryRecall(m, ctx);
       const mem = m.panels.memory?.find((x) => x.id === sel?.key);
       if (!mem) return;
       if (a === 'open') { m.overlays.push({ kind: 'detail', title: `Memory${mem.type ? ` · ${mem.type}` : ''}`, text: mem.content, scroll: 0 }); return; }
@@ -1763,7 +1761,17 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
         run(ctx, ctx.api.prompt(id), (m, p) => { m.overlays.push({ kind: 'detail', title: `System prompt · ${p.chars.toLocaleString('en-US')} chars${p.truncated ? ' · cut' : ''}`, text: p.text, scroll: 0 }); });
         return;
       }
+      if (row === ':shared-user') {
+        if (a === 'identity-history') return openIdentityHistory(m, ctx, { scope: 'shared' });
+        if (a === 'open' || a === 'panel-edit') { if (writable(m)) editSharedUser(m, ctx); return; }
+        return;
+      }
+      if (row === ':approval') {
+        if (a === 'open' || a === 'panel-edit') { if (writable(m)) pickIdentityApproval(m, ctx); return; }
+        return;
+      }
       if (!file) return;
+      if (a === 'identity-history') return openIdentityHistory(m, ctx, { scope: 'bot', agentId: id, file: file.file });
       if (a === 'open') { m.overlays.push({ kind: 'detail', title: `${file.file} · ${file.title}`, text: file.content || `(empty)\n\n${file.purpose}`, markdown: true, scroll: 0 }); return; }
       if (!writable(m)) return;
       if (a === 'panel-edit') return editIdentity(m, ctx, id, file);

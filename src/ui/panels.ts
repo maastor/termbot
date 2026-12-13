@@ -81,6 +81,9 @@ export function panelItems(m: Model): PanelItem[] {
       }));
       rows.push({ key: ':prompt', cols: [{ text: a ? '> ' : '▸ ', style: { fg: C(t.accent) } }, { text: 'System prompt'.padEnd(26), style: { fg: C(t.strong) } }, { text: `${v.prompt?.chars.toLocaleString('en-US') ?? '?'} chars${v.prompt?.truncated ? ' · cut' : ''}  (enter shows it)`, style: dim }], detail: '' });
       rows.push({ key: ':workspace', cols: [{ text: a ? '> ' : '▸ ', style: { fg: C(t.accent) } }, { text: 'Workspace'.padEnd(26), style: { fg: C(t.strong) } }, { text: `${v.config?.workspace === 'shared' ? 'shared with other bots' : 'its own folder'}  (enter or w switches)`, style: dim }], detail: v.workspaceDir ?? '' });
+      const su = v.sharedUser;
+      rows.push({ key: ':shared-user', cols: [{ text: a ? '> ' : '▸ ', style: { fg: C(t.accent) } }, { text: 'Shared USER.md'.padEnd(26), style: { fg: C(t.strong) } }, { text: `${su?.exists ? `${(su.chars ?? su.content.length).toLocaleString('en-US')} chars` : 'not set'}  (e edit · h history)`, style: dim }], detail: su?.content || 'Shared user profile seen by every bot. Press e or enter to edit in $EDITOR.', markdown: true });
+      rows.push({ key: ':approval', cols: [{ text: a ? '> ' : '▸ ', style: { fg: C(t.accent) } }, { text: 'Self-edit approval'.padEnd(26), style: { fg: C(t.strong) } }, { text: `${v.approval ?? 'soul'}  (enter changes policy)`, style: dim }], detail: '' });
       return rows;
     }
     case 'files': {
