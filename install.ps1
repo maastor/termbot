@@ -24,7 +24,7 @@ $ProgressPreference = 'SilentlyContinue'
 $Repo = if ($env:TERMBOT_REPO) { $env:TERMBOT_REPO } else { 'maastor/termbot' }
 $ServerRepo = if ($env:TERMBOT_SERVER_REPO) { $env:TERMBOT_SERVER_REPO } else { 'maastor/maestro' }
 # The Maestro commit this termBot is verified against (server.pin; `npm run pin` updates it). TERMBOT_SERVER_REF=main takes the newest.
-$PinnedServerRef = '35a2d71f14d69b59d94dfe2ce8b37175867a297a'
+$PinnedServerRef = '4b83e1795fe0217f3329884a2840d692ccfbaa44'
 $ServerRef = if ($env:TERMBOT_SERVER_REF) { $env:TERMBOT_SERVER_REF } else { $PinnedServerRef }
 # Trusted release keys (base64 SPKI, comma separated). scripts/release/keygen.mjs --install keeps this in step with src/update/keys.ts.
 $ReleasePubkeys = "MCowBQYDK2VwAyEADKByr4qleMgprr2Ca0LTWVZH6nYIM3kMUbyu8Vkk7Ow="
