@@ -118,6 +118,8 @@ printf '\\nUser prefers metric units.\\n' >> "$1"
     await api('PUT', `/api/agents/${id}/identity/SOUL.md`, { content: 'Version two soul' });
     await p.keys('h');
     await p.waitFor('History · SOUL.md');
+    await p.waitFor(' B · v');
+    expect(p.screen()).not.toContain('NaN');
     await p.keys(KEYS.enter);
     await p.waitFor('Version one soul');
     await p.keys(KEYS.esc);

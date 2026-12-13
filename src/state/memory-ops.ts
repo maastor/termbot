@@ -9,14 +9,14 @@ import { sanitize, sanitizeInline } from '../term/width.js';
 import { ago, shortWhen } from '../ui/format.js';
 import { adminOverlay, loadRows, openAdmin } from './admin.js';
 import { oldServer, yes } from './manage.js';
-import type { AdminRow, AdminState, Model } from './model.js';
+import type { AdminRow, AdminState, Model, Overlay } from './model.js';
 import { agentById, confirm, errText, field, form, loadPanel, run, toast, type Ctx } from './update.js';
 
 const MAX_MEMORY_MD_BYTES = 2 * 1024 * 1024;
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-const formError = (m: Model, text: string) => { const top = m.overlays[m.overlays.length - 1]; if (top?.kind === 'form') top.error = text; };
-const popForm = (m: Model) => { const i = m.overlays.findIndex((o) => o.kind === 'form'); if (i >= 0) m.overlays.splice(i, 1); };
+const formError = (m: Model, f: Overlay, text: string) => { if (f.kind === 'form' && m.overlays.includes(f)) f.error = text; };
+const popForm = (m: Model, f: Overlay) => { const i = m.overlays.indexOf(f); if (i >= 0) m.overlays.splice(i, 1); };
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'bot';
 const is404 = (e: unknown) => e instanceof ApiError && e.status === 404;
 
@@ -96,6 +96,12 @@ export function openMemoryUpkeep(m: Model, ctx: Ctx) {
             data: { idx, op },
           });
         });
+      } else {
+        rows.push({
+          id: ':empty',
+          label: 'No pending upkeep proposals · press R to run upkeep',
+          tone: 'dim',
+        });
       }
       return { rows, head };
     },
@@ -119,19 +125,21 @@ export function openMemoryUpkeep(m: Model, ctx: Ctx) {
           }
           if (row!.id === ':schedule') {
             const cfg = row!.data;
+            let f!: Overlay;
             form(m, `Upkeep schedule · ${sanitizeInline(bot.name)}`, [
               field('enabled', 'Enabled? (y/n)', cfg.enabled ? 'y' : 'n'),
               field('time', 'Time (HH:MM, 24h)', cfg.time || '03:00', { hint: 'server app timezone' }),
             ], (v) => {
               const time = v.time.trim();
-              if (!TIME_RE.test(time)) return formError(m, 'Time must be HH:MM (00:00–23:59).');
+              if (!TIME_RE.test(time)) return formError(m, f, 'Time must be HH:MM (00:00–23:59).');
               const enabled = yes(v.enabled, cfg.enabled);
               run(ctx, ctx.api.putMemoryUpkeep(bot.id, { enabled, time }), (m) => {
-                popForm(m);
+                popForm(m, f);
                 toast(m, enabled ? `Upkeep scheduled at ${time}.` : 'Upkeep switched off.', 'ok');
                 reload(m, ctx, a);
-              }, (m, e) => formError(m, errText(e)));
+              }, (m, e) => formError(m, f, errText(e)));
             }, 'save');
+            f = m.overlays[m.overlays.length - 1];
             return;
           }
           if (row!.id.startsWith('op:')) {
@@ -202,45 +210,50 @@ export function exportMemoryMd(m: Model, ctx: Ctx) {
   const bot = agentById(m, m.openId);
   const defScope = bot ? 'bot' : 'shared';
   const defPath = bot ? `./MEMORY-${slug(bot.name)}.md` : './MEMORY.shared.md';
+  let f!: Overlay;
   form(m, 'Export MEMORY.md', [
     field('path', 'Save to', defPath, { hint: 'a new file; an existing one is never overwritten' }),
     field('scope', 'Scope (bot / shared)', defScope, { hint: bot ? `bot = ${sanitizeInline(bot.name)} only` : 'shared = every bot' }),
   ], (v) => {
     const file = v.path.trim();
-    if (!file) return formError(m, 'Give a file path.');
+    if (!file) return formError(m, f, 'Give a file path.');
     const scope = v.scope.trim().toLowerCase() || defScope;
-    if (scope !== 'bot' && scope !== 'shared') return formError(m, 'Scope must be bot or shared.');
-    if (scope === 'bot' && !bot) return formError(m, 'Open a bot first to export bot-only memory.');
+    if (scope !== 'bot' && scope !== 'shared') return formError(m, f, 'Scope must be bot or shared.');
+    if (scope === 'bot' && !bot) return formError(m, f, 'Open a bot first to export bot-only memory.');
     const opts = scope === 'bot' ? { agentId: bot!.id, scope: 'agent' as const } : { scope: 'shared' as const };
     toast(m, 'Exporting MEMORY.md…', 'info');
     run(ctx, ctx.api.exportMemoryMd(opts).then((buf) => ctx.writeBytes(file, buf).then((p) => ({ p, size: buf.length }))), (m, r) => {
-      popForm(m);
+      popForm(m, f);
       toast(m, `Saved ${Math.ceil(r.size / 1024)} KB to ${sanitizeInline(r.p)}.`, 'ok');
-    }, (m, e) => formError(m, /EEXIST/.test(errText(e)) ? 'That file exists. Pick a new name.' : is404(e) ? 'This server has no MEMORY.md export. Update Maestro.' : errText(e)));
+    }, (m, e) => formError(m, f, /EEXIST/.test(errText(e)) ? 'That file exists. Pick a new name.' : is404(e) ? 'This server has no MEMORY.md export. Update Maestro.' : errText(e)));
   }, 'export');
+  f = m.overlays[m.overlays.length - 1];
 }
 
 export function importMemoryMd(m: Model, ctx: Ctx) {
   const bot = agentById(m, m.openId);
   const defScope = bot ? 'bot' : 'shared';
+  let f!: Overlay;
   form(m, 'Import MEMORY.md', [
     field('path', 'File path', '', { hint: 'a MEMORY.md file (<= 2 MB)' }),
     field('scope', 'Scope (bot / shared)', defScope, { hint: bot ? `bot = ${sanitizeInline(bot.name)}` : 'shared = every bot' }),
     field('mode', 'Mode (merge / replace)', 'merge', { hint: 'replace deletes existing memories in scope' }),
   ], (v) => {
     const file = v.path.trim().replace(/^['"]|['"]$/g, '');
-    if (!file) return formError(m, 'Give the MEMORY.md file to import.');
+    if (!file) return formError(m, f, 'Give the MEMORY.md file to import.');
     const scope = v.scope.trim().toLowerCase() || defScope;
-    if (scope !== 'bot' && scope !== 'shared') return formError(m, 'Scope must be bot or shared.');
-    if (scope === 'bot' && !bot) return formError(m, 'Open a bot first to import bot-only memory.');
+    if (scope !== 'bot' && scope !== 'shared') return formError(m, f, 'Scope must be bot or shared.');
+    if (scope === 'bot' && !bot) return formError(m, f, 'Open a bot first to import bot-only memory.');
     const mode = v.mode.trim().toLowerCase() || 'merge';
-    if (mode !== 'merge' && mode !== 'replace') return formError(m, 'Mode must be merge or replace.');
+    if (mode !== 'merge' && mode !== 'replace') return formError(m, f, 'Mode must be merge or replace.');
     const agentId = scope === 'bot' ? bot!.id : null;
 
     run(ctx, ctx.readBytes(file, MAX_MEMORY_MD_BYTES), (m, buf) => {
-      if (!buf.length) return formError(m, 'That file is empty.');
+      if (!m.overlays.includes(f)) return;
+      if (!buf.length) return formError(m, f, 'That file is empty.');
       const markdown = buf.toString('utf8');
       run(ctx, ctx.api.importMemoryMd({ markdown, agentId, mode, dryRun: true }), (m, pre) => {
+        if (!m.overlays.includes(f)) return;
         const summary = [
           `File: ${sanitizeInline(path.basename(file))}`,
           `Scope: ${scope === 'bot' ? sanitizeInline(bot!.name) : 'shared (all bots)'} · Mode: ${mode}`,
@@ -248,12 +261,13 @@ export function importMemoryMd(m: Model, ctx: Ctx) {
         ].join('\n');
         confirm(m, `Import ${sanitizeInline(path.basename(file))}?`, summary, () => {
           run(ctx, ctx.api.importMemoryMd({ markdown, agentId, mode, dryRun: false }), (m, res) => {
-            popForm(m);
+            popForm(m, f);
             toast(m, `Imported ${res.added ?? 0} memories (${res.skipped ?? 0} skipped).`, 'ok');
             if (m.view === 'memory') loadPanel(m, ctx);
           }, (m, e) => toast(m, `Import failed: ${errText(e)}`, 'error'));
         }, mode === 'replace');
-      }, (m, e) => formError(m, is404(e) ? 'This server has no MEMORY.md import. Update Maestro.' : errText(e)));
-    }, (m, e) => formError(m, `Can't read that file: ${errText(e)}`));
+      }, (m, e) => formError(m, f, is404(e) ? 'This server has no MEMORY.md import. Update Maestro.' : errText(e)));
+    }, (m, e) => formError(m, f, `Can't read that file: ${errText(e)}`));
   }, 'preview');
+  f = m.overlays[m.overlays.length - 1];
 }

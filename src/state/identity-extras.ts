@@ -5,13 +5,23 @@
 import type { IdentityEditApproval, IdentityHistoryEntry } from '../api/types.js';
 import { ApiError } from '../api/client.js';
 import { sanitize, sanitizeInline } from '../term/width.js';
-import { bytes, shortWhen } from '../ui/format.js';
+import { bytes } from '../ui/format.js';
 import { loadRows, openAdmin } from './admin.js';
 import { oldServer } from './manage.js';
 import type { AdminRow, AdminState, Model } from './model.js';
 import { confirm, errText, loadPanel, run, toast, type Ctx } from './update.js';
 
 const is404 = (e: unknown) => e instanceof ApiError && e.status === 404;
+const histTimeFmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const entryAt = (e: IdentityHistoryEntry): number => {
+  const t = e.at ?? e.mtime ?? Number(e.version);
+  return Number.isFinite(t) ? t : 0;
+};
+const entryBytes = (e: IdentityHistoryEntry): number => {
+  const b = e.bytes ?? e.size ?? 0;
+  return Number.isFinite(b) ? b : 0;
+};
+const formatHistoryWhen = (at: number): string => (at > 0 ? histTimeFmt.format(at) : 'unknown time');
 
 export interface ConflictSaveOpts {
   label: string;
@@ -111,13 +121,17 @@ export function openIdentityHistory(m: Model, ctx: Ctx, target: HistoryTarget) {
   const reload = (m: Model, ctx: Ctx, a: AdminState) => loadRows(
     m, ctx, a, fetchList(),
     (entries: IdentityHistoryEntry[]) => {
-      const sorted = [...(Array.isArray(entries) ? entries : [])].sort((x, y) => y.mtime - x.mtime);
-      const rows: AdminRow[] = sorted.map((e) => ({
-        id: e.version,
-        label: shortWhen(e.mtime, m.now),
-        detail: `${bytes(e.size)} · v${sanitizeInline(e.version)}`,
-        data: e,
-      }));
+      const sorted = [...(Array.isArray(entries) ? entries : [])].sort((x, y) => entryAt(y) - entryAt(x));
+      const rows: AdminRow[] = sorted.map((e) => {
+        const at = entryAt(e);
+        const sz = entryBytes(e);
+        return {
+          id: e.version,
+          label: formatHistoryWhen(at),
+          detail: `${bytes(sz)} · v${sanitizeInline(e.version)}`,
+          data: e,
+        };
+      });
       return { rows, head: [`${sanitizeInline(label)} · ${rows.length} saved version${rows.length === 1 ? '' : 's'}`] };
     },
   );
@@ -135,7 +149,7 @@ export function openIdentityHistory(m: Model, ctx: Ctx, target: HistoryTarget) {
           run(ctx, fetchVersion(e.version), (m, v) => {
             m.overlays.push({
               kind: 'detail',
-              title: `${sanitizeInline(label)} · ${shortWhen(e.mtime, m.now)}`,
+              title: `${sanitizeInline(label)} · ${formatHistoryWhen(entryAt(e))}`,
               text: sanitize(v.content),
               markdown: true,
               scroll: 0,
@@ -151,7 +165,7 @@ export function openIdentityHistory(m: Model, ctx: Ctx, target: HistoryTarget) {
             confirm(
               m,
               `Restore ${sanitizeInline(label)}?`,
-              `Replace current ${sanitizeInline(label)} with the version from ${shortWhen(e.mtime, m.now)} (${bytes(e.size)})?\n\nThe current version will be kept in history.`,
+              `Replace current ${sanitizeInline(label)} with the version from ${formatHistoryWhen(entryAt(e))} (${bytes(entryBytes(e))})?\n\nThe current version will be kept in history.`,
               () => {
                 saveWithConflict(m, ctx, {
                   label,

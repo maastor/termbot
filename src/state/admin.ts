@@ -46,4 +46,9 @@ export function adminKey(m: Model, a: AdminState, k: Key, ctx: Ctx, close: () =>
   for (const key of a.keys) if (key.keys.includes(k.id)) { if (key.needsRow && !row) return; key.run(m, ctx, row, a); return; }
   if (k.id === 'r' && a.reload) a.reload(m, ctx, a);
 }
-export const adminFooter = (a: AdminState) => [...a.keys.filter((k) => k.label).map((k) => k.label), ...(a.reload ? ['r refresh'] : []), 'esc close'].join(' · ');
+export function adminFooter(a: AdminState, maxW?: number) {
+  const keys = a.keys.filter((k) => k.label).map((k) => k.label);
+  const full = [...keys, ...(a.reload ? ['r refresh'] : []), 'esc close'].join(' · ');
+  if (maxW === undefined || full.length <= maxW) return full;
+  return [...keys, ...(a.reload ? ['r'] : []), 'esc'].join(' · ');
+}

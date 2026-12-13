@@ -260,11 +260,12 @@ function form(f: Frame, m: Model, o: Extract<Overlay, { kind: 'form' }>, top: bo
     if (top) f.hits.add({ x: r.x + 2, y: labelY, w: r.w - 4, h: h + 1 }, { kind: 'overlay-form-field', idx: i }, HIT_Z.overlayControl);
     const fieldBg = C(t.bg) ?? bg;
     f.fill({ x: r.x + 2, y, w: r.w - 4, h }, { bg: fieldBg });
-    const shown = fl.mask ? '•'.repeat(Array.from(fl.value.text).length) : fl.value.text;
+    const maskText = (s: string) => (fl.multiline ? Array.from(s, (c) => (c === '\n' ? '\n' : '•')).join('') : '•'.repeat(Array.from(s).length));
+    const shown = fl.mask ? maskText(fl.value.text) : fl.value.text;
     if (!shown && fl.placeholder) f.text(r.x + 3, y, truncate(fl.placeholder, r.w - 6), { fg: C(t.faint), bg: fieldBg });
     const lines = shown.split('\n');
     // keep cursor line visible
-    const before = (fl.mask ? '•'.repeat(Array.from(fl.value.text.slice(0, fl.value.cursor)).length) : fl.value.text.slice(0, fl.value.cursor)).split('\n');
+    const before = (fl.mask ? maskText(fl.value.text.slice(0, fl.value.cursor)) : fl.value.text.slice(0, fl.value.cursor)).split('\n');
     const cy = before.length - 1;
     const s = Math.max(0, cy - h + 1);
     for (let k = 0; k < h && s + k < lines.length; k++) {
@@ -420,7 +421,7 @@ function adminView(f: Frame, m: Model, a: AdminState, isTop: boolean) {
   const t = m.theme; const A = ascii(m);
   const head = a.head ?? [];
   const r = overlayRect(m, 100, Math.min(m.rows - 2, Math.max(10, head.length + a.rows.length + 5)));
-  const bg = panel(f, m, r, truncate(a.title, r.w - 6), truncate(adminFooter(a), r.w - 6), t.accent2, isTop);
+  const bg = panel(f, m, r, truncate(a.title, r.w - 6), truncate(adminFooter(a, r.w - 6), r.w - 6), t.accent2, isTop);
   const inner = r.w - 6;
   head.forEach((h, i) => { if (i < r.h - 4) f.text(r.x + 3, r.y + 1 + i, truncate(h, inner), { fg: C(t.strong), bg }); });
   let top = r.y + 1 + head.length + (head.length ? 1 : 0);

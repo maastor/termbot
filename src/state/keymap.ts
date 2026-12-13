@@ -176,4 +176,5 @@ const SHORT: Partial<Record<Action, string>> = {
   open: 'open', filter: 'filter', 'new-agent': 'new', pin: 'pin', section: 'section', chats: 'chats', 'prev-block': 'select', 'toggle-block': 'expand', 'copy-block': 'copy',
   'attach-file': 'image', approve: 'approve', deny: 'deny', later: 'later', 'panel-new': 'new', 'panel-edit': 'edit', 'panel-delete': 'delete',
   'panel-triggers': 'triggers', 'panel-run': 'run now', 'panel-toggle': 'on/off', 'panel-cancel': 'cancel', 'panel-up-dir': 'up', 'panel-provider': 'provider', 'panel-model': 'model', 'panel-key': 'api key',
+  'identity-prompt': 'prompt', 'identity-history': 'history',
 };

@@ -1,6 +1,6 @@
 /**
  * Computers management (text-only in Phase 2; screenshot rendering deferred to Phase 6).
- * Secret fields (sshKey, cuaApiKey) use mask: true, strip CR/LF, and are never echoed.
+ * Secret fields (sshKey, cuaApiKey) use mask: true and are never echoed (sshKey preserves PEM newlines).
  */
 import type { ComputerBackendKind, ComputerView, ComputersResponse } from '../api/types.js';
 import { ApiError } from '../api/client.js';
@@ -101,7 +101,7 @@ export function openComputers(m: Model, ctx: Ctx) {
         },
       },
       {
-        keys: ['n'], label: 'n/e',
+        keys: ['n'], label: 'n/e edit',
         run: (m, ctx, _row, a) => pickBackendAndForm(m, ctx, a),
       },
       {
@@ -112,7 +112,7 @@ export function openComputers(m: Model, ctx: Ctx) {
         },
       },
       {
-        keys: ['s'], label: 's act', needsRow: true,
+        keys: ['s'], label: 's power', needsRow: true,
         run: (m, ctx, row, a) => {
           if (!row!.id.startsWith('comp:')) return;
           const c = row!.data.comp as ComputerView;
@@ -188,7 +188,7 @@ function computerForm(m: Model, ctx: Ctx, backend: ComputerBackendKind, a: Admin
       field('host', 'Host', String(cfg.host ?? ''), { placeholder: '192.168.1.10' }),
       field('user', 'User', String(cfg.user ?? ''), { placeholder: 'ubuntu' }),
       field('port', 'Port', String(cfg.port ?? 22)),
-      field('sshKey', 'SSH private key', '', { mask: true, hint: cur ? 'leave blank to keep saved key' : 'optional · masked, never logged' }),
+      field('sshKey', 'SSH private key', '', { mask: true, multiline: true, hint: cur ? 'leave blank to keep saved key' : 'optional · masked, never logged' }),
     );
   } else if (backend === 'cua') {
     fields.push(
@@ -220,7 +220,7 @@ function computerForm(m: Model, ctx: Ctx, backend: ComputerBackendKind, a: Admin
       config.host = v.host.trim();
       if (v.user?.trim()) config.user = v.user.trim();
       config.port = port;
-      const keyVal = stripCrLf(v.sshKey ?? '').trim();
+      const keyVal = (v.sshKey ?? '').replace(/\r\n?/g, '\n').trim();
       if (keyVal) secrets.sshKey = keyVal;
     } else if (backend === 'cua') {
       if (v.url?.trim()) config.url = v.url.trim();

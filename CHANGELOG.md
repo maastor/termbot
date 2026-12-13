@@ -6,9 +6,10 @@ project uses [Semantic Versioning](https://semver.org/).
 ## [0.2.0] - Unreleased (Phase 2 Ops Hygiene & Parity draft)
 
 ### Added
-- **Memory recall, upkeep & `MEMORY.md` I/O**: semantic/keyword recall (`POST /api/memory/recall`), upkeep
-  settings and manual run (`GET/PUT /api/memory/upkeep`, `POST /api/memory/upkeep/run`), and `MEMORY.md`
-  export (`wx`, `0o600`) / import with mandatory dry-run preview and danger confirmation.
+- **Memory recall, upkeep & `MEMORY.md` I/O**: automatic memory recall toggle (`GET/PUT /api/memory/settings`),
+  per-bot upkeep settings and manual run (`GET/PUT /api/agents/:id/memory-upkeep`,
+  `POST /api/agents/:id/memory-upkeep/run`), and `MEMORY.md` export (`wx`, `0o600`) / import with mandatory
+  dry-run preview and danger confirmation.
 - **Identity extras (`8 Identity`)**: edit shared `USER.md` in `$EDITOR` with `baseHash` optimistic locking and
   3-way `409` conflict picker (`Merge in $EDITOR` / `Keep mine` / `Load theirs`), browse/view/restore identity
   file history (with confirmation and live `baseHash`), and toggle identity-edit approval settings.

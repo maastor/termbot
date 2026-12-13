@@ -1665,7 +1665,7 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
     m.panels.idx = 0; m.panels.scroll = 0;
     return;
   }
-  if (!sel && a !== 'panel-new' && a !== 'panel-up-dir') return;
+  if (!sel && a !== 'panel-new' && a !== 'panel-up-dir' && a !== 'memory-upkeep' && a !== 'memory-export' && a !== 'memory-import' && a !== 'memory-recall') return;
   switch (v) {
     case 'tasks':
       if (a === 'panel-new') return newTask(m, ctx);
@@ -1948,7 +1948,7 @@ function overlayKey(m: Model, k: Key, ctx: Ctx) {
         o.submit(Object.fromEntries(o.fields.map((x) => [x.key, x.value.text])));
         return;
       }
-      if (k.id === 'ctrl+o' && f.multiline) { run(ctx, ctx.edit(f.value.text, 'md'), (_m, text) => { if (text !== null) f.value = ed(text.replace(/\n$/, '')); }); return; }
+      if (k.id === 'ctrl+o' && f.multiline && !f.mask) { run(ctx, ctx.edit(f.value.text, 'md'), (_m, text) => { if (text !== null) f.value = ed(text.replace(/\n$/, '')); }); return; }
       if (f.multiline && (k.id === 'up' || k.id === 'down')) { const v = vertical(f.value, k.id === 'up' ? -1 : 1); if (v) f.value = v; return; }
       const e = editKey(f.value, k.id, k.text, !!f.multiline);
       if (e) { f.value = e; o.error = undefined; }

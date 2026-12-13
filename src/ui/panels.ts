@@ -239,7 +239,9 @@ export function drawPanel(f: Frame, m: Model, r: Rect, headerH: number) {
   if (!items.length && !m.panels.loading) { for (const l of wrap([{ text: emptyText, style: { fg: C(t.dim) } }], w)) f.line(x, y++, l, w); return; }
   const idx = clampPanelIdx(items, m.panels.idx, 1);
   const detail = items[idx]?.detail;
-  const listH = Math.max(3, detail ? Math.floor((bottom - y) * 0.55) : bottom - y);
+  const avail = bottom - y;
+  const baseListH = detail ? Math.floor(avail * 0.55) : avail;
+  const listH = Math.max(3, m.view === 'identity' && detail && items.length <= avail - 5 ? items.length : baseListH);
   const start = Math.max(0, Math.min(idx - Math.floor(listH / 2), items.length - listH));
   for (let i = 0; i < listH && start + i < items.length; i++) {
     const itemIdx = start + i;
@@ -259,11 +261,19 @@ export function drawPanel(f: Frame, m: Model, r: Rect, headerH: number) {
     f.hits.add({ x: x - 1, y, w: w + 2, h: 1 }, { kind: 'panel-row', idx: itemIdx, key: it.key, immediate: it.immediateClick }, HIT_Z.control);
     y++;
   }
+  const hiddenBelow = Math.max(0, items.length - (start + listH));
   if (detail && bottom - y > 3) {
+    if (hiddenBelow > 0) {
+      const cue = ` ${ascii(m) ? 'v' : '↓'} ${hiddenBelow} more `;
+      f.text(x + Math.max(0, w - cue.length), y, cue, { fg: C(t.dim) });
+    }
     y++;
     f.text(x, y++, (ascii(m) ? '-' : '─').repeat(w), { fg: C(t.rule) });
     const lines = items[idx].markdown ? renderMarkdown(detail, w, { theme: t, ascii: ascii(m) }).lines : detail.split('\n').flatMap((s) => wrap([{ text: s || ' ', style: { fg: C(t.fg) } }], w));
     for (const l of lines) { if (y >= bottom) break; f.line(x, y++, l, w); }
+  } else if (hiddenBelow > 0 && y < bottom) {
+    const cue = `${ascii(m) ? 'v' : '↓'} ${hiddenBelow} more`;
+    f.text(x, y, cue, { fg: C(t.dim) });
   }
   void width;
 }

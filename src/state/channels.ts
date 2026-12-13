@@ -71,7 +71,7 @@ export function openChannels(m: Model, ctx: Ctx) {
         },
       },
       {
-        keys: ['R'], label: 'R', needsRow: true,
+        keys: ['R'], label: 'R restart', needsRow: true,
         run: (m, ctx, row, a) => {
           const acct = row!.data as ChannelAccount;
           toast(m, `Restarting ${accountLabel(acct)}…`, 'info');

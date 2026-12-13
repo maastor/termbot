@@ -55,7 +55,10 @@ describe('Slice 4: Backups & restore (M-5, M-8, M-9, feature detection)', () => 
     expect(frame.split('\n')).toHaveLength(24);
     for (const ln of frame.split('\n')) expect(ln.length).toBeLessThanOrEqual(80);
     expect(frame).toContain('Backups & restore');
+    expect(frame).toContain('Daily 03:00 (keep 7, +ws)');
     expect(frame).toContain('Scheduled backups: on');
+    expect(frame).toContain('maestro-scheduled-20261213-030000.tar.gz  4.0 KB');
+    expect(frame).not.toContain('scheduled · 4.0 KB');
     expect(frame).not.toContain('\u202E');
     expect(frame).not.toContain('\x1b[');
 
@@ -127,6 +130,33 @@ describe('Slice 4: Backups & restore (M-5, M-8, M-9, feature detection)', () => 
     s.press('b');
     expect(s.m.toast?.text).toMatch(/Update Maestro/);
   });
+
+  it('skips confirm when Restore form is cancelled while dryRun=1 is in-flight', async () => {
+    let resolveDry!: (v: unknown) => void;
+    const s = setup({
+      backupSchedule: SCHED,
+      backups: LIST,
+      restoreBackup: () => new Promise((r) => { resolveDry = r; }),
+    });
+    s.ctx.readBytes = async () => Buffer.from('gzip-archive');
+    act(s.m, 'backups', s.ctx); await settle(s.ctx);
+    s.press('R');
+    expect(s.top().kind).toBe('form');
+    s.field(0, './backup.tar.gz');
+    s.press('enter');
+    await Promise.resolve();
+    await Promise.resolve();
+    // Cancel restore form while dryRun=1 is in-flight
+    s.press('escape');
+    expect(s.top().kind).toBe('admin');
+    resolveDry({
+      ok: true, dryRun: true,
+      manifest: { appVersion: '0.2.0', schemaVersion: 1, createdAt: '2026-12-13T03:00:00Z', includes: {}, counts: {} },
+      files: 1, bytes: 100, secrets: 0,
+    });
+    await settle(s.ctx);
+    expect(s.top().kind).toBe('admin');
+  });
 });
 
 describe('Slice 4: Computers text-only overlay (M-5 masked secrets)', () => {
@@ -155,6 +185,8 @@ describe('Slice 4: Computers text-only overlay (M-5 masked secrets)', () => {
     expect(frame.split('\n')).toHaveLength(24);
     expect(frame).toContain('Computers (text-only)');
     expect(frame).toContain('dev-ssh');
+    expect(frame).toContain('n/e edit');
+    expect(frame).toContain('s power');
 
     // Create SSH computer with masked secret
     s.press('n');
@@ -193,6 +225,34 @@ describe('Slice 4: Computers text-only overlay (M-5 masked secrets)', () => {
     s.press('y'); await settle(s.ctx);
     expect(s.call('deleteComputer')[0].args).toEqual(['c1']);
   });
+
+  it('preserves newlines in pasted multi-line PEM SSH key while staying masked', async () => {
+    const PEM_CRLF = '-----BEGIN OPENSSH PRIVATE KEY-----\r\nb3BlbnNzaC1rZXktdjE=\r\nLINE2SECRET\n-----END OPENSSH PRIVATE KEY-----\r\n';
+    const PEM_EXPECTED = '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\nLINE2SECRET\n-----END OPENSSH PRIVATE KEY-----';
+    const s = setup({
+      computers: RESP,
+      agentsComputers: {},
+      createComputer: { ...COMP, id: 'c3', name: 'pem-ssh' },
+    });
+    act(s.m, 'computers', s.ctx); await settle(s.ctx);
+    s.press('n');
+    s.press('down', 'enter'); // SSH
+    expect(s.top().kind).toBe('form');
+    s.field(0, 'pem-ssh');
+    s.field(1, '10.0.0.10');
+    s.field(2, 'ubuntu');
+    s.field(3, '22');
+    // Focus sshKey (field 4) and paste multi-line PEM key
+    s.top().idx = 4;
+    update(s.m, { type: 'paste', text: PEM_CRLF }, s.ctx);
+    const formFrame = s.screen();
+    expect(formFrame).toContain('•');
+    expect(formFrame).not.toContain('BEGIN OPENSSH');
+    expect(formFrame).not.toContain('b3BlbnNzaC1rZXktdjE');
+    expect(formFrame).not.toContain('LINE2SECRET');
+    s.press('enter'); await settle(s.ctx);
+    expect((s.call('createComputer')[0].args[0] as any).secrets.sshKey).toBe(PEM_EXPECTED);
+  });
 });
 
 describe('Slice 4: Channels (Telegram) with M-5 masked token, pairing, chat trust', () => {
@@ -223,6 +283,7 @@ describe('Slice 4: Channels (Telegram) with M-5 masked token, pairing, chat trus
     expect(frame.split('\n')).toHaveLength(24);
     expect(frame).toContain('Channels (Telegram)');
     expect(frame).toContain('OpsBot');
+    expect(frame).toContain('R restart');
 
     // New channel: token masked and zero-leak
     s.press('n');

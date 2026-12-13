@@ -194,6 +194,34 @@ describe('Slice 3: Memory recall, upkeep, proposals, MEMORY.md export/import', (
     expect(s.call('importMemoryMd')).toHaveLength(3);
     expect((s.call('importMemoryMd')[2].args[0] as any).dryRun).toBe(false);
   });
+
+  it('shows empty-state row when no upkeep proposals are pending', async () => {
+    const s = setup({
+      memorySettings: { recall: true },
+      memoryUpkeep: { ...UPKEEP, pending: null },
+    });
+    act(s.m, 'memory-upkeep', s.ctx); await settle(s.ctx);
+    expect(s.screen()).toContain('No pending upkeep proposals · press R to run upkeep');
+  });
+
+  it('skips confirm when Import MEMORY.md form is cancelled while dryRun is in-flight', async () => {
+    let resolveDry!: (v: unknown) => void;
+    const s = setup({
+      importMemoryMd: () => new Promise((r) => { resolveDry = r; }),
+    });
+    s.ctx.readBytes = async () => Buffer.from('# Memory\n- one\n');
+    act(s.m, 'memory-import', s.ctx);
+    s.field(0, './MEMORY.md');
+    s.press('enter');
+    await Promise.resolve();
+    await Promise.resolve();
+    // Cancel form while dryRun=true is still pending
+    s.press('escape');
+    expect(s.m.overlays).toHaveLength(0);
+    resolveDry({ ok: true, dryRun: true, parsed: 1, added: 1, skipped: 0 });
+    await settle(s.ctx);
+    expect(s.m.overlays).toHaveLength(0);
+  });
 });
 
 describe('Slice 3: Identity extras (USER.md 409 conflict, history restore, approval policy)', () => {
@@ -224,7 +252,7 @@ describe('Slice 3: Identity extras (USER.md 409 conflict, history restore, appro
         agentId: A.id,
         files: [{ file: 'SOUL.md', content: 'Live soul', hash: 'live-h9', exists: true, source: 'bot', path: '', title: 'Soul', purpose: '', cap: 4000, required: true, chars: 9 }],
       },
-      identityHistory: [{ version: '1700000000', mtime: Date.now() - 3600_000, size: 42 }],
+      identityHistory: [{ version: '1700000000', at: Date.now() - 3600_000, bytes: 42 }],
       identityHistoryVersion: { version: '1700000000', content: 'Older soul \u202Ebidi' },
       putIdentity: { file: 'SOUL.md', content: 'Older soul', hash: 'h10', exists: true },
     });
@@ -232,7 +260,10 @@ describe('Slice 3: Identity extras (USER.md 409 conflict, history restore, appro
     s.m.focus = 'chat';
     s.m.panels.identity = (await s.ctx.api.identity(A.id));
     s.press('h'); await settle(s.ctx);
-    expect(s.screen()).toContain('History · SOUL.md');
+    const histFrame = s.screen();
+    expect(histFrame).toContain('History · SOUL.md');
+    expect(histFrame).toContain('42 B · v1700000000');
+    expect(histFrame).not.toContain('NaN');
 
     // View version
     s.press('enter'); await settle(s.ctx);
@@ -258,5 +289,28 @@ describe('Slice 3: Identity extras (USER.md 409 conflict, history restore, appro
     s.top().pick('all'); await settle(s.ctx);
     expect(s.call('putIdentitySettings')[0].args).toEqual(['all']);
     expect(s.m.toast?.text).toContain('"all"');
+  });
+
+  it('shows all 8 identity rows (including Self-edit approval) and p prompt / h history footer at 80x24', async () => {
+    const s = setup({}, { cols: 80, rows: 24 });
+    s.m.view = 'identity';
+    s.m.focus = 'chat';
+    s.m.panels.identity = {
+      agentId: A.id,
+      files: [
+        { file: 'SOUL.md', content: 'You are Ana.', hash: 'h1', exists: true, source: 'bot', path: '', title: 'Soul', purpose: '', cap: 12000, required: true, chars: 12 },
+        { file: 'AGENTS.md', content: '', hash: '', exists: false, source: 'none', path: '', title: 'Operating rules', purpose: '', cap: 12000, required: false, chars: 0 },
+        { file: 'USER.md', content: '', hash: '', exists: false, source: 'shared', path: '', title: 'User', purpose: '', cap: 12000, required: false, chars: 0 },
+        { file: 'TOOLS.md', content: '', hash: '', exists: false, source: 'none', path: '', title: 'Tool notes', purpose: '', cap: 12000, required: false, chars: 0 },
+      ],
+      sharedUser: { content: 'Shared user', hash: 'su1', exists: true, chars: 11 },
+      config: { workspace: 'own' },
+      prompt: { chars: 1200 },
+      approval: 'soul',
+    };
+    const frame = s.screen();
+    expect(frame).toContain('Self-edit approval');
+    expect(frame).toContain('p prompt');
+    expect(frame).toContain('h history');
   });
 });

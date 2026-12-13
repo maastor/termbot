@@ -10,21 +10,21 @@ import { sanitizeInline } from '../term/width.js';
 import { ago, bytes, shortWhen } from '../ui/format.js';
 import { loadRows, openAdmin } from './admin.js';
 import { oldServer, yes } from './manage.js';
-import type { AdminRow, AdminState, Model } from './model.js';
+import type { AdminRow, AdminState, Model, Overlay } from './model.js';
 import { confirm, errText, field, form, loadAll, run, toast, type Ctx } from './update.js';
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const MAX_BACKUP_RESTORE_BYTES = 512 * 1024 * 1024;
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
-const formError = (m: Model, text: string) => { const top = m.overlays[m.overlays.length - 1]; if (top?.kind === 'form') top.error = text; };
-const popForm = (m: Model) => { const i = m.overlays.findIndex((o) => o.kind === 'form'); if (i >= 0) m.overlays.splice(i, 1); };
+const formError = (m: Model, f: Overlay, text: string) => { if (f.kind === 'form' && m.overlays.includes(f)) f.error = text; };
+const popForm = (m: Model, f: Overlay) => { const i = m.overlays.indexOf(f); if (i >= 0) m.overlays.splice(i, 1); };
 const is404 = (e: unknown) => e instanceof ApiError && e.status === 404;
 
 function scheduleLine(s: BackupSchedule): string {
-  if (!s.enabled) return `off (${s.cadence} ${s.time}, keep ${s.keep})`;
-  const when = s.cadence === 'weekly' ? `weekly ${WEEKDAYS[s.weekday] ?? s.weekday} ${s.time}` : `daily ${s.time}`;
-  return `on (${when}, keep ${s.keep}${s.includeWorkspace ? ', +ws' : ''})`;
+  if (!s.enabled) return `Off (${s.cadence} ${s.time}, keep ${s.keep})`;
+  const when = s.cadence === 'weekly' ? `Weekly ${WEEKDAYS[s.weekday] ?? s.weekday} ${s.time}` : `Daily ${s.time}`;
+  return `${when} (keep ${s.keep}${s.includeWorkspace ? ', +ws' : ''})`;
 }
 
 export function openBackups(m: Model, ctx: Ctx) {
@@ -68,7 +68,7 @@ export function openBackups(m: Model, ctx: Ctx) {
           ? `${sv.status.lastStatus ?? 'ok'} (${ago(sv.status.lastRunAt, m.now)})`
           : 'never';
         const head = [
-          `Schedule: ${scheduleLine(sv.schedule)} · Next: ${nextStr} · Last: ${sanitizeInline(lastStr)}`,
+          `${scheduleLine(sv.schedule)} · Next ${nextStr} · Last ${sanitizeInline(lastStr)}`,
         ];
         if (sv.status.lastError) head.push(`Last error: ${sanitizeInline(sv.status.lastError)}`);
         const rows: AdminRow[] = [
@@ -79,13 +79,16 @@ export function openBackups(m: Model, ctx: Ctx) {
             detail: `${sv.schedule.cadence} ${sv.schedule.time} · keep ${sv.schedule.keep} · enter edits`,
             data: sv.schedule,
           },
-          ...bl.backups.map((b: BackupEntry): AdminRow => ({
-            id: `file:${b.name}`,
-            label: sanitizeInline(b.name),
-            detail: `${b.kind} · ${bytes(b.size)} · ${ago(b.mtime, m.now)}`,
-            tone: b.kind === 'safety' ? 'warn' : b.kind === 'scheduled' ? 'ok' : undefined,
-            data: b,
-          })),
+          ...bl.backups.map((b: BackupEntry): AdminRow => {
+            const showKind = !(b.kind === 'scheduled' && b.name.startsWith('maestro-scheduled-'));
+            return {
+              id: `file:${b.name}`,
+              label: sanitizeInline(b.name),
+              detail: `${showKind ? `${b.kind} · ` : ''}${bytes(b.size)} · ${ago(b.mtime, m.now)}`,
+              tone: b.kind === 'safety' ? 'warn' : b.kind === 'scheduled' ? 'ok' : undefined,
+              data: b,
+            };
+          }),
         ];
         return { rows, head };
       },
@@ -155,6 +158,7 @@ export function openBackups(m: Model, ctx: Ctx) {
 }
 
 function editScheduleForm(m: Model, ctx: Ctx, cur: BackupSchedule, a: AdminState) {
+  let f!: Overlay;
   form(m, 'Backup schedule', [
     field('enabled', 'Enabled? (y/n)', cur.enabled ? 'y' : 'n'),
     field('cadence', 'Cadence (daily / weekly)', cur.cadence),
@@ -164,13 +168,13 @@ function editScheduleForm(m: Model, ctx: Ctx, cur: BackupSchedule, a: AdminState
     field('includeWorkspace', 'Include workspace? (y/n)', cur.includeWorkspace ? 'y' : 'n', { hint: 'secrets are never included' }),
   ], (v) => {
     const cadence = v.cadence.trim().toLowerCase();
-    if (cadence !== 'daily' && cadence !== 'weekly') return formError(m, 'Cadence must be daily or weekly.');
+    if (cadence !== 'daily' && cadence !== 'weekly') return formError(m, f, 'Cadence must be daily or weekly.');
     const time = v.time.trim();
-    if (!TIME_RE.test(time)) return formError(m, 'Time must be HH:MM (00:00–23:59).');
+    if (!TIME_RE.test(time)) return formError(m, f, 'Time must be HH:MM (00:00–23:59).');
     const weekday = Number(v.weekday.trim());
-    if (!Number.isInteger(weekday) || weekday < 0 || weekday > 6) return formError(m, 'Weekday must be an integer 0..6.');
+    if (!Number.isInteger(weekday) || weekday < 0 || weekday > 6) return formError(m, f, 'Weekday must be an integer 0..6.');
     const keep = Number(v.keep.trim());
-    if (!Number.isInteger(keep) || keep < 1 || keep > 90) return formError(m, 'Keep must be an integer 1..90.');
+    if (!Number.isInteger(keep) || keep < 1 || keep > 90) return formError(m, f, 'Keep must be an integer 1..90.');
     const patch: BackupSchedule = {
       enabled: yes(v.enabled, cur.enabled),
       cadence,
@@ -180,33 +184,36 @@ function editScheduleForm(m: Model, ctx: Ctx, cur: BackupSchedule, a: AdminState
       includeWorkspace: yes(v.includeWorkspace, cur.includeWorkspace),
     };
     run(ctx, ctx.api.putBackupSchedule(patch), (m) => {
-      popForm(m);
+      popForm(m, f);
       toast(m, patch.enabled ? `Backup schedule saved (${scheduleLine(patch)}).` : 'Scheduled backups switched off.', 'ok');
       a.reload?.(m, ctx, a);
-    }, (m, e) => formError(m, errText(e)));
+    }, (m, e) => formError(m, f, errText(e)));
   }, 'save');
+  f = m.overlays[m.overlays.length - 1];
 }
 
 function downloadBackupForm(m: Model, ctx: Ctx) {
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  let f!: Overlay;
   form(m, 'Download backup', [
     field('path', 'Save to', `./maestro-backup-${stamp}.tar.gz`, { hint: 'new file (0600); never overwrites existing' }),
     field('workspace', 'Include workspace? (y/n)', 'y', { hint: 'secrets are never exported here' }),
   ], (v) => {
     const file = v.path.trim();
-    if (!file) return formError(m, 'Give a file path.');
+    if (!file) return formError(m, f, 'Give a file path.');
     const workspace = yes(v.workspace, true);
     toast(m, 'Downloading backup…', 'info');
     run(
       ctx,
       ctx.api.downloadBackup({ workspace }).then((buf) => ctx.writeBytes(file, buf).then((p) => ({ p, size: buf.length }))),
       (m, r) => {
-        popForm(m);
+        popForm(m, f);
         toast(m, `Saved ${bytes(r.size)} to ${sanitizeInline(r.p)} (no secrets).`, 'ok');
       },
-      (m, e) => formError(m, /EEXIST/.test(errText(e)) ? 'That file exists. Pick a new name.' : errText(e)),
+      (m, e) => formError(m, f, /EEXIST/.test(errText(e)) ? 'That file exists. Pick a new name.' : errText(e)),
     );
   }, 'download');
+  f = m.overlays[m.overlays.length - 1];
 }
 
 function restoreSummary(file: string, r: RestoreResult): string {
@@ -226,15 +233,18 @@ function restoreSummary(file: string, r: RestoreResult): string {
 }
 
 function restoreBackupForm(m: Model, ctx: Ctx, a: AdminState) {
+  let f!: Overlay;
   form(m, 'Restore from backup', [
     field('path', 'Archive path (.tar.gz)', '', { hint: 'previews manifest (dryRun=1) before restoring' }),
   ], (v) => {
     const file = v.path.trim().replace(/^['"]|['"]$/g, '');
-    if (!file) return formError(m, 'Give the .tar.gz archive path.');
+    if (!file) return formError(m, f, 'Give the .tar.gz archive path.');
     run(ctx, ctx.readBytes(file, MAX_BACKUP_RESTORE_BYTES), (m, buf) => {
-      if (!buf.length) return formError(m, 'That file is empty.');
+      if (!m.overlays.includes(f)) return;
+      if (!buf.length) return formError(m, f, 'That file is empty.');
       toast(m, 'Checking archive (dry run)…', 'info');
       run(ctx, ctx.api.restoreBackup(buf, true), (m, pre) => {
+        if (!m.overlays.includes(f)) return;
         confirm(
           m,
           `Restore ${sanitizeInline(path.basename(file))}?`,
@@ -242,7 +252,7 @@ function restoreBackupForm(m: Model, ctx: Ctx, a: AdminState) {
           () => {
             toast(m, 'Restoring backup…', 'info');
             run(ctx, ctx.api.restoreBackup(buf, false), (m, res) => {
-              popForm(m);
+              popForm(m, f);
               const safety = res.safetyBackup ? ` Safety backup: ${sanitizeInline(path.basename(res.safetyBackup))}.` : '';
               toast(m, `Restore complete.${safety} Reloading state…`, 'ok');
               loadAll(m, ctx);
@@ -251,7 +261,8 @@ function restoreBackupForm(m: Model, ctx: Ctx, a: AdminState) {
           },
           true,
         );
-      }, (m, e) => formError(m, errText(e)));
-    }, (m, e) => formError(m, `Can't read that file: ${errText(e)}`));
+      }, (m, e) => formError(m, f, errText(e)));
+    }, (m, e) => formError(m, f, `Can't read that file: ${errText(e)}`));
   }, 'preview');
+  f = m.overlays[m.overlays.length - 1];
 }

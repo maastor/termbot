@@ -297,7 +297,7 @@ export interface MemoryUpkeepRunResult { proposal: MemoryProposal | null; note: 
 export interface MemoryImportResult { ok: boolean; dryRun: boolean; parsed: number; added?: number; skipped?: number; removed?: number; [k: string]: unknown }
 
 /** Identity extras: revision history, shared USER.md, self-edit approval policy. */
-export interface IdentityHistoryEntry { version: string; mtime: number; size: number }
+export interface IdentityHistoryEntry { version: string; at: number; bytes: number; mtime?: number; size?: number }
 export interface IdentityHistoryVersion { version: string; content: string }
 export interface SharedUserFile { content: string; hash: string; exists: boolean; chars?: number; path?: string }
 export type IdentityEditApproval = 'soul' | 'all' | 'none';
