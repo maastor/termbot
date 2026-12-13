@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ApiError } from '../../src/api/client.js';
 import { key } from '../../src/term/input.js';
 import type { Model } from '../../src/state/model.js';
 import { act, loadRun, update } from '../../src/state/update.js';
@@ -441,5 +442,192 @@ describe('4. Source labels, always-visible effort, and mono pinned-tile styling'
     expect(focusedSt).toMatchObject({ inverse: true, bold: true });
     expect(openSt).toMatchObject({ underline: true, bold: true });
     expect(openSt?.inverse).toBeFalsy();
+  });
+});
+
+describe('5. Review hardening: rollback, offline guard, mouse button filter, sensitive footer hints', () => {
+  it('rolls back optimistic putLlm state + overlay on PUT failure and does not poison the next PUT body', async () => {
+    let failNext = true;
+    let m!: Model;
+    const initial = {
+      override: {},
+      agentOverride: { provider: 'claude-code', model: 'opus' },
+      effective: {
+        providerId: 'claude-code',
+        model: 'opus',
+        effort: null as string | null,
+        effortLevels: ['low', 'medium', 'high'],
+        sources: { provider: 'agent', model: 'agent', effort: 'default', contextWindow: 'table' },
+        window: { tokens: 200000, source: 'table' },
+        agentic: true,
+      },
+    };
+    m = onlineModel([A, B], { open: A.id, cols: 120, rows: 36, messages: { [A.id]: [] } });
+    const ctx = fakeCtx(() => m, {
+      get: (p: string) => {
+        if (p.startsWith('/api/llm/capabilities')) return { provider: 'claude-code', effortLevels: ['low', 'medium', 'high'] };
+        if (p === '/api/cli') return { clis: [{ id: 'claude-code', installed: true }] };
+        if (p.includes('/llm')) return initial;
+        return {};
+      },
+      put: (_p: string, b: any) => {
+        if (failNext) { failNext = false; return new ApiError(400, 'http_400', 'bad model'); }
+        return { ...initial, agentOverride: b, effective: { ...initial.effective, ...b } };
+      },
+      providers: {
+        providers: [{ id: 'claude-code', label: 'Claude Code', kind: 'cli', models: ['opus', 'sonnet'], staticModels: ['opus', 'sonnet'] }],
+        default: { provider: 'claude-code', model: 'opus' },
+      },
+    });
+    const press = (k: string) => update(m, { type: 'key', key: k.length === 1 ? key(k, {}, k) : key(k) }, ctx);
+
+    loadRun(m, A.id, ctx);
+    await settle(ctx);
+    act(m, 'run-settings', ctx);
+    expect((m.overlays[0] as any).items[0].label).toContain('opus');
+
+    // Attempt to switch to sonnet -> PUT fails with 400
+    press('enter'); // opens pickModel on top of sticky runMenu
+    await settle(ctx);
+    const modPicker = m.overlays[1] as Extract<Model['overlays'][number], { kind: 'picker' }>;
+    modPicker.idx = modPicker.items.findIndex((i) => i.value === 'claude-code\u0001sonnet');
+    press('enter');
+    await settle(ctx);
+
+    // Rolled back to opus in runSettings AND sticky runMenu overlay, with error toast
+    expect(m.runSettings[A.id].model).toBe('opus');
+    expect(m.runSettings[A.id].agentOverride).toEqual({ provider: 'claude-code', model: 'opus' });
+    expect((m.overlays[0] as any).items[0].label).toContain('opus');
+    expect(m.toast).toMatchObject({ kind: 'error', text: 'bad model' });
+
+    // Next PUT (effort=high) must carry rolled-back model 'opus', NOT rejected 'sonnet'
+    act(m, 'pick-effort', ctx);
+    const effPicker = m.overlays.at(-1) as Extract<Model['overlays'][number], { kind: 'picker' }>;
+    effPicker.idx = effPicker.items.findIndex((i) => i.value === 'high');
+    press('enter');
+    await settle(ctx);
+    const puts = ctx.calls.filter((c) => c.name === 'put');
+    expect(puts.at(-1)?.args).toEqual([`/api/agents/${A.id}/llm`, { provider: 'claude-code', model: 'opus', effort: 'high' }]);
+  });
+
+  it('rolls back optimistic pickContext state on legacy /api/context PUT failure', async () => {
+    let m!: Model;
+    m = onlineModel([A], { open: A.id, cols: 120, rows: 36, messages: { [A.id]: [] } });
+    const ctx = fakeCtx(() => m, {
+      get: (p: string) => (p.startsWith('/api/llm/capabilities')
+        ? new ApiError(404, 'http_404', 'not found')
+        : p.includes('/llm')
+          ? { override: {}, effective: { providerId: 'mock', model: 'mock' } }
+          : { provider: 'mock', model: 'mock', window: 32000, source: 'fallback', overrides: { model: null } }),
+      put: () => new ApiError(500, 'http_500', 'context save failed'),
+    });
+
+    loadRun(m, A.id, ctx);
+    await settle(ctx);
+    act(m, 'run-settings', ctx);
+    expect(m.runSettings[A.id].window).toBe(32000);
+
+    act(m, 'pick-context', ctx);
+    const ctxPicker = m.overlays.at(-1) as Extract<Model['overlays'][number], { kind: 'picker' }>;
+    ctxPicker.idx = ctxPicker.items.findIndex((i) => i.value === '64000');
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+
+    expect(m.runSettings[A.id].window).toBe(32000);
+    expect(m.runSettings[A.id].contextOverride).toBeNull();
+    expect((m.overlays[0] as any).items[1].label).toContain('32k');
+    expect(m.toast).toMatchObject({ kind: 'error', text: 'context save failed' });
+  });
+
+  it('blocks putLlm and pickContext mutations when offline and makes zero PUT calls', async () => {
+    const t = setupLayered({ cols: 120, rows: 36 });
+    loadRun(t.m, A.id, t.ctx);
+    await settle(t.ctx);
+
+    // Go offline before picking effort
+    t.m.conn = { ...t.m.conn, state: 'offline' };
+    act(t.m, 'pick-effort', t.ctx);
+    const effPicker = t.m.overlays.at(-1) as Extract<Model['overlays'][number], { kind: 'picker' }>;
+    effPicker.idx = effPicker.items.findIndex((i) => i.value === 'high');
+    t.press('enter');
+    await settle(t.ctx);
+
+    expect(t.ctx.calls.filter((c) => c.name === 'put')).toHaveLength(0);
+    expect(t.m.runSettings[A.id].effort).toBeNull();
+    expect(t.m.toast).toMatchObject({ kind: 'error' });
+
+    // Also verify legacy pickContext when offline
+    let m2!: Model;
+    m2 = onlineModel([A], { open: A.id, cols: 120, rows: 36, messages: { [A.id]: [] } });
+    const ctx2 = fakeCtx(() => m2, {
+      get: (p: string) => (p.startsWith('/api/llm/capabilities')
+        ? new ApiError(404, 'http_404', 'not found')
+        : p.includes('/llm')
+          ? { override: {}, effective: { providerId: 'mock', model: 'mock' } }
+          : { provider: 'mock', model: 'mock', window: 32000, source: 'fallback', overrides: { model: null } }),
+      put: () => ({}),
+    });
+    loadRun(m2, A.id, ctx2);
+    await settle(ctx2);
+    m2.conn = { ...m2.conn, state: 'retrying' };
+    act(m2, 'pick-context', ctx2);
+    const cp = m2.overlays.at(-1) as Extract<Model['overlays'][number], { kind: 'picker' }>;
+    cp.idx = cp.items.findIndex((i) => i.value === '64000');
+    update(m2, { type: 'key', key: key('enter') }, ctx2);
+    await settle(ctx2);
+    expect(ctx2.calls.filter((c) => c.name === 'put')).toHaveLength(0);
+    expect(m2.runSettings[A.id].window).toBe(32000);
+  });
+
+  it('ignores right-click (button 2) and middle-click (button 1) everywhere, including confirm and tabs', () => {
+    const t = setupLayered({ cols: 120, rows: 36 });
+    const settingsTab = hitOf(t.m, (r) => r.action.kind === 'tab' && r.action.view === 'settings');
+    const tabPt = center(settingsTab);
+    update(t.m, { type: 'mouse', action: 'down', button: 2, x: tabPt.x, y: tabPt.y }, t.ctx);
+    update(t.m, { type: 'mouse', action: 'down', button: 1, x: tabPt.x, y: tabPt.y }, t.ctx);
+    expect(t.m.view).toBe('chat');
+
+    let confirmed = 0;
+    t.m.overlays.push({ kind: 'confirm', title: 'Delete?', body: 'Sure?', yes: () => { confirmed++; }, danger: true });
+    const yesBtn = hitOf(t.m, (r) => r.action.kind === 'overlay-confirm' && r.action.choice === 'yes');
+    const yesPt = center(yesBtn);
+    update(t.m, { type: 'mouse', action: 'down', button: 2, x: yesPt.x, y: yesPt.y }, t.ctx);
+    update(t.m, { type: 'mouse', action: 'down', button: 1, x: yesPt.x, y: yesPt.y }, t.ctx);
+    expect(confirmed).toBe(0);
+    expect(t.m.overlays.length).toBe(1);
+  });
+
+  it('does not expose or fire approve or panel-cancel via footer-hint mouse clicks', async () => {
+    const t = setupLayered({ cols: 140, rows: 36 });
+    // Approval bar active in input context -> footer renders "y a approve" but NOT as a clickable hit
+    t.m.focus = 'input';
+    t.m.approvals = [{ id: 'ap1', agentId: A.id, threadId: `agent:${A.id}`, tool: 'shell', args: { command: 'rm -rf /tmp/x' }, reason: 'danger', createdAt: NOW, expiresAt: NOW + 60_000 }];
+    const fAppr = view(t.m);
+    expect(fAppr.toText()).toContain('y a approve');
+    expect(fAppr.hits.regions.some((r) => r.action.kind === 'footer-hint' && r.action.action === 'approve')).toBe(false);
+    // Clicking directly on "y a approve" in the footer does not approve
+    const apprLines = fAppr.toText().split('\n');
+    const apprY = apprLines.findIndex((l) => l.includes('y a approve'));
+    expect(apprY).toBeGreaterThanOrEqual(0);
+    const apprX = apprLines[apprY].indexOf('y a approve');
+    click(t.m, t.ctx, apprX + 1, apprY);
+    await settle(t.ctx);
+    expect(t.ctx.calls.some((c) => c.name === 'decide')).toBe(false);
+    expect(t.m.approvals.length).toBe(1);
+
+    // Tasks panel -> footer renders "c cancel" but NOT as a clickable hit
+    t.m.approvals = [];
+    act(t.m, 'view-tasks', t.ctx);
+    await settle(t.ctx);
+    const fTasks = view(t.m);
+    expect(fTasks.toText()).toContain('c cancel');
+    expect(fTasks.hits.regions.some((r) => r.action.kind === 'footer-hint' && r.action.action === 'panel-cancel')).toBe(false);
+    const tasksLines = fTasks.toText().split('\n');
+    const cancelY = tasksLines.findIndex((l) => l.includes('c cancel'));
+    expect(cancelY).toBeGreaterThanOrEqual(0);
+    const cancelX = tasksLines[cancelY].indexOf('c cancel');
+    click(t.m, t.ctx, cancelX + 1, cancelY);
+    await settle(t.ctx);
+    expect(t.ctx.calls.some((c) => c.name === 'cancelTask')).toBe(false);
   });
 });

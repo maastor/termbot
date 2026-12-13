@@ -758,7 +758,7 @@ function drawFooter(f: Frame, m: Model, L: Layout) {
     if (parts.length) parts.push({ text: ' · ', style: { fg: C(t.faint) } });
     const chipX = L.footer.x + w + sep;
     parts.push({ text: h.key, style: { fg: C(t.fg), bold: true } }, { text: ` ${h.desc}`, style: { fg: C(t.dim) } });
-    if (ctx) f.hits.add({ x: chipX, y: L.footer.y, w: segW, h: 1 }, { kind: 'footer-hint', action: h.action }, HIT_Z.control);
+    if (ctx && h.action !== 'approve' && h.action !== 'panel-cancel') f.hits.add({ x: chipX, y: L.footer.y, w: segW, h: 1 }, { kind: 'footer-hint', action: h.action }, HIT_Z.control);
     w += add;
   }
   f.line(L.footer.x, L.footer.y, parts, L.footer.w);

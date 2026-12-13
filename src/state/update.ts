@@ -914,10 +914,34 @@ function applyOptimisticLlm(r: RunInfo, body: Record<string, unknown>, full: Rec
   }
 }
 
+function cloneRun(r: RunInfo): RunInfo {
+  return {
+    ...r,
+    agentOverride: { ...r.agentOverride },
+    chatOverride: { ...r.chatOverride },
+    sources: { ...r.sources },
+    efforts: [...r.efforts],
+  };
+}
+
+function rollbackRun(m: Model, agentId: string, expected: RunInfo, snap: RunInfo, e: unknown) {
+  if (m.runSettings[agentId] === expected) m.runSettings[agentId] = snap;
+  refreshRunOverlays(m);
+  if (e instanceof ApiError && e.offline) toast(m, 'Offline: the server is unreachable. Changes need a connection.', 'error');
+  else toast(m, errText(e), 'error');
+}
+
 function putLlm(m: Model, a: Agent, body: Record<string, unknown>, ctx: Ctx, what: string) {
+  if (!writable(m)) return;
   const r = m.runSettings[a.id];
   const where = r?.layered && r.scope === 'chat' ? 'this chat' : a.name;
   const savedMsg = `Saved for ${where}: ${what}`;
+  const snap = r ? cloneRun(r) : null;
+  const onErr = (m: Model, e: unknown) => {
+    if (r && snap) rollbackRun(m, a.id, r, snap, e);
+    else if (e instanceof ApiError && e.offline) toast(m, 'Offline: the server is unreachable. Changes need a connection.', 'error');
+    else toast(m, errText(e), 'error');
+  };
   if (r?.layered) {
     // PUT replaces the layer's whole override: start from that layer, drop cleared fields.
     const full: Record<string, unknown> = { ...layerOf(r), ...body };
@@ -925,13 +949,13 @@ function putLlm(m: Model, a: Agent, body: Record<string, unknown>, ctx: Ctx, wha
     applyOptimisticLlm(r, body, full);
     refreshRunOverlays(m);
     const path = r.scope === 'chat' ? threadLlmPath(a.id, activeThread(m, a.id) ?? thread(a.id)) : `/api/agents/${encodeURIComponent(a.id)}/llm`;
-    run(ctx, ctx.api.put(path, full), (m) => { toast(m, savedMsg, 'ok'); loadRun(m, a.id, ctx); });
+    run(ctx, ctx.api.put(path, full), (m) => { toast(m, savedMsg, 'ok'); loadRun(m, a.id, ctx); }, onErr);
     return;
   }
   // PUT replaces the whole override, so carry the other fields along.
   const full: Record<string, unknown> = { provider: r?.overrideProvider || undefined, model: r?.overrideModel || undefined, ...(r?.effortSupported && r.effort ? { effort: r.effort } : {}), ...(r?.contextPerBot && r.contextOverride ? { contextWindow: r.contextOverride } : {}), ...body };
   if (r) { applyOptimisticLlm(r, body, full); refreshRunOverlays(m); }
-  run(ctx, ctx.api.put(`/api/agents/${encodeURIComponent(a.id)}/llm`, full), (m) => { toast(m, savedMsg, 'ok'); loadRun(m, a.id, ctx); });
+  run(ctx, ctx.api.put(`/api/agents/${encodeURIComponent(a.id)}/llm`, full), (m) => { toast(m, savedMsg, 'ok'); loadRun(m, a.id, ctx); }, onErr);
 }
 
 function pickModel(m: Model, a: Agent, ctx: Ctx) {
@@ -983,12 +1007,14 @@ function pickContext(m: Model, a: Agent, ctx: Ctx) {
   const current = r.contextOverride;
   const items = [{ label: 'Automatic', value: 'auto', hint: current ? '' : 'current' }, ...CONTEXT_CHOICES.map((n) => ({ label: `${tokens(n)} tokens`, value: String(n), hint: current === n ? 'current' : '' })), { label: 'Custom…', value: 'custom' }];
   const apply = (n: number | null) => {
+    if (!writable(m)) return;
     const label = n ? `${tokens(n)} tokens` : 'automatic';
     if (r.contextPerBot) return putLlm(m, a, { contextWindow: n ?? undefined }, ctx, `context ${n ? tokens(n) : 'auto'}`);
+    const snap = cloneRun(r);
     r.contextOverride = n;
     if (n) r.window = n;
     refreshRunOverlays(m);
-    run(ctx, ctx.api.put('/api/context', { model: r.model || undefined, contextWindow: n }), (m) => { toast(m, `Saved for ${r.model || 'this model'} (all bots): context ${label}`, 'ok'); for (const id of Object.keys(m.runSettings)) loadRun(m, id, ctx); });
+    run(ctx, ctx.api.put('/api/context', { model: r.model || undefined, contextWindow: n }), (m) => { toast(m, `Saved for ${r.model || 'this model'} (all bots): context ${label}`, 'ok'); for (const id of Object.keys(m.runSettings)) loadRun(m, id, ctx); }, (m, e) => rollbackRun(m, a.id, r, snap, e));
   };
   const winSrc = sourceLabel(r.windowSource);
   m.overlays.push({ kind: 'picker', title: `Context window ${scope}`, note: winSrc ? `Now ${r.window ? tokens(r.window) : '—'} (${winSrc}).` : undefined, idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (v) => {
@@ -1265,6 +1291,7 @@ function paste(m: Model, text: string) {
 
 const DOUBLE_CLICK_MS = 400;
 const KEEP_PALETTE_OPEN = new Set(['run-settings', 'pick-model', 'pick-context', 'pick-effort', 'theme']);
+const NO_MOUSE_FOOTER_ACTIONS = new Set<Action>(['approve', 'panel-cancel']);
 
 function dispatchContextAction(m: Model, ctxName: ReturnType<typeof keyCtx>, a: Action, ctx: Ctx) {
   if (ctxName === 'input') {
@@ -1340,7 +1367,7 @@ function mouse(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, ctx: Ctx) {
     }
     return;
   }
-  if (ev.action !== 'down') return;
+  if (ev.action !== 'down' || ev.button !== 0) return;
   const hit = view(m).hits.hitTest(ev.x, ev.y);
   if (!hit) return;
   const h = hit.action;
@@ -1400,7 +1427,7 @@ function mouse(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, ctx: Ctx) {
       else m.lastClick = { at: m.now, id: clickId };
       return;
     }
-    case 'footer-hint': dispatchContextAction(m, keyCtx(m), h.action, ctx); return;
+    case 'footer-hint': if (!NO_MOUSE_FOOTER_ACTIONS.has(h.action)) dispatchContextAction(m, keyCtx(m), h.action, ctx); return;
   }
 }
 
