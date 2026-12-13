@@ -97,7 +97,7 @@ run('e2e: phase2 slice 4 (backups, computers, channels)', () => {
     for (let i = 0; i < 40; i++) await p.keys(KEYS.backspace);
     await p.type(dlPath);
     await p.keys(KEYS.enter);
-    await p.waitFor('downloaded.tar.gz', 15_000);
+    await p.waitFor('(no secrets).', 15_000);
     expect(fs.existsSync(dlPath)).toBe(true);
 
     // Restore from downloaded file (R -> dryRun preview -> confirm y)
