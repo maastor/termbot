@@ -3,7 +3,7 @@
 All notable changes to termBot. The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project uses [Semantic Versioning](https://semver.org/).
 
-## [0.2.0] - Unreleased (Phase 2 Ops Hygiene & Parity draft)
+## [0.2.0] - 2026-12-13
 
 ### Added
 - **Memory recall, upkeep & `MEMORY.md` I/O**: automatic memory recall toggle (`GET/PUT /api/memory/settings`),
@@ -26,7 +26,7 @@ project uses [Semantic Versioning](https://semver.org/).
   allow/block/trust/add/delete management.
 
 ### Changed
-- `server.pin`, `install.sh`, and `install.ps1` synced to Maestro `732ae58` (Phase 2 Ops Hygiene).
+- `server.pin`, `install.sh`, and `install.ps1` synced to Maestro `v0.2.0` (`fed4269`, Phase 2 Ops Hygiene).
 - Refreshed `GAPS.md` to reflect `v0.1.0–v0.2.0` parity and verified baselines.
 
 ### Security & Fixed
