@@ -34,6 +34,10 @@ export function commands(m: Model): Command[] {
   add('policy-chat', 'Approval level for this chat', undefined, m.features.approvalPolicy && open);
   add('stored-secrets', 'Stored secrets (list, delete)', undefined, m.features.secrets);
   add('mcp', 'MCP servers (add, edit, test, tool modes)');
+  add('backups', 'Backups & restore (schedule, download, restore)');
+  add('computers', 'Computers (sandboxed machines)');
+  add('assign-computer', 'Assign computer to this bot', undefined, open);
+  add('channels', 'Channels (Telegram bots, pairing, chats)');
   add('triggers', 'Routine triggers and event log (T in Routines)', undefined, open);
   add('prices', 'Model price table', undefined, m.features.usage);
   add('export-bot', 'Export this bot (.bot.zip)', undefined, open);

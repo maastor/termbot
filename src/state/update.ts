@@ -23,6 +23,9 @@ import { openTriggers } from './triggers.js';
 import { exportBot, importBot } from './portable.js';
 import { exportMemoryMd, importMemoryMd, openMemoryUpkeep, toggleMemoryRecall } from './memory-ops.js';
 import { editSharedUser, openIdentityHistory, pickIdentityApproval, saveWithConflict } from './identity-extras.js';
+import { openBackups } from './backups.js';
+import { assignComputerToOpenBot, openComputers } from './computers.js';
+import { openChannels } from './channels.js';
 import { loadRooms, onRoomEvent, openRooms, roomsKey } from './rooms.js';
 import { loadPause, onUsageEvent, openUsage, openPrices, usageKey, togglePauseBot, togglePauseAll } from './usage.js';
 import { checkOnboarding } from './onboarding.js';
@@ -77,7 +80,7 @@ export function createModel(o: InitOpts): Model {
     openId: null, view: 'chat', threads: {}, chat: {}, input: ed(), drafts: {}, histIdx: null, histDraft: '', attachments: [],
     panels: { idx: 0, loading: false, filesPath: '.', scroll: 0, memType: 'all', memScope: 'all' }, attachPane: false, overlays: [], toast: null, quitArmedAt: 0, termFocused: true,
     takeovers: [], dismissedTakeovers: new Set(), browserSessions: {}, browser: null, termInfo: { cell: null, pixelMouse: false, da1: null },
-    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false, multipleChats: false, parallelTasks: false }, chats: {}, chatTasks: {}, routes: {}, lastBootId: null, templates: [], runSettings: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], roomUnread: {}, roomSeeded: new Set(), pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
+    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false, multipleChats: false, parallelTasks: false, scheduledBackups: false }, chats: {}, chatTasks: {}, routes: {}, lastBootId: null, templates: [], runSettings: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], roomUnread: {}, roomSeeded: new Set(), pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
   } as Model;
 }
 
@@ -118,6 +121,7 @@ export function onHealth(m: Model, h: unknown, ctx: Ctx): boolean {
   m.conn = { ...m.conn, health: h };
   m.features.multipleChats = advertisesFeature(h, MULTIPLE_CHATS_FLAG);
   m.features.parallelTasks = advertisesFeature(h, PARALLEL_TASKS_FLAG);
+  m.features.scheduledBackups = advertisesFeature(h, 'scheduled-backups');
   ctx.log.info('server', { version: h.version, schema: h.schemaVersion });
   return true;
 }
@@ -1058,6 +1062,10 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'policy-chat': pickLevel(m, ctx, 'chat'); return;
     case 'stored-secrets': openSecretsList(m, ctx); return;
     case 'mcp': openMcp(m, ctx); return;
+    case 'backups': openBackups(m, ctx); return;
+    case 'computers': openComputers(m, ctx); return;
+    case 'assign-computer': assignComputerToOpenBot(m, ctx); return;
+    case 'channels': openChannels(m, ctx); return;
     case 'triggers': openTriggers(m, ctx); return;
     case 'prices': openPrices(m, ctx); return;
     case 'export-bot': exportBot(m, ctx); return;

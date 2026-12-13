@@ -14,8 +14,8 @@ export function home(url?: string, extra: Record<string, unknown> = {}) {
 }
 
 /** Real server (mock provider) + the TUI in a pty pointed at it. `agents` are created before the TUI starts. */
-export async function launch(o: { agents?: { name: string; avatar?: string; title?: string }[]; pty?: PtyOpts; before?: (srv: TestServer) => Promise<void>; seedState?: (ids: Record<string, string>) => unknown } = {}): Promise<Launch> {
-  const srv = new TestServer(await freePort());
+export async function launch(o: { agents?: { name: string; avatar?: string; title?: string }[]; pty?: PtyOpts; serverEnv?: Record<string, string>; before?: (srv: TestServer) => Promise<void>; seedState?: (ids: Record<string, string>) => unknown } = {}): Promise<Launch> {
+  const srv = new TestServer(await freePort(), undefined, o.serverEnv);
   if (o.before) await o.before(srv);
   await srv.start();
   const ids: Record<string, string> = {};

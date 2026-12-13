@@ -149,7 +149,9 @@ export type AppEvent =
   | { type: 'chat_task.cancelled'; task: ChatTask }
   | { type: 'chat_task.interrupted'; task: ChatTask }
   | { type: 'chat_route'; threadId: string; messageId: string; route: RouteSummary }
-  | { type: 'approval_digest'; count: number; byAgent?: Record<string, number>; byTool?: Record<string, number>; ids?: string[] };
+  | { type: 'approval_digest'; count: number; byAgent?: Record<string, number>; byTool?: Record<string, number>; ids?: string[] }
+  | { type: 'computers_changed' }
+  | { type: 'channels_changed' };
 
 export interface Hello { bootId: string; lastEventId: string; running: string[]; approvals: Approval[]; replay: 'none' | 'exact' | 'catchup'; takeovers?: Takeover[]; activeTasks?: ChatTask[] }
 
@@ -299,3 +301,50 @@ export interface IdentityHistoryEntry { version: string; mtime: number; size: nu
 export interface IdentityHistoryVersion { version: string; content: string }
 export interface SharedUserFile { content: string; hash: string; exists: boolean; chars?: number; path?: string }
 export type IdentityEditApproval = 'soul' | 'all' | 'none';
+
+/** Computers (text-only in Phase 2; docs/API.md). */
+export type ComputerBackendKind = 'docker' | 'apple-container' | 'cua' | 'ssh';
+export interface ComputerView {
+  id: string; name: string; backend: ComputerBackendKind;
+  status: { state: string; detail?: string };
+  config: Record<string, unknown>;
+  autoStart: boolean; idleStopMinutes: number; shared: boolean; relaxApprovals: boolean;
+  agents?: string[];
+  secretsSet?: { sshKey?: boolean; cuaApiKey?: boolean };
+  [k: string]: unknown;
+}
+export interface ComputersResponse {
+  enabled: boolean;
+  computers: ComputerView[];
+  backends: Record<string, { available: boolean; installed?: boolean; detail: string }>;
+  defaults?: Record<string, unknown>;
+}
+
+/** Backups & scheduled rotation (Phase 2). */
+export interface BackupSchedule { enabled: boolean; cadence: 'daily' | 'weekly'; time: string; weekday: number; keep: number; includeWorkspace: boolean }
+export interface BackupScheduleStatus { lastRunAt: number | null; lastStatus: 'ok' | 'error' | null; lastFile: string | null; lastError: string | null }
+export interface BackupScheduleView { schedule: BackupSchedule; status: BackupScheduleStatus; nextRunAt: number | null; running: boolean }
+export interface BackupEntry { name: string; size: number; mtime: number; kind: 'scheduled' | 'safety' | 'manual' }
+export interface BackupsList { dir: string; backups: BackupEntry[] }
+export interface RestoreResult {
+  ok: boolean; dryRun?: boolean;
+  manifest: { appVersion: string; schemaVersion: number; createdAt: string; includes: Record<string, boolean>; counts: Record<string, number> };
+  files: number; bytes: number; secrets: number; safetyBackup?: string; reloadRequired?: boolean;
+}
+
+/** Channels — Telegram (docs/CHANNELS.md). */
+export interface ChannelAccount {
+  id: string; kind: 'telegram'; agentId: string; name?: string; enabled: boolean;
+  mode: 'polling' | 'webhook'; webhookUrl?: string; unknownChats: 'pairing' | 'ignore';
+  bot?: { id?: number; username?: string; firstName?: string } | null;
+  tokenSet?: boolean; tokenHint?: string;
+  status?: { state: string; detail?: string };
+  counts?: { allowed: number; pending: number; blocked: number };
+  lastMessageAt?: number | null;
+  [k: string]: unknown;
+}
+export interface ChannelsResponse { accounts: ChannelAccount[]; [k: string]: unknown }
+export interface ChannelChat {
+  chatId: string; status: 'allowed' | 'blocked' | 'pending'; trust: 'owner' | 'guest';
+  title?: string; username?: string; code?: string | null; updatedAt?: number; lastMessageAt?: number | null;
+}

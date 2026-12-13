@@ -1,4 +1,4 @@
-import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemorySettings, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse } from './types.js';
+import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemorySettings, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse } from './types.js';
 
 /**
  * The server's CSRF marker. Maestro reads `x-maestro`; servers from before the rename only know `x-grokbot`, so both
@@ -301,6 +301,45 @@ export class Api {
   sharedUserHistoryVersion = (version: string) => this.get<IdentityHistoryVersion>(`/api/identity/user/history/${enc(version)}`);
   identitySettings = () => this.get<{ identityEditApproval: IdentityEditApproval }>('/api/identity/settings');
   putIdentitySettings = (identityEditApproval: IdentityEditApproval) => this.put<{ identityEditApproval: IdentityEditApproval }>('/api/identity/settings', { identityEditApproval });
+
+  // ---- backups & restore (never passes secrets=1 from termBot) ----
+  downloadBackup = async (o: { workspace?: boolean } = {}) =>
+    (await this.bin('GET', `/api/backup?workspace=${o.workspace === false ? '0' : '1'}`, undefined, { timeoutMs: 120_000 })).buf;
+  restoreBackup = async (buf: Uint8Array, dryRun = true) =>
+    (await this.bin('POST', `/api/restore${dryRun ? '?dryRun=1' : ''}`, buf, { contentType: 'application/gzip', timeoutMs: 120_000 })).json as RestoreResult;
+  backupSchedule = () => this.get<BackupScheduleView>('/api/backup/schedule');
+  putBackupSchedule = (patch: Partial<BackupSchedule>) => this.put<BackupScheduleView>('/api/backup/schedule', patch);
+  backups = () => this.get<BackupsList>('/api/backups');
+  runBackupNow = (includeWorkspace?: boolean) =>
+    this.req<{ ok: true; backup: BackupEntry; pruned: string[] }>('POST', '/api/backup/run', includeWorkspace === undefined ? {} : { includeWorkspace }, { timeoutMs: 120_000 });
+  deleteBackupFile = (name: string) => this.del<{ ok: true; deleted: string }>(`/api/backups/${enc(name)}`);
+
+  // ---- computers (text-only in Phase 2) ----
+  computers = (refresh = false) => this.get<ComputersResponse>(`/api/computers${refresh ? '?refresh=1' : ''}`);
+  putComputersSettings = (enabled: boolean) => this.put<{ enabled: boolean }>('/api/computers/settings', { enabled });
+  createComputer = (body: Record<string, unknown>) => this.post<ComputerView>('/api/computers', body);
+  patchComputer = (id: string, body: Record<string, unknown>) => this.patch<ComputerView>(`/api/computers/${enc(id)}`, body);
+  deleteComputer = (id: string) => this.del<{ ok: true }>(`/api/computers/${enc(id)}`);
+  computerAction = (id: string, action: 'start' | 'stop' | 'reset' | 'refresh') =>
+    this.req<{ status: { state: string; detail?: string }; computer: ComputerView }>('POST', `/api/computers/${enc(id)}/${action}`, {}, { timeoutMs: 60_000 });
+  testComputer = (id: string) =>
+    this.req<{ ok?: boolean; detail?: string; error?: string; computer?: ComputerView; [k: string]: unknown }>('POST', `/api/computers/${enc(id)}/test`, {}, { timeoutMs: 60_000 });
+  agentsComputers = () => this.get<Record<string, string>>('/api/agents-computers');
+  assignComputer = (agentId: string, computerId: string | null) =>
+    this.put<{ agentId: string; computerId: string | null }>(`/api/agents/${enc(agentId)}/computer`, { computerId });
+
+  // ---- channels (Telegram) ----
+  channels = () => this.get<ChannelsResponse>('/api/channels');
+  createChannel = (body: Record<string, unknown>) => this.post<ChannelAccount>('/api/channels', body);
+  patchChannel = (id: string, body: Record<string, unknown>) => this.patch<ChannelAccount>(`/api/channels/${enc(id)}`, body);
+  deleteChannel = (id: string) => this.del<{ ok: true }>(`/api/channels/${enc(id)}`);
+  testChannel = (id: string) => this.req<{ ok?: boolean; detail?: string; error?: string; username?: string; channel?: ChannelAccount; [k: string]: unknown }>('POST', `/api/channels/${enc(id)}/test`, {}, { timeoutMs: 30_000 });
+  restartChannel = (id: string) => this.post<ChannelAccount>(`/api/channels/${enc(id)}/restart`, {});
+  channelChats = (id: string) => this.get<ChannelChat[]>(`/api/channels/${enc(id)}/chats`);
+  addChannelChat = (id: string, body: { chatId: string; trust?: 'owner' | 'guest'; title?: string }) => this.post<ChannelChat>(`/api/channels/${enc(id)}/chats`, body);
+  patchChannelChat = (id: string, chatId: string, patch: { trust?: 'owner' | 'guest'; status?: 'allowed' | 'blocked' }) => this.patch<ChannelChat>(`/api/channels/${enc(id)}/chats/${enc(chatId)}`, patch);
+  deleteChannelChat = (id: string, chatId: string) => this.del<{ ok: true }>(`/api/channels/${enc(id)}/chats/${enc(chatId)}`);
+  pairChannel = (id: string, code: string, trust?: 'owner' | 'guest') => this.post<ChannelChat>(`/api/channels/${enc(id)}/pair`, { code, ...(trust ? { trust } : {}) });
 }
 
 const enc = encodeURIComponent;
