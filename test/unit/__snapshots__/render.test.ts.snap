@@ -208,9 +208,9 @@ exports[`render snapshots > command palette 1`] = `
 │ ★  Shopping    Researc│                                                                      │                       │
 │                       │                                                                      │                       │
 │ PERSONAL ORGANIZATION │                                                                      │                       │
-│ ▀▄▄▄▄▀ Calendar       ╰───────────────────────────────────────── ↑↓ · enter run · esc close ─╯                       │
-│  ▀▀▀▀  Dentist moved to 14:30          │                                 █▀████████                                  │
-│                                        │                                 █▀██████▀█                                  │
+│ ▀▄▄▄▄▀ Calendar       │                                                                      │                       │
+│  ▀▀▀▀  Dentist moved t│                                                                      │                       │
+│                       ╰───────────────────────────────────────── ↑↓ · enter run · esc close ─╯                       │
 │                                        │                                 ▀██▀▀▀▀███                                  │
 │                                        │                                 ▀██▀██▀██▀                                  │
 │                                        │                                                                             │
