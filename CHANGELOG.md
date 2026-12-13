@@ -3,7 +3,62 @@
 All notable changes to termBot. The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.0] - Unreleased (Phase 2 Ops Hygiene & Parity draft)
+
+### Added
+- **Memory recall, upkeep & `MEMORY.md` I/O**: semantic/keyword recall (`POST /api/memory/recall`), upkeep
+  settings and manual run (`GET/PUT /api/memory/upkeep`, `POST /api/memory/upkeep/run`), and `MEMORY.md`
+  export (`wx`, `0o600`) / import with mandatory dry-run preview and danger confirmation.
+- **Identity extras (`8 Identity`)**: edit shared `USER.md` in `$EDITOR` with `baseHash` optimistic locking and
+  3-way `409` conflict picker (`Merge in $EDITOR` / `Keep mine` / `Load theirs`), browse/view/restore identity
+  file history (with confirmation and live `baseHash`), and toggle identity-edit approval settings.
+- **Backups & restore overlay**: configure scheduled on-disk backups (daily/weekly, time, weekday, keep count,
+  workspace toggle), trigger immediate on-disk backups, list and delete saved archives (danger confirm), download
+  manual `.tar.gz` backups (never `secrets=1`, never overwrites existing files), and restore with mandatory
+  `dryRun=1` manifest preview + danger confirm; falls back gracefully on older servers without
+  `scheduled-backups` in `/api/health`.
+- **Computers overlay (text-only)**: global feature toggle, Docker/SSH/Cua/Apple Container CRUD with masked
+  `sshKey` / `cuaApiKey` fields (strip CR/LF, omitted from `PATCH` when blank), start/stop/reset/refresh/test
+  actions, and per-bot assignment.
+- **Channels (Telegram) overlay**: account CRUD with masked write-only bot token (strip CR/LF, omitted from
+  `PATCH` when blank, never echoed in UI/toasts/logs), test/restart, pairing-code approval, and per-channel chat
+  allow/block/trust/add/delete management.
+
+### Changed
+- `server.pin`, `install.sh`, and `install.ps1` synced to Maestro `732ae58` (Phase 2 Ops Hygiene).
+- Refreshed `GAPS.md` to reflect `v0.1.0–v0.2.0` parity and verified baselines.
+
+### Security & Fixed
+- Extended `sanitize()` in `src/term/width.ts` to strip Unicode bidi controls (`\u061C`, `\u200E-\u200F`,
+  `\u202A-\u202E`, `\u2066-\u2069`) and sanitized `$PAGER` (`less -R`) input.
+- Added `stat()` regular-file check, null-byte rejection, and explicit byte-size caps before buffering local
+  imports (`MEMORY.md` <= 2 MB, `.tar.gz` restore <= 512 MB).
+- Enforced 80x24-safe footer truncation across all admin overlays.
+
+## [0.1.2] - 2026-12-13
+
+### Added
+- Mouse hit-targets, per-bot `7 Settings`, sticky menus, and source cues (`794a85b`).
+
+### Changed
+- Pinned Maestro `4b83e17` (local CLI config defaults) and bumped termBot to `0.1.2` (`4bfa401`).
+
+### Fixed
+- Roll back failed LLM `PUT`s, guard offline writes, and filter mouse button / sensitive footer hits (`38dafa7`).
+
+## [0.1.1] - 2026-12-06
+
+### Added
+- Grok Bot visual palette, 4-column pinned grid, chunky 3-tone avatars, and chrome polish (`5f8ed71`).
+- Signed release manifests (`RELEASE_SIGNING_KEY`), ad-hoc darwin Mach-O signing, and signed `termbot update`
+  (`fc4e301`, `8ca717d`).
+- Public zero-token installer downloads and macOS `zshrc` / Homebrew OpenSSL 3 UX (`5fa36ac`).
+
+### Fixed
+- Fail closed on installer source fallback, guard macOS `python3` stub, and harden zip/curl/list handling
+  (`85df4a8`, `3fe7854`).
+
+## [Unreleased] (pre-0.1.1 history)
 
 ### Changed
 - The server is now **Maestro** (`maastor/maestro`, formerly local-grokbot): workflows, installers, docs and messages say so;
