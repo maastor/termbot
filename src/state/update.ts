@@ -1195,12 +1195,19 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
         delete m.chat[thread(agent.id)];
         delete m.drafts[thread(agent.id)];
         delete m.chatTasks[thread(agent.id)];
+        delete m.contextUsage[thread(agent.id)];
         for (const c of m.chats[agent.id] ?? []) {
           pruneRoutesForThread(m, c.threadId);
           delete m.threads[c.threadId];
           delete m.chat[c.threadId];
           delete m.drafts[c.threadId];
           delete m.chatTasks[c.threadId];
+          delete m.contextUsage[c.threadId];
+        }
+        for (const [thId, snap] of Object.entries(m.contextUsage)) {
+          if (snap?.agentId === agent.id || thId.startsWith(`${thread(agent.id)}:`)) {
+            delete m.contextUsage[thId];
+          }
         }
         delete m.chats[agent.id];
         delete m.local.selectedChat[agent.id];

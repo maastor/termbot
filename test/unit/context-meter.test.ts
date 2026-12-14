@@ -3,7 +3,9 @@ import fc from 'fast-check';
 import { Api, OWNER_HEADERS } from '../../src/api/client.js';
 import type { ContextUsageSnapshot } from '../../src/api/types.js';
 import { clampPercent, formatContextMeter } from '../../src/ui/context-meter.js';
-import { onEvent, type Ctx } from '../../src/state/update.js';
+import { chatsOverlayKey } from '../../src/state/chats.js';
+import { act, onEvent, type Ctx } from '../../src/state/update.js';
+import { key as mkKey } from '../../src/term/input.js';
 import { view } from '../../src/ui/view.js';
 import { width } from '../../src/term/width.js';
 import { lineWidth } from '../../src/ui/wrap.js';
@@ -213,5 +215,110 @@ describe('SSE context.usage and compaction.status state & header render', () => 
     for (const line of frameWarn120.split('\n')) {
       expect(lineWidth([{ text: line }])).toBeLessThanOrEqual(120);
     }
+  });
+
+  it('property: deleteChat and deleteAgent remove matching thread keys from m.contextUsage without touching other bots', async () => {
+    const mkSnap = (agentId: string, threadId: string): ContextUsageSnapshot => ({
+      threadId,
+      agentId,
+      usedTokens: 5000,
+      maxTokens: 128_000,
+      budgetTokens: 100_000,
+      percent: 4,
+      cacheReadTokens: 1000,
+      cacheWriteTokens: 0,
+      compacting: false,
+      compactionCount: 0,
+      lastCompactedAt: null,
+      toolLevel: 0,
+      overBudget: false,
+      updatedAt: NOW,
+    });
+
+    await fc.assert(
+      fc.asyncProperty(fc.integer({ min: 1, max: 4 }), async (extraChats) => {
+        const target = agent('Target', { avatar: '🤖' });
+        const keeper = agent('Keeper', { avatar: '🦊' });
+        const m = onlineModel([target, keeper], { open: target.id, cols: 100, rows: 30 });
+        const fetchImpl: typeof fetch = async (input) => {
+          const url = String(input);
+          if (url.includes('/chats')) return new Response(JSON.stringify([]), { status: 200 });
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        };
+        const api = new Api({ baseUrl: 'http://127.0.0.1:7777', fetchImpl });
+        let dispatched = 0;
+        const ctx: Ctx = {
+          ...dummyCtx(api),
+          dispatch: (fn: (model: typeof m) => void) => {
+            dispatched++;
+            fn(m);
+          },
+        } as unknown as Ctx;
+        const flush = async (minDispatches: number) => {
+          for (let i = 0; i < 50 && dispatched < minDispatches; i++) {
+            await new Promise((r) => setTimeout(r, 1));
+          }
+        };
+
+        const targetMain = `agent:${target.id}`;
+        const keeperMain = `agent:${keeper.id}`;
+        const sideChats = Array.from({ length: extraChats }, (_, i) => ({
+          id: `chat0000000${i}`,
+          agentId: target.id,
+          threadId: `agent:${target.id}:chat:chat0000000${i}`,
+          title: `Side ${i}`,
+          main: false,
+          archived: false,
+          running: false,
+          createdAt: NOW,
+          updatedAt: NOW,
+        }));
+        m.chats[target.id] = [
+          {
+            id: 'main',
+            agentId: target.id,
+            threadId: targetMain,
+            title: 'Main',
+            main: true,
+            archived: false,
+            running: false,
+            createdAt: NOW,
+            updatedAt: NOW,
+          },
+          ...sideChats,
+        ];
+        m.contextUsage[targetMain] = mkSnap(target.id, targetMain);
+        m.contextUsage[keeperMain] = mkSnap(keeper.id, keeperMain);
+        for (const c of sideChats) m.contextUsage[c.threadId] = mkSnap(target.id, c.threadId);
+
+        // 1) Delete first side chat via chatsOverlayKey
+        const overlay = { kind: 'chats' as const, agentId: target.id, idx: 1, showArchived: false, loading: false };
+        m.overlays.push(overlay);
+        chatsOverlayKey(m, overlay, mkKey('d'), ctx);
+        const confirmChat = m.overlays[m.overlays.length - 1];
+        expect(confirmChat?.kind).toBe('confirm');
+        const beforeChat = dispatched;
+        if (confirmChat?.kind === 'confirm') confirmChat.yes();
+        await flush(beforeChat + 1);
+
+        expect(m.contextUsage[sideChats[0].threadId]).toBeUndefined();
+        expect(m.contextUsage[targetMain]).toBeDefined();
+        expect(m.contextUsage[keeperMain]).toBeDefined();
+
+        // 2) Delete target agent via act('delete-agent')
+        m.overlays.length = 0;
+        act(m, 'delete-agent', ctx);
+        const confirmAgent = m.overlays[m.overlays.length - 1];
+        expect(confirmAgent?.kind).toBe('confirm');
+        const beforeAgent = dispatched;
+        if (confirmAgent?.kind === 'confirm') confirmAgent.yes();
+        await flush(beforeAgent + 1);
+
+        expect(m.contextUsage[targetMain]).toBeUndefined();
+        for (const c of sideChats) expect(m.contextUsage[c.threadId]).toBeUndefined();
+        expect(m.contextUsage[keeperMain]).toBeDefined();
+      }),
+      { numRuns: 10 },
+    );
   });
 });

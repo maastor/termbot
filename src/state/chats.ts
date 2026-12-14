@@ -498,6 +498,7 @@ export function chatsOverlayKey(m: Model, o: Extract<Overlay, { kind: 'chats' }>
         delete m.chat[sel.threadId];
         delete m.drafts[sel.threadId];
         delete m.chatTasks[sel.threadId];
+        delete m.contextUsage[sel.threadId];
         if (selectedChatId(m, o.agentId) === sel.id) {
           switchChat(m, o.agentId, MAIN_CHAT_ID, ctx, false);
         }
