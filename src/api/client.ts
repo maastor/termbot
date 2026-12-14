@@ -1,4 +1,4 @@
-import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemorySettings, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse } from './types.js';
+import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemorySettings, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView } from './types.js';
 
 /**
  * The server's CSRF marker. Maestro reads `x-maestro`; servers from before the rename only know `x-grokbot`, so both
@@ -61,6 +61,10 @@ export class Api {
   del = <T>(p: string) => this.req<T>('DELETE', p);
 
   health = (timeoutMs = 4000) => this.get<Health>('/api/health', { timeoutMs });
+  context = (agentId: string, threadId?: string) => {
+    const qs = new URLSearchParams({ agentId, ...(threadId ? { threadId } : {}) });
+    return this.get<ContextView>(`/api/context?${qs}`);
+  };
   agents = () => this.get<Agent[]>('/api/agents');
   createAgent = (a: Partial<Agent> & { name: string }) => this.post<Agent>('/api/agents', a);
   updateAgent = (id: string, a: Partial<Agent>) => this.patch<Agent>(`/api/agents/${enc(id)}`, a);

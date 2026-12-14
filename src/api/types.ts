@@ -151,7 +151,35 @@ export type AppEvent =
   | { type: 'chat_route'; threadId: string; messageId: string; route: RouteSummary }
   | { type: 'approval_digest'; count: number; byAgent?: Record<string, number>; byTool?: Record<string, number>; ids?: string[] }
   | { type: 'computers_changed' }
-  | { type: 'channels_changed' };
+  | { type: 'channels_changed' }
+  | { type: 'context.usage'; usage: ContextUsageSnapshot }
+  | { type: 'compaction.status'; threadId: string; agentId: string; compacting: boolean; compactedTurns?: number; compactionCount: number; lastCompactedAt: number | null; method?: string };
+
+export interface ContextUsageSnapshot {
+  threadId: string;
+  agentId: string;
+  usedTokens: number;
+  maxTokens: number;
+  budgetTokens: number;
+  percent: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  compacting: boolean;
+  compactionCount: number;
+  lastCompactedAt: number | null;
+  toolLevel: number;
+  overBudget: boolean;
+  updatedAt: number;
+}
+
+export interface ContextView {
+  provider?: string;
+  model?: string;
+  window?: number;
+  source?: string;
+  budget?: number;
+  usage?: ContextUsageSnapshot | null;
+}
 
 export interface Hello { bootId: string; lastEventId: string; running: string[]; approvals: Approval[]; replay: 'none' | 'exact' | 'catchup'; takeovers?: Takeover[]; activeTasks?: ChatTask[] }
 

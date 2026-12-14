@@ -8,6 +8,7 @@ import { activeThread, DEFAULT_CHAT, thread, VIEWS, type Model, type View } from
 import { activeChatTitle, activeTasksForThread, agentActiveTaskCount, agentHasRunningWork, cardContextParts, compareActiveTasks, isActiveTaskStatus, tasksForThread } from '../state/chats.js';
 import { avatarLines } from './avatar.js';
 import { shortWhen, SPINNER, SPINNER_ASCII, startOfDay } from './format.js';
+import { formatContextMeter } from './context-meter.js';
 import { runLabel } from '../state/runsettings.js';
 import { HIT_Z } from './hits.js';
 import { BOTS_PAD, botsLayout, layout, MIN_COLS, MIN_ROWS, ROW_H, type Layout } from './layout.js';
@@ -454,15 +455,24 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
     const h = m.conn.health;
     const level = policyLine(m, agent.id);
     const label = [runLabel(m.runSettings[agent.id], h ? { provider: h.provider, model: h.model } : undefined), level ? `approvals: ${level.replace(/\s*\(.*\)$/, '')}` : ''].filter(Boolean).join('  ·  ');
-    if (label) {
+    const w = r.w - (tx - r.x) - 2;
+    const meterMaxW = Math.max(0, Math.min(18, Math.floor(w * 0.45)));
+    const meter = formatContextMeter(m.contextUsage[thId], meterMaxW, ascii(m));
+    const meterW = meter ? width(meter.text) : 0;
+    const meterReserve = meter ? meterW + 2 : 0;
+    const leftW = Math.max(0, w - meterReserve);
+    if (label && leftW > 0) {
       const hint = '  m change';
-      const w = r.w - (tx - r.x) - 2;
-      const shown = truncate(label, w - width(hint));
+      const showHint = m.focus === 'chat' && width(label) + width(hint) <= leftW;
+      const shown = truncate(label, showHint ? leftW - width(hint) : leftW);
       f.text(tx, ty + 2, shown, { fg: C(t.faint) });
-      const showHint = m.focus === 'chat' && width(label) + width(hint) <= w;
       if (showHint) f.text(tx + width(label), ty + 2, hint, { fg: C(t.dim) });
       const hitW = showHint ? width(label) + width(hint) : width(shown);
       if (hitW > 0) f.hits.add({ x: tx, y: ty + 2, w: hitW, h: 1 }, { kind: 'header-model' }, HIT_Z.control);
+    }
+    if (meter && meterW <= w) {
+      const meterFg = meter.tone === 'compacting' ? t.accent2 : meter.tone === 'danger' ? t.err : meter.tone === 'warn' ? t.warn : t.dim;
+      f.text(tx + w - meterW, ty + 2, meter.text, { fg: C(meterFg), bold: meter.tone !== 'normal' });
     }
   }
 }

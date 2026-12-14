@@ -80,7 +80,7 @@ export function createModel(o: InitOpts): Model {
     openId: null, view: 'chat', threads: {}, chat: {}, input: ed(), drafts: {}, histIdx: null, histDraft: '', attachments: [],
     panels: { idx: 0, loading: false, filesPath: '.', scroll: 0, memType: 'all', memScope: 'all' }, attachPane: false, overlays: [], toast: null, quitArmedAt: 0, termFocused: true,
     takeovers: [], dismissedTakeovers: new Set(), browserSessions: {}, browser: null, termInfo: { cell: null, pixelMouse: false, da1: null },
-    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false, multipleChats: false, parallelTasks: false, scheduledBackups: false }, chats: {}, chatTasks: {}, routes: {}, lastBootId: null, templates: [], runSettings: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], roomUnread: {}, roomSeeded: new Set(), pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
+    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false, multipleChats: false, parallelTasks: false, scheduledBackups: false }, chats: {}, chatTasks: {}, routes: {}, lastBootId: null, templates: [], runSettings: {}, contextUsage: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], roomUnread: {}, roomSeeded: new Set(), pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
   } as Model;
 }
 
@@ -406,6 +406,42 @@ export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
         const a = agentById(m, id);
         if (a && (!m.termFocused || m.openId !== id || activeThread(m) !== e.threadId)) ctx.notify(`${a.name} ${e.error ? 'stopped with an error' : 'replied'}`, m.previews[id]?.text ?? '');
         if (e.error && m.openId === id && activeThread(m) === e.threadId) toast(m, e.error, 'error');
+      }
+      break;
+    }
+    case 'context.usage': {
+      const u = e.usage;
+      if (u && typeof u.threadId === 'string') {
+        m.contextUsage[u.threadId] = u;
+      }
+      break;
+    }
+    case 'compaction.status': {
+      if (typeof e.threadId === 'string') {
+        const cur = m.contextUsage[e.threadId];
+        const compacting = Boolean(e.compacting);
+        const compactionCount = typeof e.compactionCount === 'number' ? e.compactionCount : (cur?.compactionCount ?? 0);
+        const lastCompactedAt = e.lastCompactedAt !== undefined ? e.lastCompactedAt : (cur?.lastCompactedAt ?? null);
+        if (cur) {
+          m.contextUsage[e.threadId] = { ...cur, compacting, compactionCount, lastCompactedAt, updatedAt: m.now };
+        } else {
+          m.contextUsage[e.threadId] = {
+            threadId: e.threadId,
+            agentId: typeof e.agentId === 'string' ? e.agentId : '',
+            usedTokens: 0,
+            maxTokens: 0,
+            budgetTokens: 0,
+            percent: 0,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            compacting,
+            compactionCount,
+            lastCompactedAt,
+            toolLevel: 0,
+            overBudget: false,
+            updatedAt: m.now,
+          };
+        }
       }
       break;
     }
@@ -791,8 +827,18 @@ function refreshRunOverlays(m: Model) {
   for (const o of m.overlays) if (o.kind === 'picker' && o.refresh) o.refresh();
 }
 
+export function loadContextUsage(m: Model, id: string, thId: string, ctx: Ctx) {
+  if (typeof ctx.api.context !== 'function') return;
+  run(ctx, ctx.api.context(id, thId), (m, view) => {
+    if (view?.usage && typeof view.usage.threadId === 'string') {
+      m.contextUsage[view.usage.threadId] = view.usage;
+    }
+  }, () => { /* optional on older Maestro servers */ });
+}
+
 export function loadRun(m: Model, id: string, ctx: Ctx) {
   const thId = activeThread(m, id) ?? thread(id);
+  loadContextUsage(m, id, thId, ctx);
   run(ctx, fetchRun(ctx.api, id, m.runSettings[id]?.scope, thId), (m, r) => {
     if ((activeThread(m, id) ?? thread(id)) !== thId) return;
     m.runSettings[id] = r;
@@ -1189,7 +1235,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'clear-chat': if (m.openId) { const id = m.openId; const cid = selectedChatId(m, id); const thId = threadForChat(id, cid); const name = agentById(m, id)?.name ?? 'this bot'; confirm(m, 'Clear chat history?', `Deletes every message in this chat with ${name} on the server.`, () => {
       if (!writable(m)) return;
       const req = cid === MAIN_CHAT_ID ? ctx.api.clear(id) : ctx.api.clear(id, cid);
-      run(ctx, req, (m) => { pruneRoutesForThread(m, thId); const t = m.threads[thId]; if (t) { t.messages = []; t.hasMore = false; t.oldestId = null; } delete m.chatTasks[thId]; if (cid === MAIN_CHAT_ID) delete m.previews[id]; toast(m, 'Chat cleared.', 'ok'); });
+      run(ctx, req, (m) => { pruneRoutesForThread(m, thId); const t = m.threads[thId]; if (t) { t.messages = []; t.hasMore = false; t.oldestId = null; } delete m.chatTasks[thId]; delete m.contextUsage[thId]; if (cid === MAIN_CHAT_ID) delete m.previews[id]; loadContextUsage(m, id, thId, ctx); toast(m, 'Chat cleared.', 'ok'); });
     }, true); } return;
     case 'attach-file': form(m, 'Attach an image', [field('path', 'File path', '', { placeholder: '~/Pictures/screenshot.png', hint: 'png, jpg, gif or webp · up to 8 MB' })], (v) => { m.overlays.pop(); if (v.path.trim()) attachPath(m, v.path.trim(), ctx); }, 'attach'); return;
     case 'editor': {

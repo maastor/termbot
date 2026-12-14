@@ -1,4 +1,4 @@
-import type { Agent, AgentMessage, Approval, Chain, ChatSummary, ChatTask, ChatTaskDetail, Health, IdentityView, Memory, MemoryType, Message, Providers, RouteSummary, Routine, Settings, Skill, Task, Template, WorkspaceView, SecretRequest, Room, RoomView, Usage, Pause } from '../api/types.js';
+import type { Agent, AgentMessage, Approval, Chain, ChatSummary, ChatTask, ChatTaskDetail, ContextUsageSnapshot, Health, IdentityView, Memory, MemoryType, Message, Providers, RouteSummary, Routine, Settings, Skill, Task, Template, WorkspaceView, SecretRequest, Room, RoomView, Usage, Pause } from '../api/types.js';
 import type { Config } from '../config.js';
 import type { ServerLocal } from '../localstate.js';
 import type { Caps } from '../term/caps.js';
@@ -91,6 +91,8 @@ export interface Toast { text: string; kind: 'info' | 'ok' | 'error'; at: number
 export interface Model {
   /** Per-bot model / context window / effort, loaded when a chat opens (see runsettings.ts). */
   runSettings: Record<string, import('./runsettings.js').RunInfo>;
+  /** Live per-thread context usage & compaction status from GET /api/context and SSE. */
+  contextUsage: Record<string, ContextUsageSnapshot>;
   cfg: Config;
   caps: Caps;
   theme: Theme;
