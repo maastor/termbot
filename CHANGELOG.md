@@ -3,6 +3,23 @@
 All notable changes to termBot. The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-15
+
+### Added
+- **Live context usage & compaction meter**: displays token usage and active compaction status in the `80x24` and `120x36` header.
+- **Masked write-only API key management (`7 Settings`)**: set, update (`K`), and clear (`x`) provider API keys with write-only masked input, buffer wipe on submit, offline guard, rollback on error, and secret redaction.
+- **Surfaced `^k` admin screens**: exposes `Policy`, `MCP`, `Secrets`, `Triggers`, `Usage`, `Backups`, `Computers`, `Channels`, and `Rooms` directly in `7 Settings` and `?` help.
+- **Safe editable `6 Files`**: create (`n`), edit in `$EDITOR` (`e`), and delete (`x`) workspace files with path-traversal, bidi/control-character, binary/NUL, size (`<= 200 KB`), and offline guards.
+- **Property-based test backfill**: added `fast-check` property tests covering all 12 historical `fix` commits and Wave 3 fixes (`test/unit/property-backfill.test.ts`, `test/unit/wave3-parity.test.ts`), plus `DELETE` CSRF `x-maestro: 1` header verification.
+
+### Changed
+- Pinned `server.pin`, `install.sh`, and `install.ps1` to Maestro `v0.3.0` (`8e18108`).
+- Reconciled `GAPS.md` to remove shipped Wave 2–3 items and reflect the `v0.3.0` parity baseline.
+
+### Fixed
+- **Pinned-grid scroll clipping at `80x24` / `120x36`**: whole-row `TILE_H` snapping (`effectiveBotScroll`) and edge-clip guard eliminate sliced pinned tiles.
+- Cleared stale `contextUsage` state on chat and agent deletion.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added
