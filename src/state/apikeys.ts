@@ -1,0 +1,51 @@
+/**
+ * Pure helpers for masked provider API key management and surfaced admin/parity screens in 7 Settings.
+ */
+
+export interface SettingsScreenItem {
+  key: string;
+  cmd: string;
+  label: string;
+  desc: string;
+  shortcut?: string;
+}
+
+export const SETTINGS_SCREENS: readonly SettingsScreenItem[] = [
+  { key: ':open-policy', cmd: 'policy', label: 'Policy', desc: 'Approval levels & rules' },
+  { key: ':open-mcp', cmd: 'mcp', label: 'MCP', desc: 'MCP servers & tools' },
+  { key: ':open-secrets', cmd: 'stored-secrets', label: 'Secrets', desc: 'Stored bot secrets' },
+  { key: ':open-triggers', cmd: 'triggers', label: 'Triggers', desc: 'Routine triggers & events' },
+  { key: ':open-usage', cmd: 'usage', label: 'Usage', desc: 'Usage, caps & prices', shortcut: 'U' },
+  { key: ':open-backups', cmd: 'backups', label: 'Backups', desc: 'Scheduled backups & restore' },
+  { key: ':open-computers', cmd: 'computers', label: 'Computers', desc: 'Sandboxed machines' },
+  { key: ':open-channels', cmd: 'channels', label: 'Channels', desc: 'Telegram bots & pairing' },
+  { key: ':open-rooms', cmd: 'rooms', label: 'Rooms', desc: 'Group chats', shortcut: 'M' },
+];
+
+/** Mask every code point of a secret so raw key material is never rendered. */
+export function maskApiKey(raw: string): string {
+  return '•'.repeat(Array.from(raw).length);
+}
+
+/** Build a write-only provider key patch: non-empty trims to apiKey; blank clears. */
+export function providerKeyPatch(raw: string): { apiKey: string } | { clearApiKey: true } {
+  const trimmed = raw.trim();
+  return trimmed ? { apiKey: trimmed } : { clearApiKey: true };
+}
+
+/** Scrub any accidental echo of a raw secret from error/toast messages. */
+export function redactSecret(text: string, secret: string): string {
+  if (!secret || !text) return text;
+  let out = text.split(secret).join('[redacted]');
+  const trimmed = secret.trim();
+  if (trimmed && trimmed !== secret) out = out.split(trimmed).join('[redacted]');
+  return out;
+}
+
+/** Check whether a provider's stored API key can be cleared from Settings. */
+export function canClearProviderKey(p: { needsKey?: boolean; keySet?: boolean; keySource?: string | null }): { ok: true } | { ok: false; reason: string } {
+  if (!p.needsKey) return { ok: false, reason: 'This provider does not use an API key.' };
+  if (!p.keySet) return { ok: false, reason: 'No API key is currently set.' };
+  if (p.keySource === 'env') return { ok: false, reason: 'Key comes from an environment variable; unset it in your shell to remove.' };
+  return { ok: true };
+}

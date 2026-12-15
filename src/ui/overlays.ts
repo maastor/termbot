@@ -2,6 +2,7 @@ import { Frame, type Rect } from '../term/frame.js';
 import type { Line, Style } from '../term/style.js';
 import { sanitize, truncate, width } from '../term/width.js';
 import { filteredCommands } from '../state/commands.js';
+import { SETTINGS_SCREENS } from '../state/apikeys.js';
 import { KEYMAP, NOT_TYPING, type KeyCtx } from '../state/keymap.js';
 import type { Model, Overlay } from '../state/model.js';
 import { avatarLines } from './avatar.js';
@@ -179,6 +180,12 @@ export function helpLines(m: Model, w: number): Line[] {
     ['/help', 'This screen'],
   ];
   for (const [k, d] of slashRows) out.push(clipLine([{ text: `  ${k.padEnd(30)}`, style: { fg: C(t.strong) } }, { text: d, style: { fg: C(t.fg) } }], w));
+  out.push([]);
+  out.push([{ text: 'Admin & parity screens (7 Settings or ^k)', style: { fg: C(t.accent), bold: true } }]);
+  for (const sc of SETTINGS_SCREENS) {
+    const keyHint = sc.shortcut ? ` (${sc.shortcut})` : '';
+    out.push(clipLine([{ text: `  ${sc.label.padEnd(12)}`, style: { fg: C(t.strong), bold: true } }, { text: sc.desc, style: { fg: C(t.fg) } }, { text: keyHint, style: { fg: C(t.faint) } }], w));
+  }
   out.push([]);
   out.push([{ text: 'Mouse: wheel scrolls the pane under the pointer; click a bot to open it.', style: { fg: C(t.dim) } }]);
   return out;

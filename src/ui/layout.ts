@@ -59,7 +59,7 @@ export const ROW_GAP = 0;
 
 export interface BotEntry { id: string; kind: 'tile' | 'row'; x: number; y: number; w: number; h: number; col?: number }
 export interface SectionHeader { name: string; y: number; count: number }
-export interface BotsLayout { entries: BotEntry[]; headers: SectionHeader[]; height: number; gridCols: number; filtered: boolean; empty: boolean }
+export interface BotsLayout { entries: BotEntry[]; headers: SectionHeader[]; height: number; pinnedHeight: number; gridCols: number; filtered: boolean; empty: boolean }
 
 export function sectionOf(m: Model, id: string): string { return m.local.sections[id] || DEFAULT_SECTION; }
 
@@ -93,7 +93,7 @@ export function botsLayout(m: Model, width: number): BotsLayout {
   if (m.filter.active || q) {
     let y = 0;
     for (const a of m.agents.filter((a) => matchesFilter(a, q))) { entries.push({ id: a.id, kind: 'row', x: 0, y, w: width, h: ROW_H }); y += ROW_H + ROW_GAP; }
-    return { entries, headers, height: y, gridCols: 1, filtered: true, empty: !entries.length };
+    return { entries, headers, height: y, pinnedHeight: 0, gridCols: 1, filtered: true, empty: !entries.length };
   }
   const gridCols = Math.max(1, Math.min(MAX_GRID_COLS, Math.floor((width + 1) / TILE_W)));
   const pinned = pinnedAgents(m);
@@ -103,7 +103,8 @@ export function botsLayout(m: Model, width: number): BotsLayout {
     const tileW = Math.floor((width + 1) / gridCols);
     entries.push({ id: a.id, kind: 'tile', x: col * tileW, y: row * TILE_H, w: tileW - 1, h: TILE_H - 1, col });
   });
-  if (pinned.length) y = Math.ceil(pinned.length / gridCols) * TILE_H;
+  const pinnedHeight = pinned.length ? Math.ceil(pinned.length / gridCols) * TILE_H : 0;
+  y = pinnedHeight;
   const pinnedSet = new Set(pinned.map((a) => a.id));
   for (const s of sectionNames(m)) {
     const members = m.agents.filter((a) => !pinnedSet.has(a.id) && sectionOf(m, a.id) === s);
@@ -113,5 +114,23 @@ export function botsLayout(m: Model, width: number): BotsLayout {
     for (const a of members) { entries.push({ id: a.id, kind: 'row', x: 0, y, w: width, h: ROW_H }); y += ROW_H + ROW_GAP; }
     y += 1;
   }
-  return { entries, headers, height: y, gridCols, filtered: false, empty: !m.agents.length };
+  return { entries, headers, height: y, pinnedHeight, gridCols, filtered: false, empty: !m.agents.length };
+}
+
+/**
+ * Clamp and align bot-list scroll so pinned tile rows never scroll partway off the top edge.
+ * Inside the pinned-grid band (0 < s < bl.pinnedHeight), scroll snaps to whole TILE_H rows.
+ */
+export function effectiveBotScroll(bl: BotsLayout, rawScroll: number, listH: number): number {
+  if (bl.height <= listH) return 0;
+  const maxScroll = Math.max(
+    0,
+    bl.height - listH,
+    bl.pinnedHeight > listH ? bl.pinnedHeight - TILE_H : 0,
+  );
+  let s = Math.max(0, Math.min(Math.floor(rawScroll), maxScroll));
+  if (bl.pinnedHeight > 0 && s > 0 && s < bl.pinnedHeight) {
+    s = Math.min(bl.pinnedHeight, Math.ceil(s / TILE_H) * TILE_H);
+  }
+  return s;
 }

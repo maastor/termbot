@@ -8,7 +8,7 @@ import { DEFAULT_SECTION, HISTORY_MAX, type ServerLocal } from '../localstate.js
 import { key as mkKey, printable, type InputEvent, type Key } from '../term/input.js';
 import type { Caps } from '../term/caps.js';
 import { isMaestroHealth } from '../discover.js';
-import { BOTS_PAD, botsLayout, layout, pinnedAgents, sectionNames, TILE_H } from '../ui/layout.js';
+import { BOTS_PAD, botsLayout, effectiveBotScroll, layout, pinnedAgents, sectionNames, TILE_H } from '../ui/layout.js';
 import { clampPanelIdx, panelItems, stepPanelIdx } from '../ui/panels.js';
 import { previewOf } from '../ui/format.js';
 import { themeByName, THEMES } from '../ui/theme.js';
@@ -26,6 +26,8 @@ import { editSharedUser, openIdentityHistory, pickIdentityApproval, saveWithConf
 import { openBackups } from './backups.js';
 import { assignComputerToOpenBot, openComputers } from './computers.js';
 import { openChannels } from './channels.js';
+import { canClearProviderKey, providerKeyPatch, redactSecret, SETTINGS_SCREENS } from './apikeys.js';
+import { canEditWorkspaceFile, extOf, isSafeTextContent, splitDirAndName, validateFileName, validateWorkspacePath } from './files.js';
 import { loadRooms, onRoomEvent, openRooms, roomsKey } from './rooms.js';
 import { loadPause, onUsageEvent, openUsage, openPrices, usageKey, togglePauseBot, togglePauseAll } from './usage.js';
 import { checkOnboarding } from './onboarding.js';
@@ -573,12 +575,17 @@ export function ensureBotVisible(m: Model) {
   const bl = botsLayout(m, botsListWidth(m));
   const e = bl.entries.find((x) => x.id === m.botCursor);
   const h = botsListHeight(m);
-  if (!e) { m.botScroll = Math.max(0, Math.min(m.botScroll, bl.height - h)); return; }
-  // Show the section header above the first row of a section, too.
-  const top = e.y - (bl.headers.some((x) => x.y === e.y - 2) ? 2 : 0);
-  if (top < m.botScroll) m.botScroll = top;
-  else if (e.y + e.h > m.botScroll + h) m.botScroll = e.y + e.h - h + 1;
-  m.botScroll = Math.max(0, Math.min(m.botScroll, Math.max(0, bl.height - h)));
+  if (!e) { m.botScroll = effectiveBotScroll(bl, m.botScroll, h); return; }
+  if (e.kind === 'tile') {
+    if (e.y < m.botScroll) m.botScroll = e.y;
+    else if (e.y + e.h > m.botScroll + h) m.botScroll = Math.ceil((e.y + e.h - h) / TILE_H) * TILE_H;
+  } else {
+    // Show the section header above the first row of a section, too.
+    const top = e.y - (bl.headers.some((x) => x.y === e.y - 1) ? 1 : 0);
+    if (top < m.botScroll) m.botScroll = top;
+    else if (e.y + e.h > m.botScroll + h) m.botScroll = e.y + e.h - h + 1;
+  }
+  m.botScroll = effectiveBotScroll(bl, m.botScroll, h);
 }
 
 function cycleFocus(m: Model, dir: 1 | -1) {
@@ -1429,7 +1436,14 @@ function mouse(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, ctx: Ctx) {
     const L = layout(m);
     const inside = (r: { x: number; y: number; w: number; h: number } | null) => !!r && ev.x >= r.x && ev.x < r.x + r.w && ev.y >= r.y && ev.y < r.y + r.h;
     const d = ev.action === 'wheelup' ? -1 : 1;
-    if (inside(L.left)) { const bl = botsLayout(m, botsListWidth(m)); m.botScroll = Math.max(0, Math.min(Math.max(0, bl.height - botsListHeight(m)), m.botScroll + d * 3)); }
+    if (inside(L.left)) {
+      const bl = botsLayout(m, botsListWidth(m));
+      const h = botsListHeight(m);
+      let next = m.botScroll + d * 3;
+      if (d < 0 && m.botScroll > 0 && m.botScroll <= bl.pinnedHeight) next = Math.max(0, Math.floor((m.botScroll - 1) / TILE_H) * TILE_H);
+      else if (d > 0 && m.botScroll < bl.pinnedHeight) next = Math.min(bl.pinnedHeight, (Math.floor(m.botScroll / TILE_H) + 1) * TILE_H);
+      m.botScroll = effectiveBotScroll(bl, next, h);
+    }
     else if (inside(L.right)) {
       if (m.view === 'chat') chatScroll(m, -d * 3, ctx);
       else { const items = panelItems(m); m.panels.idx = stepPanelIdx(items, clampPanelIdx(items, m.panels.idx, 1), d); }
@@ -1845,17 +1859,104 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
     }
     case 'files': {
       const cur = m.panels.filesPath;
+      const view = m.panels.files;
       if (a === 'panel-up-dir') {
         if (cur === '.' || cur === '') return;
         m.panels.filesPath = cur.includes('/') ? cur.slice(0, cur.lastIndexOf('/')) || '.' : '.';
         m.panels.idx = 0; m.panels.scroll = 0; loadPanel(m, ctx); return;
       }
-      const view = m.panels.files;
-      if (!view || view.type !== 'dir' || !sel) return;
+      const saveFileText = (dir: string, name: string, text: string, overwrite: boolean, okMsg: string, onDone?: (m: Model) => void) => {
+        if (!writable(m)) return;
+        const safe = isSafeTextContent(text);
+        if (!safe.ok) { toast(m, safe.reason, 'error'); return; }
+        run(ctx, ctx.api.uploadFile({ dir, name, dataBase64: Buffer.from(text, 'utf8').toString('base64'), overwrite }), (m) => {
+          toast(m, okMsg, 'ok');
+          if (onDone) onDone(m);
+          else loadPanel(m, ctx);
+        });
+      };
+      const editLoadedFile = (fileView: Extract<NonNullable<Model['panels']['files']>, { type: 'file' }>) => {
+        const editable = canEditWorkspaceFile(fileView);
+        if (!editable.ok) { toast(m, editable.reason, 'error'); return; }
+        const parts = splitDirAndName(fileView.path);
+        if (!parts.ok) { toast(m, parts.error, 'error'); return; }
+        const { dir, name } = parts.value;
+        run(ctx, ctx.edit(fileView.content, extOf(name)), (m, text) => {
+          if (text === null || text === fileView.content) return;
+          saveFileText(dir, name, text, true, `Saved ${name}.`);
+        });
+      };
+      if (a === 'panel-new') {
+        if (!writable(m)) return;
+        const targetDirRes = view?.type === 'file' ? splitDirAndName(view.path) : null;
+        const targetDirRaw = targetDirRes?.ok ? targetDirRes.value.dir : (cur || '.');
+        const dirCheck = validateWorkspacePath(targetDirRaw);
+        if (!dirCheck.ok) { toast(m, dirCheck.error, 'error'); return; }
+        const dir = dirCheck.value;
+        form(m, 'New workspace file', [
+          field('name', 'File name', '', { placeholder: 'notes.md', hint: `in ${dir} · no / or ..` }),
+          field('content', 'Content', '', { multiline: true, hint: 'optional · ^o opens $EDITOR' }),
+        ], (vals) => {
+          const top = m.overlays[m.overlays.length - 1];
+          const nameCheck = validateFileName(vals.name);
+          if (!nameCheck.ok) { if (top?.kind === 'form') top.error = nameCheck.error; return; }
+          const textCheck = isSafeTextContent(vals.content);
+          if (!textCheck.ok) { if (top?.kind === 'form') top.error = textCheck.reason; return; }
+          if (!writable(m)) return;
+          m.overlays.pop();
+          saveFileText(dir, nameCheck.value, vals.content, false, `Created ${nameCheck.value}.`);
+        }, 'create');
+        return;
+      }
+      if (!view) return;
+      if (view.type === 'file') {
+        if (a === 'panel-edit') {
+          if (!writable(m)) return;
+          editLoadedFile(view);
+          return;
+        }
+        if (a === 'panel-delete') {
+          if (!writable(m)) return;
+          const parts = splitDirAndName(view.path);
+          if (!parts.ok) { toast(m, parts.error, 'error'); return; }
+          const { dir } = parts.value;
+          const delPath = view.path;
+          confirm(m, `Delete ${delPath}?`, 'The file is deleted from the workspace.', () => {
+            if (!writable(m)) return;
+            run(ctx, ctx.api.deleteFile(delPath), (m) => {
+              toast(m, 'Deleted.', 'ok');
+              m.panels.filesPath = dir;
+              m.panels.idx = 0; m.panels.scroll = 0;
+              loadPanel(m, ctx);
+            });
+          }, true);
+        }
+        return;
+      }
+      if (!sel) return;
       const entry = view.entries.find((e) => e.name === sel.key);
+      if (!entry) return;
       const p = cur === '.' ? sel.key : `${cur}/${sel.key}`;
-      if (a === 'open' && entry) { m.panels.filesPath = p; m.panels.idx = 0; m.panels.scroll = 0; loadPanel(m, ctx); return; }
-      if (a === 'panel-delete' && entry && writable(m)) confirm(m, `Delete ${p}${entry.dir ? '/' : ''}?`, entry.dir ? 'The folder and everything in it is deleted from the workspace.' : 'The file is deleted from the workspace.', () => run(ctx, ctx.api.deleteFile(p), (m) => { toast(m, 'Deleted.', 'ok'); loadPanel(m, ctx); }), true);
+      if (a === 'open') { m.panels.filesPath = p; m.panels.idx = 0; m.panels.scroll = 0; loadPanel(m, ctx); return; }
+      if (a === 'panel-edit') {
+        if (!writable(m)) return;
+        if (entry.dir) { toast(m, 'Folders cannot be edited. Press enter to open.', 'info'); return; }
+        const parts = splitDirAndName(p);
+        if (!parts.ok) { toast(m, parts.error, 'error'); return; }
+        run(ctx, ctx.api.workspace(p), (m, loaded) => {
+          if (loaded.type !== 'file') { toast(m, 'Not a regular file.', 'error'); return; }
+          editLoadedFile(loaded);
+        });
+        return;
+      }
+      if (a === 'panel-delete' && writable(m)) {
+        const parts = splitDirAndName(p);
+        if (!parts.ok) { toast(m, parts.error, 'error'); return; }
+        confirm(m, `Delete ${p}${entry.dir ? '/' : ''}?`, entry.dir ? 'Only empty folders can be deleted from the workspace.' : 'The file is deleted from the workspace.', () => {
+          if (!writable(m)) return;
+          run(ctx, ctx.api.deleteFile(p), (m) => { toast(m, 'Deleted.', 'ok'); loadPanel(m, ctx); });
+        }, true);
+      }
       return;
     }
     case 'settings': {
@@ -1876,6 +1977,13 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
         }
         return;
       }
+      if (sel?.key.startsWith(':open-')) {
+        if (a === 'open') {
+          const sc = SETTINGS_SCREENS.find((x) => x.key === sel.key);
+          if (sc) act(m, sc.cmd, ctx);
+        }
+        return;
+      }
       const prov = m.panels.providers?.providers.find((x) => x.id === sel?.key);
       if (!prov) return;
       if (!writable(m)) return;
@@ -1892,11 +2000,38 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
           else form(m, 'Model', [field('model', 'Model name', m.panels.settings?.model ?? '')], (vals) => { m.overlays.pop(); setModel(vals.model.trim()); });
         }, () => form(m, 'Model', [field('model', 'Model name', m.panels.settings?.model ?? '')], (vals) => { m.overlays.pop(); setModel(vals.model.trim()); }));
       }
-      if (a === 'panel-key') form(m, `${prov.label} API key`, [field('key', 'API key', '', { mask: true, hint: 'stored on the server, never shown again' })], (vals) => {
-        m.overlays.pop();
-        const k = vals.key.trim();
-        run(ctx, ctx.api.putProvider(prov.id, k ? { apiKey: k } : { clearApiKey: true }), (m) => { toast(m, k ? 'Key saved.' : 'Key cleared.', 'ok'); loadPanel(m, ctx); });
-      }, 'save');
+      if (a === 'panel-key') {
+        if (!prov.needsKey) { toast(m, `${prov.label} does not use an API key.`, 'info'); return; }
+        form(m, `${prov.label} API key`, [field('key', 'API key', '', { mask: true, placeholder: prov.keySet ? 'Enter new key (blank clears)' : 'Paste API key', hint: 'write-only · stored on server, never shown again' })], (vals) => {
+          const top = m.overlays[m.overlays.length - 1];
+          if (top?.kind === 'form') for (const fl of top.fields) fl.value = ed('');
+          if (!writable(m)) return;
+          m.overlays.pop();
+          const rawKey = vals.key;
+          const patch = providerKeyPatch(rawKey);
+          const prevProviders = m.panels.providers ? structuredClone(m.panels.providers) : undefined;
+          run(
+            ctx,
+            ctx.api.putProvider(prov.id, patch),
+            (m) => { toast(m, 'apiKey' in patch ? `${prov.label} key saved.` : `${prov.label} key cleared.`, 'ok'); loadPanel(m, ctx); },
+            (m, e) => { if (prevProviders) m.panels.providers = prevProviders; toast(m, redactSecret(errText(e), rawKey), 'error'); },
+          );
+        }, 'save');
+      }
+      if (a === 'panel-delete') {
+        const check = canClearProviderKey(prov);
+        if (!check.ok) { toast(m, check.reason, 'info'); return; }
+        confirm(m, `Clear ${prov.label} API key?`, 'The stored API key will be removed from the server.', () => {
+          if (!writable(m)) return;
+          const prevProviders = m.panels.providers ? structuredClone(m.panels.providers) : undefined;
+          run(
+            ctx,
+            ctx.api.putProvider(prov.id, { clearApiKey: true }),
+            (m) => { toast(m, `${prov.label} key cleared.`, 'ok'); loadPanel(m, ctx); },
+            (m, e) => { if (prevProviders) m.panels.providers = prevProviders; toast(m, errText(e), 'error'); },
+          );
+        }, true);
+      }
       return;
     }
   }

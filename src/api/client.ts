@@ -164,6 +164,8 @@ export class Api {
   deleteBotSkill = (id: string, name: string) => this.del<{ ok: true }>(`/api/agents/${enc(id)}/skills/${enc(name)}`);
   setSharedSkill = (id: string, name: string, enabled: boolean) => this.put<unknown>(`/api/agents/${enc(id)}/skills/${enc(name)}/enabled`, { enabled });
   workspace = (path = '.') => this.get<WorkspaceView>(`/api/workspace?path=${enc(path)}`);
+  uploadFile = (b: { dir?: string; name: string; dataBase64: string; overwrite?: boolean; agentId?: string }) =>
+    this.post<{ ok: true; name: string; size: number }>('/api/files/upload', b);
   deleteFile = (path: string) => this.del<{ ok: true }>(`/api/files?path=${enc(path)}`);
   settings = () => this.get<Settings>('/api/settings');
   putSettings = (s: Record<string, unknown>) => this.put<Settings>('/api/settings', s);

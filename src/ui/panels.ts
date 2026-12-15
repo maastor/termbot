@@ -3,6 +3,7 @@ import type { Line, Style } from '../term/style.js';
 import { truncate, width } from '../term/width.js';
 import type { Model } from '../state/model.js';
 import { routineChatLabel } from '../state/chats.js';
+import { SETTINGS_SCREENS } from '../state/apikeys.js';
 import { sourceLabel, tokens } from '../state/runsettings.js';
 import { ago, bytes, shortWhen } from './format.js';
 import { HIT_Z } from './hits.js';
@@ -179,10 +180,29 @@ export function panelItems(m: Model): PanelItem[] {
           const ready = !x.needsKey || x.keySet;
           rows.push({
             key: x.id,
-            cols: [{ text: isDefault ? (a ? '* ' : '★ ') : '  ', style: { fg: C(t.star) } }, { text: x.label, style: { fg: C(t.strong), bold: isDefault } }, { text: `  ${ready ? (x.needsKey ? `key ${x.keyHint ?? 'set'}${x.keySource === 'env' ? ' (env)' : ''}` : 'no key needed') : 'no key'}`, style: { fg: C(ready ? t.ok : t.warn) } }, ...(isDefault ? [{ text: `  default · ${p.default.model || 'default model'}`, style: dim }] : [])],
+            cols: [{ text: isDefault ? (a ? '* ' : '★ ') : '  ', style: { fg: C(t.star) } }, { text: x.label, style: { fg: C(t.strong), bold: isDefault } }, { text: `  ${ready ? (x.needsKey ? `key ${x.keyHint ?? 'set'}${x.keySource === 'env' ? ' (env)' : ''}` : 'no key needed') : 'no key'}`, style: { fg: C(ready ? t.ok : t.warn) } }, ...(isDefault ? [{ text: `  default · ${p.default.model || 'default model'}`, style: dim }] : []), ...(x.needsKey ? [{ text: x.keySet && x.keySource !== 'env' ? '  (K update · x clear)' : x.keySet ? '  (K override)' : '  (K set key)', style: { fg: C(t.faint) } }] : [])],
             detail: '',
           });
         }
+      }
+      rows.push({
+        key: ':hdr-admin',
+        header: true,
+        cols: [{ text: 'Screens & administration', style: { fg: C(t.accent), bold: true } }],
+        detail: '',
+      });
+      for (const sc of SETTINGS_SCREENS) {
+        rows.push({
+          key: sc.key,
+          immediateClick: true,
+          cols: [
+            { text: a ? '> ' : '▸ ', style: { fg: C(t.accent) } },
+            { text: sc.label.padEnd(11), style: { fg: C(t.strong), bold: true } },
+            { text: sc.desc, style: dim },
+            ...(sc.shortcut ? [{ text: `  (${sc.shortcut})`, style: { fg: C(t.faint) } }] : []),
+          ],
+          detail: '',
+        });
       }
       return rows;
     }
@@ -223,8 +243,14 @@ export function drawPanel(f: Frame, m: Model, r: Rect, headerH: number) {
   const bottom = r.y + r.h;
   if (m.view === 'settings' && m.panels.settings) {
     const s = m.panels.settings;
-    const facts: [string, string][] = [['Default', `${s.provider}${s.model ? ` · ${s.model}` : ''}`], ['Shell approval', s.shellApproval], ['Timezone', s.timezone], ['Max steps', String(s.maxSteps)], ['Workspace', s.workspaceDir], ['Server', `${m.conn.url}  v${m.conn.health?.version ?? '?'}`]];
-    for (const [k, v] of facts) { f.line(x, y++, [{ text: k.padEnd(16), style: { fg: C(t.dim) } }, { text: v, style: { fg: C(t.fg) } }], w); }
+    if (bottom - y <= 15) {
+      // Compact 2-line summary for 80x24 so the settings list keeps ample room with zero clipping.
+      f.line(x, y++, clipLine([{ text: 'Default ', style: { fg: C(t.dim) } }, { text: `${s.provider}${s.model ? ` · ${s.model}` : ''}`, style: { fg: C(t.fg) } }, { text: '   Server ', style: { fg: C(t.dim) } }, { text: `${m.conn.url} v${m.conn.health?.version ?? '?'}`, style: { fg: C(t.fg) } }], w), w);
+      f.line(x, y++, clipLine([{ text: 'Shell ', style: { fg: C(t.dim) } }, { text: s.shellApproval, style: { fg: C(t.fg) } }, { text: '  TZ ', style: { fg: C(t.dim) } }, { text: s.timezone, style: { fg: C(t.fg) } }, { text: '  Steps ', style: { fg: C(t.dim) } }, { text: String(s.maxSteps), style: { fg: C(t.fg) } }], w), w);
+    } else {
+      const facts: [string, string][] = [['Default', `${s.provider}${s.model ? ` · ${s.model}` : ''}`], ['Shell approval', s.shellApproval], ['Timezone', s.timezone], ['Max steps', String(s.maxSteps)], ['Workspace', s.workspaceDir], ['Server', `${m.conn.url}  v${m.conn.health?.version ?? '?'}`]];
+      for (const [k, v] of facts) { f.line(x, y++, [{ text: k.padEnd(16), style: { fg: C(t.dim) } }, { text: v, style: { fg: C(t.fg) } }], w); }
+    }
     y++;
   }
   if (m.view === 'files' && m.panels.files?.type === 'file') {

@@ -11,7 +11,7 @@ import { shortWhen, SPINNER, SPINNER_ASCII, startOfDay } from './format.js';
 import { formatContextMeter } from './context-meter.js';
 import { runLabel } from '../state/runsettings.js';
 import { HIT_Z } from './hits.js';
-import { BOTS_PAD, botsLayout, layout, MIN_COLS, MIN_ROWS, ROW_H, type Layout } from './layout.js';
+import { BOTS_PAD, botsLayout, effectiveBotScroll, layout, MIN_COLS, MIN_ROWS, ROW_H, type Layout } from './layout.js';
 import { drawOverlay } from './overlays.js';
 import { drawPanel } from './panels.js';
 import { isPaused } from '../state/usage.js';
@@ -254,7 +254,7 @@ function drawBots(f: Frame, m: Model, r: Rect, L: Layout) {
   const bl = botsLayout(m, list.w);
   // keep the cursor visible
   const cur = bl.entries.find((e) => e.id === m.botCursor);
-  const scroll = Math.max(0, Math.min(m.botScroll, Math.max(0, bl.height - list.h)));
+  const scroll = effectiveBotScroll(bl, m.botScroll, list.h);
   const vis = (y: number) => y - scroll;
   if (bl.empty) {
     const msg = bl.filtered ? 'No bots match.' : 'No bots yet — press n to create one.';
@@ -278,8 +278,10 @@ function drawBots(f: Frame, m: Model, r: Rect, L: Layout) {
     const topY = Math.max(clip.top, y);
     const botY = Math.min(clip.bottom, y + e.h);
     if (e.kind === 'tile') {
+      // Never draw partially sliced pinned tiles at either the top or bottom edge.
+      if (y < clip.top || y + e.h > clip.bottom) continue;
       drawTile(f, m, a, { x: list.x + e.x, y, w: e.w, h: e.h }, clip, e.id === m.botCursor);
-      if (botY > topY) f.hits.add({ x: list.x + e.x, y: topY, w: Math.max(e.w, 1), h: botY - topY }, { kind: 'bot', agentId: e.id }, HIT_Z.control);
+      f.hits.add({ x: list.x + e.x, y, w: Math.max(e.w, 1), h: e.h }, { kind: 'bot', agentId: e.id }, HIT_Z.control);
     } else {
       drawRow(f, m, a, { x: list.x, y, w: list.w, h: ROW_H }, clip, e.id === m.botCursor);
       if (botY > topY) f.hits.add({ x: list.x - 1, y: topY, w: list.w + 2, h: botY - topY }, { kind: 'bot', agentId: e.id }, HIT_Z.control);
@@ -287,8 +289,9 @@ function drawBots(f: Frame, m: Model, r: Rect, L: Layout) {
   }
   // scrollbar
   if (bl.height > list.h) {
+    const maxS = Math.max(1, effectiveBotScroll(bl, bl.height, list.h));
     const th = Math.max(1, Math.round((list.h * list.h) / bl.height));
-    const ty = Math.round((scroll / Math.max(1, bl.height - list.h)) * (list.h - th));
+    const ty = Math.min(list.h - th, Math.round((scroll / maxS) * (list.h - th)));
     for (let i = 0; i < list.h; i++) f.text(r.x + r.w - 1, list.y + i, i >= ty && i < ty + th ? (ascii(m) ? '#' : '┃') : ' ', { fg: C(t.faint) });
   }
   void cur;
