@@ -1,4 +1,3 @@
-import { envVar } from './env.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { BrowserHost } from './browser/host.js';
 import fs from 'node:fs';
@@ -20,7 +19,10 @@ import { osc52, osc9, passthrough, Terminal } from './term/terminal.js';
 import { sanitize, sanitizeInline } from './term/width.js';
 import { view } from './ui/view.js';
 import { VERSION } from './version.js';
-import { cmpVersion } from './api/client.js';
+import { rootDir } from './server.js';
+import { stageBackgroundUpdate } from './update/background.js';
+import { detectInstallKind, resolveUpdatePolicy } from './update/policy.js';
+import type { Feed } from './update/core.js';
 
 export interface AppOpts {
   cfg: Config;
@@ -39,6 +41,12 @@ export interface AppOpts {
   bundled?: () => Promise<string | null>;
   /** Render statistics to the log every N frames (perf tests). */
   perf?: boolean;
+  /** Disable background update checks/staging for this run (--no-auto-update). */
+  noAutoUpdate?: boolean;
+  /** Optional startup update notice (e.g., automatic rollback warning). */
+  updateNotice?: Model['update'];
+  /** Optional feed override for tests. */
+  updateFeed?: Feed;
 }
 
 const MAX_IMAGE = 8 * 1024 * 1024;
@@ -331,8 +339,19 @@ export async function runApp(o: AppOpts): Promise<number> {
     if (animating || m.frame % 300 === 0) requestRender();
   }, 100);
   render();
+  if (o.updateNotice) {
+    m.update = o.updateNotice;
+    if (o.updateNotice.status === 'rolled-back') {
+      m.toast = {
+        text: `Rolled back failed update ${o.updateNotice.failedVersion ?? ''}: ${o.updateNotice.reason ?? 'probe failed'}`.trim(),
+        kind: 'error',
+        at: Date.now(),
+      };
+    }
+    requestRender();
+  }
   if (url) void checkHealth(); else void checkHealth();
-  void updateCheck(o, store, (latest) => ctx.dispatch((m) => { m.update = { latest }; }), log);
+  void runBackgroundUpdate(o, (info) => ctx.dispatch((m) => { m.update = info; }), log);
 
   const code = await done;
   host.close(true);
@@ -350,20 +369,34 @@ export async function runApp(o: AppOpts): Promise<number> {
   return exitCode || code;
 }
 
-/** Once a day, ask the release feed for a newer version. Silent on any failure; off with --no-update-check. */
-async function updateCheck(o: AppOpts, store: LocalStore, found: (v: string) => void, log: Logger) {
-  if (!o.cfg.updateCheck || process.env.CI || envVar(process.env, 'NO_UPDATE_CHECK')) return;
-  const d = store.data;
-  const fresh = d.updateCheckedAt && Date.now() - d.updateCheckedAt < 24 * 3600_000;
-  if (fresh) { if (d.latestVersion && cmpVersion(d.latestVersion, VERSION) > 0) found(d.latestVersion); return; }
+/** Non-blocking background update check + signed staging (respects policy, channel, and disable flags). */
+async function runBackgroundUpdate(o: AppOpts, found: (info: NonNullable<Model['update']>) => void, log: Logger) {
+  const root = rootDir(process.env);
+  const installKind = detectInstallKind(root);
+  const policy = resolveUpdatePolicy({
+    env: process.env,
+    cliFlags: { noAutoUpdate: o.noAutoUpdate },
+    config: o.cfg,
+    installKind,
+  });
+  if (!policy.shouldCheck) return;
   try {
-    const r = await fetch(o.cfg.updateUrl, { headers: { accept: 'application/vnd.github+json', 'user-agent': `termbot/${VERSION}` }, signal: AbortSignal.timeout(4000) });
-    d.updateCheckedAt = Date.now();
-    if (r.ok) {
-      const j: any = await r.json();
-      const v = String(j.tag_name ?? j.version ?? '').replace(/^v/, '');
-      if (v) { d.latestVersion = v; if (cmpVersion(v, VERSION) > 0) found(v); }
+    const res = await stageBackgroundUpdate({
+      root,
+      policy,
+      currentVersion: VERSION,
+      env: process.env,
+      feed: o.updateFeed,
+    });
+    if (res.status === 'staged') {
+      found({ latest: res.version, status: 'staged', channel: res.channel });
+    } else if (res.status === 'available' || (res.status === 'throttled' && res.latest)) {
+      const latest = res.status === 'available' ? res.version : res.latest;
+      if (latest) found({ latest, status: 'available', channel: res.channel });
+    } else if (res.status === 'failed') {
+      log.debug('background update failed', { error: res.error });
     }
-    store.save();
-  } catch (e) { log.debug('update check failed', { err: e as Error }); }
+  } catch (e) {
+    log.debug('update check failed', { err: e as Error });
+  }
 }

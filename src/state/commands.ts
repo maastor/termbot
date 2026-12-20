@@ -65,6 +65,8 @@ export function commands(m: Model): Command[] {
   add('theme', 'Switch theme', '^t');
   add('server', 'Change server URL');
   add('notify', 'Notifications: cycle off / bell / osc / all');
+  add('update-auto', 'Auto-update mode: cycle apply / notify / off');
+  add('update-channel', 'Update channel: switch stable / latest');
   add('reconnect', 'Reconnect now');
   add('help', 'Keyboard shortcuts', '?');
   add('quit', 'Quit', '^c ^c');

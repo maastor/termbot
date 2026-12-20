@@ -1,28 +1,50 @@
 /**
- * Pin the Maestro commit that termBot is verified against.
+ * Update Maestro compatibility metadata and source fallback ref.
  *
- *   npm run pin -- <Maestro checkout> [ref]     (ref defaults to HEAD; use a full commit after the server suites pass)
+ *   npm run pin -- <Maestro checkout> [ref]     (reads commit SHA from checkout)
+ *   npm run pin -- --ref <tag|branch|sha>       (sets sourceRef directly)
  *
- * Writes server.pin and the PINNED_SERVER_REF in install.sh / install.ps1. CI and the release workflow read
- * server.pin; test/unit/pin.test.ts fails when the files disagree.
+ * Writes server.compat.json (sourceRef) and DEFAULT_SERVER_REF in install.sh / install.ps1.
+ * Runtime compatibility is enforced via /api/health apiVersion negotiation (src/api/capabilities.ts).
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
 const root = path.resolve(import.meta.dirname, '..');
-const [dir, ref = 'HEAD'] = process.argv.slice(2);
-if (!dir) { console.error('usage: npm run pin -- <Maestro checkout> [ref]'); process.exit(2); }
-const sha = execFileSync('git', ['-C', dir, 'rev-parse', '--verify', `${ref}^{commit}`], { encoding: 'utf8' }).trim();
-if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`not a commit: ${sha}`);
+const args = process.argv.slice(2);
+let sourceRef = '';
+
+if (args[0] === '--ref') {
+  sourceRef = (args[1] ?? '').trim();
+} else if (args[0]) {
+  const ref = args[1] ?? 'HEAD';
+  sourceRef = execFileSync('git', ['-C', args[0], 'rev-parse', '--verify', `${ref}^{commit}`], { encoding: 'utf8' }).trim();
+} else {
+  console.error('usage: npm run pin -- <Maestro checkout> [ref] | --ref <tag|branch|sha>');
+  process.exit(2);
+}
+
+if (!/^[0-9A-Za-z._/-]+$/.test(sourceRef) || sourceRef.includes('..')) {
+  throw new Error(`Invalid sourceRef: ${sourceRef}`);
+}
+
+const compatPath = path.join(root, 'server.compat.json');
+const compat = JSON.parse(fs.readFileSync(compatPath, 'utf8')) as {
+  apiVersion: number;
+  maxApiVersion: number;
+  minServer: string;
+  sourceRef: string;
+};
+compat.sourceRef = sourceRef;
+fs.writeFileSync(compatPath, JSON.stringify(compat, null, 2) + '\n');
 
 const edit = (file: string, re: RegExp, to: string) => {
   const p = path.join(root, file);
   const s = fs.readFileSync(p, 'utf8');
-  if (!re.test(s)) throw new Error(`${file}: no pin line found`);
+  if (!re.test(s)) throw new Error(`${file}: no default server ref line found`);
   fs.writeFileSync(p, s.replace(re, to));
 };
-edit('server.pin', /^[0-9a-f]{40}$/m, sha);
-edit('install.sh', /^PINNED_SERVER_REF="[^"]*"/m, `PINNED_SERVER_REF="${sha}"`);
-edit('install.ps1', /^\$PinnedServerRef = '[^']*'/m, `$PinnedServerRef = '${sha}'`);
-console.log(`pinned Maestro ${sha}`);
+edit('install.sh', /^DEFAULT_SERVER_REF="[^"]*"/m, `DEFAULT_SERVER_REF="${sourceRef}"`);
+edit('install.ps1', /^\$DefaultServerRef = '[^']*'/m, `$DefaultServerRef = '${sourceRef}'`);
+console.log(`updated server.compat.json sourceRef=${sourceRef}`);

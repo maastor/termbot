@@ -15,7 +15,8 @@ param(
   [string]$Version = $(if ($env:TERMBOT_VERSION) { $env:TERMBOT_VERSION } else { 'latest' }),
   [switch]$Source = [bool]$env:TERMBOT_FROM_SOURCE,
   [switch]$NoServer = [bool]$env:TERMBOT_NO_SERVER,
-  [switch]$AllowUnsigned = ($env:TERMBOT_ALLOW_UNSIGNED -eq '1')
+  [switch]$AllowUnsigned = ($env:TERMBOT_ALLOW_UNSIGNED -eq '1'),
+  [switch]$RequireAuthenticode = ($env:TERMBOT_REQUIRE_AUTHENTICODE -eq '1')
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -23,9 +24,9 @@ $ProgressPreference = 'SilentlyContinue'
 
 $Repo = if ($env:TERMBOT_REPO) { $env:TERMBOT_REPO } else { 'maastor/termbot' }
 $ServerRepo = if ($env:TERMBOT_SERVER_REPO) { $env:TERMBOT_SERVER_REPO } else { 'maastor/maestro' }
-# The Maestro commit this termBot is verified against (server.pin; `npm run pin` updates it). TERMBOT_SERVER_REF=main takes the newest.
-$PinnedServerRef = '8e181089e41568ad9ac379487ab8d27607a95c5a'
-$ServerRef = if ($env:TERMBOT_SERVER_REF) { $env:TERMBOT_SERVER_REF } else { $PinnedServerRef }
+# Default Maestro source ref for -Source installs (server.compat.json; `npm run pin` updates it). TERMBOT_SERVER_REF overrides.
+$DefaultServerRef = 'main'
+$ServerRef = if ($env:TERMBOT_SERVER_REF) { $env:TERMBOT_SERVER_REF } else { $DefaultServerRef }
 # Trusted release keys (base64 SPKI, comma separated). scripts/release/keygen.mjs --install keeps this in step with src/update/keys.ts.
 $ReleasePubkeys = "MCowBQYDK2VwAyEADKByr4qleMgprr2Ca0LTWVZH6nYIM3kMUbyu8Vkk7Ow="
 $Root = if ($env:TERMBOT_ROOT) { $env:TERMBOT_ROOT } else { Join-Path $HOME '.termbot' }
@@ -279,6 +280,37 @@ process.stdout.write(sig.keyId);
   }
 }
 
+function Test-AuthenticodePolicy([string]$Status, [bool]$Strict) {
+  switch ($Status) {
+    'Valid' { return @{ Action = 'pass'; Reason = 'Valid Authenticode signature.' } }
+    'NotSigned' {
+      if ($Strict) { return @{ Action = 'fail'; Reason = 'Binary is not Authenticode-signed and -RequireAuthenticode is set.' } }
+      return @{ Action = 'warn'; Reason = 'Binary is not Authenticode-signed (continuing after Ed25519 manifest verification).' }
+    }
+    'HashMismatch' { return @{ Action = 'fail'; Reason = 'Authenticode signature HashMismatch (binary may be tampered).' } }
+    'NotTrusted' { return @{ Action = 'fail'; Reason = 'Authenticode signature NotTrusted (untrusted publisher certificate).' } }
+    'Revoked' { return @{ Action = 'fail'; Reason = 'Authenticode signature Revoked (certificate has been revoked).' } }
+    default { return @{ Action = 'fail'; Reason = "Unexpected Authenticode status: $Status." } }
+  }
+}
+
+function Verify-AuthenticodeFile([string]$FilePath, [string]$Label) {
+  if (-not (Test-Path $FilePath)) { return }
+  $sig = Get-AuthenticodeSignature -FilePath $FilePath
+  $status = [string]$sig.Status
+  $policy = Test-AuthenticodePolicy -Status $status -Strict ([bool]$RequireAuthenticode)
+  if ($policy.Action -eq 'pass') {
+    $subj = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '(unknown signer)' }
+    Say "Verified Authenticode signature for $Label ($subj)"
+    return
+  }
+  if ($policy.Action -eq 'warn') {
+    Warn "$Label`: $($policy.Reason)"
+    return
+  }
+  Die "$Label`: $($policy.Reason)"
+}
+
 function Expand-Any($src, $dest) {
   if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
   New-Item -ItemType Directory -Path $dest | Out-Null
@@ -398,6 +430,9 @@ if (-not $Source) {
   Verify-BinaryArchive $archive $asset $MetaDir
   $new = Join-Path $Tmp 'bin-new'; Expand-Any $archive $new
   if (-not (Test-Path (Join-Path $new 'bin\termbot.exe'))) { Die "$archive is not a termBot release archive." }
+  Verify-AuthenticodeFile (Join-Path $new 'bin\termbot.exe') 'termbot.exe'
+  $legacyMaestroExe = Join-Path $new 'server\maestro.exe'
+  if (Test-Path $legacyMaestroExe) { Verify-AuthenticodeFile $legacyMaestroExe 'maestro.exe' }
   $server = Join-Path $new 'server'
   if ((Test-Path $server) -and -not $NoServer) { $s2 = Join-Path $Tmp 'server-new'; Move-Item $server $s2; Swap-In $s2 (Join-Path $Root 'server') }
   elseif (Test-Path $server) { Remove-Item $server -Recurse -Force }

@@ -157,7 +157,7 @@ export interface Model {
   digest: { count: number; byAgent: Record<string, number>; byTool: Record<string, number> } | null;
   /** Server-side unread pings from bot-to-bot messages (incoming + unseen async replies). */
   agentUnread: Record<string, number>;
-  update: { latest?: string } | null;
+  update: { latest?: string; status?: 'available' | 'staged' | 'rolled-back'; channel?: import('../update/core.js').Channel; failedVersion?: string; reason?: string } | null;
   /** True when this is the first run (no config file): show onboarding on connection failure. */
   firstRun: boolean;
 }

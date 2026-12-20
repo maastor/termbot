@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       server_ref:
-        description: Maestro ref to bundle (default - the commit in server.pin)
+        description: Maestro ref to bundle (default - sourceRef in server.compat.json)
         default: ''
 
 permissions:
@@ -34,13 +34,13 @@ jobs:
           if [ "$HAS" != true ]; then echo "::error::Add the RELEASE_SIGNING_KEY secret to sign the release manifest."; exit 1; fi
       - uses: actions/checkout@v4
         with: { path: termbot }
-      - name: Server commit to bundle (server.pin)
-        id: pin
-        run: echo "ref=$(grep -v '^#' termbot/server.pin | head -1)" >> "$GITHUB_OUTPUT"
+      - name: Server source ref to bundle (server.compat.json)
+        id: compat
+        run: echo "ref=$(node -p "require('./termbot/server.compat.json').sourceRef")" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: maastor/maestro
-          ref: ${{ inputs.server_ref || steps.pin.outputs.ref }}
+          ref: ${{ inputs.server_ref || steps.compat.outputs.ref }}
           token: ${{ secrets.SERVER_REPO_TOKEN }}
           path: maestro
       - uses: actions/setup-node@v4

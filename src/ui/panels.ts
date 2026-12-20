@@ -204,6 +204,37 @@ export function panelItems(m: Model): PanelItem[] {
           detail: '',
         });
       }
+      rows.push({
+        key: ':hdr-updates',
+        header: true,
+        cols: [{ text: 'Updates', style: { fg: C(t.accent), bold: true } }],
+        detail: '',
+      });
+      const autoLabel = m.cfg.autoUpdate ?? 'default (auto)';
+      rows.push({
+        key: ':upd-auto',
+        immediateClick: true,
+        cols: [
+          { text: '  Auto-update ', style: dim },
+          { text: autoLabel, style: { fg: C(t.strong), bold: true } },
+          ...(m.update?.status === 'staged' && m.update.latest
+            ? [{ text: `  (${a ? '^' : '↑'} v${m.update.latest} ready)`, style: { fg: C(t.ok) } }]
+            : m.update?.status === 'available' && m.update.latest
+              ? [{ text: `  (${a ? '^' : '↑'} v${m.update.latest})`, style: { fg: C(t.accent2) } }]
+              : [{ text: '  (enter to cycle)', style: { fg: C(t.faint) } }]),
+        ],
+        detail: '',
+      });
+      rows.push({
+        key: ':upd-channel',
+        immediateClick: true,
+        cols: [
+          { text: '  Channel     ', style: dim },
+          { text: m.cfg.updateChannel, style: { fg: C(t.strong), bold: true } },
+          { text: '  (enter to switch stable / latest)', style: { fg: C(t.faint) } },
+        ],
+        detail: '',
+      });
       return rows;
     }
     default: return [];

@@ -3,6 +3,8 @@ import path from 'node:path';
 
 export type ThemeName = 'navy' | 'light' | 'contrast';
 export type NotifyMode = 'off' | 'bell' | 'osc' | 'all';
+export type AutoUpdateMode = 'apply' | 'notify' | 'off';
+export type UpdateChannel = 'stable' | 'latest';
 
 export interface Config {
   version: 1;
@@ -15,6 +17,9 @@ export interface Config {
   mouse: boolean;
   links: 'auto' | 'on' | 'off';
   updateCheck: boolean;
+  updateChannel: UpdateChannel;
+  /** Undefined means install-kind default ('apply' for binary installs, 'off' for git checkouts). */
+  autoUpdate?: AutoUpdateMode;
   /** Where the update check looks for the latest release (GitHub "latest release" API shape). */
   updateUrl: string;
   logLevel: 'error' | 'warn' | 'info' | 'debug';
@@ -23,11 +28,13 @@ export interface Config {
 export const CONFIG_VERSION = 1;
 export const DEFAULT_CONFIG: Config = {
   version: 1, server: '', theme: 'navy', notify: 'off', avatars: 'auto', mouse: true, links: 'auto',
-  updateCheck: true, updateUrl: 'https://api.github.com/repos/maastor/termbot/releases/latest', logLevel: 'info',
+  updateCheck: true, updateChannel: 'stable', updateUrl: 'https://api.github.com/repos/maastor/termbot/releases/latest', logLevel: 'info',
 };
 
 const THEMES = ['navy', 'light', 'contrast'];
 const NOTIFY = ['off', 'bell', 'osc', 'all'];
+const CHANNELS: readonly UpdateChannel[] = ['stable', 'latest'];
+const AUTO_MODES: readonly AutoUpdateMode[] = ['apply', 'notify', 'off'];
 
 /**
  * Bring any older config shape up to the current version. v0 (pre-release) used `url`, `colorScheme`
@@ -54,6 +61,10 @@ export function migrateConfig(raw: any): { config: Config; migrated: boolean; wa
   if (typeof c.mouse === 'boolean') out.mouse = c.mouse;
   if (['auto', 'on', 'off'].includes(c.links)) out.links = c.links;
   if (typeof c.updateCheck === 'boolean') out.updateCheck = c.updateCheck;
+  if (CHANNELS.includes(c.updateChannel)) out.updateChannel = c.updateChannel;
+  else if (c.updateChannel !== undefined) warnings.push(`Unknown updateChannel "${c.updateChannel}"; using stable.`);
+  if (AUTO_MODES.includes(c.autoUpdate)) out.autoUpdate = c.autoUpdate;
+  else if (c.autoUpdate !== undefined) warnings.push(`Unknown autoUpdate "${c.autoUpdate}"; using default.`);
   if (typeof c.updateUrl === 'string' && /^https?:\/\//.test(c.updateUrl)) out.updateUrl = c.updateUrl;
   if (['error', 'warn', 'info', 'debug'].includes(c.logLevel)) out.logLevel = c.logLevel;
   return { config: out, migrated, warnings };

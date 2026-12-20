@@ -94,15 +94,15 @@ jobs:
         if: env.HAS_SERVER_TOKEN == 'true'
         with:
           path: termbot
-      - name: Server commit to test against (server.pin)
-        id: pin
+      - name: Server source ref (server.compat.json)
+        id: compat
         if: env.HAS_SERVER_TOKEN == 'true'
-        run: echo "ref=$(grep -v '^#' termbot/server.pin | head -1)" >> "$GITHUB_OUTPUT"
+        run: echo "ref=$(node -p "require('./termbot/server.compat.json').sourceRef")" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         if: env.HAS_SERVER_TOKEN == 'true'
         with:
           repository: maastor/maestro
-          ref: ${{ steps.pin.outputs.ref }}
+          ref: ${{ steps.compat.outputs.ref }}
           token: ${{ secrets.SERVER_REPO_TOKEN }}
           path: maestro
       - uses: actions/setup-node@v4

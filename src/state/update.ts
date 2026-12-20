@@ -1,6 +1,8 @@
 import type { Api } from '../api/client.js';
 import { CONTEXT_CHOICES, emptyRun, fetchRun, layerOf, sourceLabel, threadLlmPath, tokens, type RunInfo } from './runsettings.js';
-import { ApiError, cmpVersion, MIN_SERVER } from '../api/client.js';
+import { ApiError } from '../api/client.js';
+import { negotiateCapabilities } from '../api/capabilities.js';
+import { VERSION } from '../version.js';
 import type { StreamStatus } from '../api/events.js';
 import { MEMORY_TYPES, type Agent, type AppEvent, type Hello, type IdentityFile, type MemoryType, type Message } from '../api/types.js';
 import type { Config, ThemeName } from '../config.js';
@@ -116,15 +118,16 @@ export function onHealth(m: Model, h: unknown, ctx: Ctx): boolean {
     m.conn = { ...m.conn, state: 'incompatible', error: `${m.conn.url} answered, but it isn't a Maestro server (no version in /api/health).` };
     return false;
   }
-  if (cmpVersion(h.version, MIN_SERVER) < 0) {
-    m.conn = { ...m.conn, state: 'incompatible', error: `Server version ${h.version} is older than ${MIN_SERVER}, the oldest this client supports. Update Maestro.`, health: h };
+  const compat = negotiateCapabilities(h, VERSION);
+  if (compat.kind === 'client-too-old' || compat.kind === 'server-too-old') {
+    m.conn = { ...m.conn, state: 'incompatible', error: compat.reason, health: h };
     return false;
   }
   m.conn = { ...m.conn, health: h };
   m.features.multipleChats = advertisesFeature(h, MULTIPLE_CHATS_FLAG);
   m.features.parallelTasks = advertisesFeature(h, PARALLEL_TASKS_FLAG);
   m.features.scheduledBackups = advertisesFeature(h, 'scheduled-backups');
-  ctx.log.info('server', { version: h.version, schema: h.schemaVersion });
+  ctx.log.info('server', { version: h.version, apiVersion: compat.apiVersion, schema: h.schemaVersion });
   return true;
 }
 
@@ -1172,6 +1175,22 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
       toast(m, `Notifications: ${m.cfg.notify}`, 'ok');
       return;
     }
+    case 'update-auto': {
+      const order = ['apply', 'notify', 'off'] as const;
+      const cur = m.cfg.autoUpdate ?? 'apply';
+      const next = order[(order.indexOf(cur) + 1) % order.length];
+      m.cfg = { ...m.cfg, autoUpdate: next };
+      ctx.saveConfig(m.cfg);
+      toast(m, `Auto-update: ${next}`, 'ok');
+      return;
+    }
+    case 'update-channel': {
+      const next = m.cfg.updateChannel === 'latest' ? 'stable' : 'latest';
+      m.cfg = { ...m.cfg, updateChannel: next };
+      ctx.saveConfig(m.cfg);
+      toast(m, `Update channel: ${next}`, 'ok');
+      return;
+    }
     case 'stop': if (!stop(m, ctx)) toast(m, 'Nothing is running.', 'info'); return;
   }
   if (a.startsWith('view-')) {
@@ -1975,6 +1994,14 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
           }
           return;
         }
+        return;
+      }
+      if (sel?.key === ':upd-auto') {
+        if (a === 'open') act(m, 'update-auto', ctx);
+        return;
+      }
+      if (sel?.key === ':upd-channel') {
+        if (a === 'open') act(m, 'update-channel', ctx);
         return;
       }
       if (sel?.key.startsWith(':open-')) {

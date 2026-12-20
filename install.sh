@@ -27,9 +27,9 @@ NPM_CONFIG_UPDATE_NOTIFIER=false; export NPM_CONFIG_UPDATE_NOTIFIER
 
 REPO="${TERMBOT_REPO:-maastor/termbot}"
 SERVER_REPO="${TERMBOT_SERVER_REPO:-maastor/maestro}"
-# The Maestro commit this termBot is verified against (server.pin; `npm run pin` updates it). TERMBOT_SERVER_REF=main takes the newest.
-PINNED_SERVER_REF="8e181089e41568ad9ac379487ab8d27607a95c5a"
-SERVER_REF="${TERMBOT_SERVER_REF:-$PINNED_SERVER_REF}"
+# Default Maestro source ref for --source installs (server.compat.json; `npm run pin` updates it). TERMBOT_SERVER_REF overrides.
+DEFAULT_SERVER_REF="main"
+SERVER_REF="${TERMBOT_SERVER_REF:-$DEFAULT_SERVER_REF}"
 # Trusted release keys (base64 SPKI, comma separated). scripts/release/keygen.mjs --install keeps this in step with src/update/keys.ts.
 RELEASE_PUBKEYS="MCowBQYDK2VwAyEADKByr4qleMgprr2Ca0LTWVZH6nYIM3kMUbyu8Vkk7Ow="
 ROOT="${TERMBOT_ROOT:-$HOME/.termbot}"

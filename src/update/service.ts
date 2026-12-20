@@ -572,7 +572,7 @@ function posixQuote(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
-function writeShim(root: string, target: PlatformTarget, appRel = 'app'): void {
+export function writeShim(root: string, target: PlatformTarget, appRel = 'app'): void {
   const binDir = path.join(root, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
   if (target.os === 'windows') {
@@ -592,7 +592,7 @@ function writeShim(root: string, target: PlatformTarget, appRel = 'app'): void {
   fs.renameSync(tmp, dest);
 }
 
-function sweepStaleWindowsApps(root: string, keepRels: Set<string>): void {
+export function sweepStaleWindowsApps(root: string, keepRels: Set<string>): void {
   try {
     for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
       if (!entry.isDirectory() || !entry.name.startsWith('app-')) continue;
@@ -608,14 +608,14 @@ function sweepStaleWindowsApps(root: string, keepRels: Set<string>): void {
   }
 }
 
-function readServerVersion(serverDir: string): string {
+export function readServerVersion(serverDir: string): string {
   const pkg = readJson(path.join(serverDir, 'package.json'));
   return pkg && typeof pkg === 'object' && typeof (pkg as Record<string, unknown>).version === 'string'
     ? ((pkg as Record<string, unknown>).version as string)
     : '';
 }
 
-function replaceDirAtomic(src: string, dest: string): void {
+export function replaceDirAtomic(src: string, dest: string): void {
   const old = `${dest}.old-${process.pid}`;
   fs.rmSync(old, { recursive: true, force: true });
   if (fs.existsSync(dest)) fs.renameSync(dest, old);
@@ -631,7 +631,7 @@ function resolveChannel(opt: Channel | undefined, env: NodeJS.ProcessEnv, instal
   return 'stable';
 }
 
-function resolveExtractedRoot(extractDir: string, exe: string): string {
+export function resolveExtractedRoot(extractDir: string, exe: string): string {
   if (fs.existsSync(path.join(extractDir, 'bin', `termbot${exe}`))) return extractDir;
   const entries = fs.readdirSync(extractDir);
   if (entries.length === 1) {

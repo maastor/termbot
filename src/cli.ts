@@ -1,17 +1,21 @@
 import { envVar } from './env.js';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { Api, cmpVersion, MIN_SERVER } from './api/client.js';
+import { Api } from './api/client.js';
+import { negotiateCapabilities } from './api/capabilities.js';
 import { runApp } from './app.js';
-import { DEFAULT_CONFIG, loadConfig, type Config } from './config.js';
+import { DEFAULT_CONFIG, loadConfig, saveConfig, type AutoUpdateMode, type Config } from './config.js';
 import { DEFAULT_URL, discover, isMaestroHealth } from './discover.js';
 import { Logger } from './log.js';
 import { migrateLegacyDirs, paths } from './paths.js';
 import { detectCaps, type Caps } from './term/caps.js';
 import { VERSION } from './version.js';
-import { bundledInstalled, serverPaths, start as startServer, status as serverStatus, stop as stopServer, tail } from './server.js';
+import { bundledInstalled, rootDir, serverPaths, start as startServer, status as serverStatus, stop as stopServer, tail } from './server.js';
 import { isChannel, UpdateError, type Channel } from './update/core.js';
+import { applyStagedUpdate } from './update/apply.js';
+import { detectInstallKind, resolveUpdatePolicy } from './update/policy.js';
 import { runUpdate } from './update/service.js';
 
 export const HELP = `termBot ${VERSION} — terminal client for Maestro
@@ -36,6 +40,7 @@ Options
       --notify[=mode]    notify on replies/approvals when you're elsewhere: bell, osc, all (default all)
       --no-links         don't emit OSC 8 hyperlinks
       --no-update-check  don't check for a newer release
+      --no-auto-update   don't download or apply updates automatically this run
       --config <file>    use this config file
       --log-level <lvl>  error, warn, info (default) or debug
   -h, --help             show this help
@@ -49,6 +54,7 @@ Environment
   TERMBOT_SERVER_PORT    port for the bundled server (default: first free of 7777–7787)
   TERMBOT_NO_AUTOSTART=1 same as --no-autostart
   TERMBOT_NO_UPDATE_CHECK=1, CI   disable the update check
+  TERMBOT_AUTO_UPDATE    apply, notify, or off (0/off disables auto-update)
   TERMBOT_UPDATE_REPO    GitHub repo for updates (default maastor/termbot)
   TERMBOT_UPDATE_URL     static mirror URL instead of GitHub Releases
   TERMBOT_UPDATE_CHANNEL default update channel: stable (default) or latest
@@ -73,6 +79,7 @@ Usage
 Options
       --check                  check for a newer release without installing
       --channel <name>         stable (default) or latest (includes prereleases)
+      --auto <mode>            set background auto-update mode: apply, notify, or off
       --version <tag>          install a specific release version/tag
       --force                  allow reinstalling or downgrading
       --rollback               restore the previous installed version
@@ -84,6 +91,7 @@ Options
 export interface UpdateCliOpts {
   checkOnly: boolean;
   channel?: Channel;
+  auto?: AutoUpdateMode;
   version?: string;
   force: boolean;
   rollback: boolean;
@@ -102,6 +110,7 @@ interface Parsed {
   sub?: string;
   follow?: boolean;
   autostart: boolean;
+  noAutoUpdate: boolean;
   logLevel: Config['logLevel'];
   updateOpts?: UpdateCliOpts;
 }
@@ -115,6 +124,7 @@ export function parse(argv: string[], env: NodeJS.ProcessEnv = process.env): Par
       options: {
         check: { type: 'boolean' },
         channel: { type: 'string' },
+        auto: { type: 'string' },
         version: { type: 'string' },
         force: { type: 'boolean' },
         rollback: { type: 'boolean' },
@@ -126,6 +136,9 @@ export function parse(argv: string[], env: NodeJS.ProcessEnv = process.env): Par
     if (positionals.length) throw new UsageError(`termbot update does not take positional arguments ("${positionals[0]}").`);
     if (values.channel !== undefined && !isChannel(values.channel)) {
       throw new UsageError(`--channel must be stable or latest (got "${values.channel}").`);
+    }
+    if (values.auto !== undefined && !['apply', 'notify', 'off'].includes(values.auto)) {
+      throw new UsageError(`--auto must be apply, notify, or off (got "${values.auto}").`);
     }
     if (values.rollback && (values.from || values.version || values.check)) {
       throw new UsageError('--rollback cannot be combined with --from, --version, or --check.');
@@ -141,10 +154,12 @@ export function parse(argv: string[], env: NodeJS.ProcessEnv = process.env): Par
       warnings: [],
       cmd: values.help ? 'update-help' : 'update',
       autostart: false,
+      noAutoUpdate: false,
       logLevel: DEFAULT_CONFIG.logLevel,
       updateOpts: {
         checkOnly: !!values.check,
         channel: values.channel,
+        auto: values.auto as AutoUpdateMode | undefined,
         version: values.version,
         force: !!values.force,
         rollback: !!values.rollback,
@@ -158,7 +173,7 @@ export function parse(argv: string[], env: NodeJS.ProcessEnv = process.env): Par
     args: argv, allowPositionals: true, strict: true,
     options: {
       server: { type: 'string', short: 's' }, theme: { type: 'string', short: 't' }, 'no-color': { type: 'boolean' }, color: { type: 'string' },
-      ascii: { type: 'boolean' }, 'no-mouse': { type: 'boolean' }, notify: { type: 'string' }, 'no-links': { type: 'boolean' }, 'no-update-check': { type: 'boolean' },
+      ascii: { type: 'boolean' }, 'no-mouse': { type: 'boolean' }, notify: { type: 'string' }, 'no-links': { type: 'boolean' }, 'no-update-check': { type: 'boolean' }, 'no-auto-update': { type: 'boolean' },
       config: { type: 'string' }, 'log-level': { type: 'string' }, help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' }, perf: { type: 'boolean' }, 'no-autostart': { type: 'boolean' }, follow: { type: 'boolean', short: 'f' },
     },
   });
@@ -171,6 +186,7 @@ export function parse(argv: string[], env: NodeJS.ProcessEnv = process.env): Par
   if (values.theme) { if (['navy', 'light', 'contrast'].includes(values.theme)) cfg.theme = values.theme as Config['theme']; else throw new UsageError(`Unknown theme "${values.theme}" (navy, light or contrast).`); }
   if (values['no-mouse']) cfg.mouse = false;
   if (values['no-update-check']) cfg.updateCheck = false;
+  if (values['no-auto-update']) cfg.autoUpdate = 'off';
   if (values['no-links']) cfg.links = 'off';
   if (values.notify !== undefined) { const n = values.notify || 'all'; if (!['off', 'bell', 'osc', 'all'].includes(n)) throw new UsageError(`--notify takes bell, osc, all or off.`); cfg.notify = n as Config['notify']; }
   if (values.ascii) cfg.avatars = 'ascii';
@@ -193,7 +209,7 @@ export function parse(argv: string[], env: NodeJS.ProcessEnv = process.env): Par
   const sub = cmd === 'server' ? positionals[1] ?? 'status' : undefined;
   if (sub && !['start', 'stop', 'status', 'logs', 'restart'].includes(sub)) throw new UsageError(`termbot server takes start, stop, restart, status or logs.`);
   const autostart = !values['no-autostart'] && envVar(env, 'NO_AUTOSTART') !== '1';
-  return { cfg, configFile, caps, url, firstRun: !loaded.exists, warnings, cmd, sub, follow: !!values.follow, autostart, logLevel };
+  return { cfg, configFile, caps, url, firstRun: !loaded.exists, warnings, cmd, sub, follow: !!values.follow, autostart, noAutoUpdate: !!values['no-auto-update'], logLevel };
 }
 
 export class UsageError extends Error {}
@@ -242,8 +258,10 @@ export async function doctor(p: Parsed, out: (s: string) => void = (s) => proces
       const h = await api.health(4000);
       if (!isMaestroHealth(h)) line('fail', 'server', `${url} is not a Maestro server`);
       else {
-        const old = cmpVersion(h.version, MIN_SERVER) < 0;
-        line(old ? 'fail' : 'ok', 'server', `${url} · Maestro ${h.version} (schema ${h.schemaVersion}) · up ${h.uptimeSec}s`, old ? `Update the server to ${MIN_SERVER}+.` : undefined);
+        const compat = negotiateCapabilities(h, VERSION);
+        const bad = compat.kind === 'client-too-old' || compat.kind === 'server-too-old';
+        const apiLabel = compat.kind === 'compatible' ? `api v${compat.apiVersion}` : compat.kind === 'legacy-compatible' ? 'legacy api' : 'incompatible';
+        line(bad ? 'fail' : 'ok', 'server', `${url} · Maestro ${h.version} (${apiLabel}, schema ${h.schemaVersion}) · up ${h.uptimeSec}s`, bad ? compat.reason : undefined);
         const prov = h.checks?.provider;
         line(prov === 'ok' ? 'ok' : 'warn', 'provider', `${h.provider}${h.model ? ` · ${h.model}` : ''}${prov !== 'ok' ? ' (not ready: pick a coding-agent CLI or add an API key in 7 Settings)' : ''}`);
         const agents = await api.agents();
@@ -317,6 +335,25 @@ export async function updateCmd(
   out: (s: string) => void = (s) => process.stdout.write(s + '\n'),
   errOut: (s: string) => void = (s) => process.stderr.write(s + '\n'),
 ): Promise<number> {
+  if (opts.auto && !opts.checkOnly && !opts.from && !opts.version && !opts.rollback) {
+    const p = paths(env);
+    const loaded = loadConfig(p.config);
+    const nextCfg: Config = {
+      ...loaded.config,
+      autoUpdate: opts.auto,
+      ...(opts.channel ? { updateChannel: opts.channel } : {}),
+    };
+    saveConfig(p.config, nextCfg);
+    const res = {
+      changed: true,
+      autoUpdate: opts.auto,
+      updateChannel: nextCfg.updateChannel,
+      message: `Auto-update mode set to ${opts.auto}${opts.channel ? ` (channel: ${opts.channel})` : ''}.`,
+    };
+    if (opts.json) out(JSON.stringify(res, null, 2));
+    else out(res.message);
+    return 0;
+  }
   try {
     const res = await runUpdate({
       env,
@@ -370,7 +407,40 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   process.on('uncaughtException', crash);
   process.on('unhandledRejection', crash);
   if (envVar(process.env, 'CRASH_TEST') === '1') setTimeout(() => { throw new Error('crash test (TERMBOT_CRASH_TEST=1)'); }, 800);
-  const code = await runApp({ cfg: p.cfg, configFile: p.configFile, stateFile: pp.state, caps: p.caps, log, url: p.url, firstRun: p.firstRun, perf: argv.includes('--perf'), autostart: p.autostart && bundledInstalled() ? () => startServer() : undefined, bundled: async () => { const st = await serverStatus(); return st.running && st.healthy ? st.url ?? null : null; } });
+
+  let updateNotice: import('./state/model.js').Model['update'] = null;
+  if (process.env.TERMBOT_UPDATE_REEXEC !== '1') {
+    const root = rootDir(process.env);
+    const installKind = detectInstallKind(root);
+    const policy = resolveUpdatePolicy({
+      env: process.env,
+      cliFlags: { noAutoUpdate: p.noAutoUpdate },
+      config: p.cfg,
+      installKind,
+    });
+    if (policy.shouldApply) {
+      try {
+        const res = await applyStagedUpdate({ root, currentVersion: VERSION, env: process.env });
+        if (res.status === 'applied') {
+          log.info('applied staged update', { from: res.from, to: res.to, newBin: res.newBin });
+          log.close();
+          const child = spawnSync(res.newBin, argv, {
+            stdio: 'inherit',
+            env: { ...process.env, TERMBOT_UPDATE_REEXEC: '1' },
+          });
+          return child.status ?? 0;
+        }
+        if (res.status === 'rolled-back') {
+          log.warn('rolled back failed update', { failedVersion: res.failedVersion, reason: res.reason });
+          updateNotice = { status: 'rolled-back', failedVersion: res.failedVersion, reason: res.reason };
+        }
+      } catch (e) {
+        log.warn('next-start update apply failed', { err: e as Error });
+      }
+    }
+  }
+
+  const code = await runApp({ cfg: p.cfg, configFile: p.configFile, stateFile: pp.state, caps: p.caps, log, url: p.url, firstRun: p.firstRun, perf: argv.includes('--perf'), noAutoUpdate: p.noAutoUpdate, updateNotice, autostart: p.autostart && bundledInstalled() ? () => startServer() : undefined, bundled: async () => { const st = await serverStatus(); return st.running && st.healthy ? st.url ?? null : null; } });
   log.close();
   return code;
 }

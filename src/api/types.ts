@@ -44,6 +44,7 @@ export interface Approval {
 }
 export interface Health {
   ok: boolean; version: string; uptimeSec: number; schemaVersion: number; shellSandbox?: unknown;
+  apiVersion?: number; minClientVersion?: string;
   provider: string; model: string; checks: Record<string, string>;
   /** Advertised optional features, e.g. 'browser-takeover' (newer servers). */
   features?: string[];

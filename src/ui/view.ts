@@ -756,8 +756,21 @@ function drawAttach(f: Frame, m: Model, r: Rect) {
 }
 
 // ---- footer ------------------------------------------------------------------------------------------------
+function updateBadge(m: Model): { text: string; color: string } | null {
+  const u = m.update;
+  if (!u) return null;
+  const up = ascii(m) ? '^' : '↑';
+  if (u.status === 'staged' && u.latest) return { text: ` ${up} v${u.latest} ready `, color: m.theme.ok };
+  if (u.status === 'rolled-back') return { text: ' ! update rollback ', color: m.theme.warn };
+  if (u.latest) return { text: ` ${up} v${u.latest} `, color: m.theme.accent2 };
+  return null;
+}
+
 function drawFooter(f: Frame, m: Model, L: Layout) {
   const t = m.theme;
+  const badge = updateBadge(m);
+  const badgeW = badge ? width(badge.text) : 0;
+  const hintsW = badge && L.footer.w > badgeW + 12 ? L.footer.w - badgeW - 1 : L.footer.w;
   const ctx = m.overlays.length ? null : keyCtx(m);
   const items = ctx ? hints(ctx, m.view) : [{ key: 'esc', desc: 'close', action: 'escape' as const }];
   const parts: Line = [];
@@ -767,17 +780,16 @@ function drawFooter(f: Frame, m: Model, L: Layout) {
     const sep = parts.length ? 3 : 0;
     const segW = width(seg);
     const add = sep + segW;
-    if (w + add > L.footer.w) break;
+    if (w + add > hintsW) break;
     if (parts.length) parts.push({ text: ' · ', style: { fg: C(t.faint) } });
     const chipX = L.footer.x + w + sep;
     parts.push({ text: h.key, style: { fg: C(t.fg), bold: true } }, { text: ` ${h.desc}`, style: { fg: C(t.dim) } });
     if (ctx && h.action !== 'approve' && h.action !== 'panel-cancel') f.hits.add({ x: chipX, y: L.footer.y, w: segW, h: 1 }, { kind: 'footer-hint', action: h.action }, HIT_Z.control);
     w += add;
   }
-  f.line(L.footer.x, L.footer.y, parts, L.footer.w);
-  if (m.update?.latest) {
-    const s = ` update ${m.update.latest} available `;
-    if (w + width(s) + 2 < L.footer.w) f.text(L.footer.x + L.footer.w - width(s), L.footer.y, s, { fg: C(t.accent2) });
+  f.line(L.footer.x, L.footer.y, parts, hintsW);
+  if (badge && w + badgeW + 1 <= L.footer.w) {
+    f.text(L.footer.x + L.footer.w - badgeW, L.footer.y, badge.text, { fg: C(badge.color) });
   }
 }
 

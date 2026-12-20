@@ -1,3 +1,0 @@
-# Maestro commit that this termBot is verified against (all server suites pass). Used by install.sh, install.ps1, CI and the release workflow.
-# Change it with: npm run pin -- <Maestro checkout> [ref]
-8e181089e41568ad9ac379487ab8d27607a95c5a
