@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { VERSION } from '../version.js';
 import {
+  compareVersions,
   fetchVerifiedManifest,
+  parseVersion,
   sha256File,
   verifyAsset,
   type Channel,
@@ -55,6 +57,26 @@ export type StageBackgroundResult =
   | { status: 'staged'; channel: Channel; version: string; reused?: boolean }
   | { status: 'failed'; channel: Channel; error: string };
 
+function isEligibleVersion(
+  version: string | undefined,
+  current: string,
+  channel: Channel,
+  failedVersion?: string,
+): version is string {
+  if (!version) return false;
+  const parsed = parseVersion(version);
+  if (!parsed) return false;
+  if (channel === 'stable' && parsed.pre.length > 0) return false;
+  if (compareVersions(version, current) <= 0) return false;
+  if (
+    failedVersion
+    && (version === failedVersion || (parseVersion(failedVersion) !== null && compareVersions(version, failedVersion) === 0))
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Non-blocking background release check, strict Ed25519 signature + SHA-256 verification,
  * and atomic staging under `<root>/staging/<version>/`.
@@ -75,10 +97,16 @@ export async function stageBackgroundUpdate(opts: StageBackgroundOpts): Promise<
 
   const lastChecked = state.lastCheckByChannel?.[channel] ?? 0;
   if (!opts.forceCheck && lastChecked > 0 && now - lastChecked < CHECK_INTERVAL_MS) {
-    if (existingStaged && existingStaged.channel === channel) {
+    if (
+      existingStaged
+      && existingStaged.channel === channel
+      && isEligibleVersion(existingStaged.version, current, channel, state.failedVersion)
+    ) {
       return { status: 'staged', channel, version: existingStaged.version, reused: true };
     }
-    return { status: 'throttled', channel, latest: state.latestByChannel?.[channel] };
+    const cachedLatest = state.latestByChannel?.[channel];
+    const latest = isEligibleVersion(cachedLatest, current, channel, state.failedVersion) ? cachedLatest : undefined;
+    return latest ? { status: 'throttled', channel, latest } : { status: 'throttled', channel };
   }
 
   const lock = acquireUpdateLock(root, { now, staleMs: opts.staleLockMs });
@@ -95,13 +123,13 @@ export async function stageBackgroundUpdate(opts: StageBackgroundOpts): Promise<
       failedVersion: state.failedVersion,
     });
 
+    const nextLatestByChannel = { ...(state.latestByChannel ?? {}) };
+    if (candidate) nextLatestByChannel[channel] = candidate.version;
+    else delete nextLatestByChannel[channel];
     const nextState = {
       ...state,
       lastCheckByChannel: { ...(state.lastCheckByChannel ?? {}), [channel]: now },
-      latestByChannel: {
-        ...(state.latestByChannel ?? {}),
-        ...(candidate ? { [channel]: candidate.version } : {}),
-      },
+      latestByChannel: nextLatestByChannel,
     };
     writeUpdateState(root, nextState);
 

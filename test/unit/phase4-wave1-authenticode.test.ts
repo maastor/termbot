@@ -8,6 +8,7 @@ import {
   buildToolInvocation,
   evaluateAuthenticodeStatus,
   parseSignArgs,
+  redactValue,
   runWindowsSign,
 } from '../../scripts/release/sign-windows.mjs';
 
@@ -131,6 +132,105 @@ describe('MT-39 Windows Authenticode pipeline & install.ps1 policy', () => {
     expect(st.cmd).toBe('signtool');
     expect(st.args).toContain('/tr');
     expect(st.args).toContain('/td');
+  });
+
+  it('property: osslsigncode writes temp output in target directory and always cleans up', () => {
+    const nameArb = fc.stringMatching(/^[a-zA-Z0-9_-]{1,16}$/);
+    fc.assert(
+      fc.property(
+        nameArb,
+        nameArb,
+        fc.boolean(),
+        fc.boolean(),
+        fc.stringMatching(/^SIGNED-[a-zA-Z0-9]{4,12}$/),
+        (subDir, fileBase, shouldFail, writesPartialOut, signedTag) => {
+          const base = fs.mkdtempSync(path.join(os.tmpdir(), 'win-samedir-'));
+          try {
+            const targetDir = path.join(base, subDir);
+            fs.mkdirSync(targetDir, { recursive: true });
+            const exe = path.join(targetDir, `${fileBase}.exe`);
+            fs.writeFileSync(exe, Buffer.concat([Buffer.from([0x4d, 0x5a]), Buffer.from('ORIG')]));
+
+            const res = runWindowsSign(['--file', exe, '--require-signing', '--json'], {
+              platform: 'linux',
+              env: {
+                WINDOWS_CERT_PFX_B64: Buffer.from('fake-pfx').toString('base64'),
+                WINDOWS_CERT_PASSWORD: 'pw',
+              },
+              whichFn: (name) => name === 'osslsigncode',
+              execFn: (_cmd, args) => {
+                const inIdx = args.indexOf('-in');
+                const outIdx = args.indexOf('-out');
+                expect(inIdx).toBeGreaterThan(-1);
+                expect(outIdx).toBeGreaterThan(-1);
+                const inArg = args[inIdx + 1]!;
+                const outArg = args[outIdx + 1]!;
+                expect(path.dirname(outArg)).toBe(path.dirname(inArg));
+                expect(outArg).not.toBe(inArg);
+                if (shouldFail) {
+                  if (writesPartialOut) fs.writeFileSync(outArg, Buffer.from('PARTIAL'));
+                  throw new Error('sign failed');
+                }
+                fs.writeFileSync(outArg, Buffer.concat([Buffer.from([0x4d, 0x5a]), Buffer.from(signedTag)]));
+              },
+            });
+
+            expect(fs.readdirSync(targetDir)).toEqual([`${fileBase}.exe`]);
+            const content = fs.readFileSync(exe, 'utf8');
+            if (shouldFail) {
+              expect(res.exitCode).toBe(1);
+              expect(content.endsWith('ORIG')).toBe(true);
+            } else {
+              expect(res.exitCode).toBe(0);
+              expect(res.payload.signed).toBe(true);
+              expect(content).toContain(signedTag);
+            }
+          } finally {
+            fs.rmSync(base, { recursive: true, force: true });
+          }
+        },
+      ),
+      { numRuns: 40 },
+    );
+  });
+
+  it('property: recursive redaction safely handles JSON-special secrets and preserves non-string types', () => {
+    const dir = mkTmp('win-json-secret-');
+    const exe = mkPe(dir);
+    const specialSecretArb = fc.tuple(
+      fc.stringMatching(/^[a-zA-Z0-9]{2,8}$/),
+      fc.constantFrom('"', '\\', '":', '\\"'),
+      fc.stringMatching(/^[a-zA-Z0-9]{2,8}$/),
+    ).map(([a, sep, b]) => `${a}${sep}${b}`);
+
+    fc.assert(
+      fc.property(specialSecretArb, (secret) => {
+        const res = runWindowsSign(['--file', exe, '--require-signing', '--json'], {
+          env: {
+            WINDOWS_CERT_PASSWORD: secret,
+            WINDOWS_CERT_PFX_B64: Buffer.from('fake-pfx').toString('base64'),
+          },
+          whichFn: () => true,
+          execFn: () => {
+            throw new Error(`boom secret=${secret}`);
+          },
+        });
+        expect(res.exitCode).toBe(1);
+        expect(res.payload.ok).toBe(false);
+        expect(res.payload.error).not.toContain(secret);
+      }),
+      { numRuns: 40 },
+    );
+
+    const redacted = redactValue(
+      { ok: true, count: 42, nested: ['true', { msg: 'x " secret y', keep: false }] },
+      ['true', '"', 'secret'],
+    );
+    expect(redacted).toEqual({
+      ok: true,
+      count: 42,
+      nested: ['[REDACTED]', { msg: 'x [REDACTED] [REDACTED] y', keep: false }],
+    });
   });
 
   it('install.ps1 enforces Get-AuthenticodeSignature policy and build-binaries.ts runs signing before zip', () => {

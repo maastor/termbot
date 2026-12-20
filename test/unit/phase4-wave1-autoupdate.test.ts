@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CONFIG } from '../../src/config.js';
 import { emptyLocal } from '../../src/localstate.js';
 import { createModel, act } from '../../src/state/update.js';
@@ -15,10 +15,11 @@ import { panelItems } from '../../src/ui/panels.js';
 import { commands } from '../../src/state/commands.js';
 import { view } from '../../src/ui/view.js';
 import { applyStagedUpdate } from '../../src/update/apply.js';
-import { stageBackgroundUpdate } from '../../src/update/background.js';
+import { CHECK_INTERVAL_MS, stageBackgroundUpdate } from '../../src/update/background.js';
 import { compareVersions, keyIdOf, type Feed, type Release, type TrustedKey } from '../../src/update/core.js';
 import { resolveUpdatePolicy, selectCandidateRelease, type InstallKind } from '../../src/update/policy.js';
-import { acquireUpdateLock, readStagedUpdate, readUpdateState, stagingRoot, writeStagedUpdate } from '../../src/update/state.js';
+import { readInstallRecord, runUpdate } from '../../src/update/service.js';
+import { acquireUpdateLock, readStagedUpdate, readUpdateState, stagingRoot, writeStagedUpdate, writeUpdateState } from '../../src/update/state.js';
 
 const tmps: string[] = [];
 function mkTmp(prefix: string): string {
@@ -333,6 +334,8 @@ describe('MT-16 tamper rejection, lockfile, lifecycle & rollback', () => {
     expect(rApply2.status).toBe('rolled-back');
     if (rApply2.status === 'rolled-back') expect(rApply2.failedVersion).toBe('0.4.1');
     expect(readUpdateState(root).failedVersion).toBe('0.4.1');
+    expect(fs.existsSync(path.join(root, 'previous'))).toBe(false);
+    await expect(runUpdate({ root, rollback: true, platform: 'linux', arch: 'x64', server: fakeServer })).rejects.toMatchObject({ code: 'none' });
     expect(fs.readFileSync(path.join(root, 'data', 'maestro.db')).equals(dataBefore)).toBe(true);
 
     // 4. Subsequent stable check skips failedVersion 0.4.1 (no boot loop)
@@ -418,6 +421,195 @@ describe('MT-16 tamper rejection, lockfile, lifecycle & rollback', () => {
     l3!.release();
   });
 
+  it('property: throttled check never returns latest <= current, failedVersion, prerelease on stable, or stale existingStaged', async () => {
+    const verArb = fc.tuple(
+      fc.nat({ max: 2 }),
+      fc.nat({ max: 4 }),
+      fc.nat({ max: 4 }),
+      fc.option(fc.constantFrom('alpha.1', 'rc.1'), { nil: undefined }),
+    ).map(([maj, min, pat, pre]) => (pre ? `${maj}.${min}.${pat}-${pre}` : `${maj}.${min}.${pat}`));
+
+    const throwingFeed: Feed = {
+      describe: 'should-not-be-called',
+      async list() {
+        throw new Error('feed.list() must not be called while throttled');
+      },
+      async download() {
+        throw new Error('feed.download() must not be called while throttled');
+      },
+    };
+
+    const now = 1_700_000_000_000;
+    await fc.assert(
+      fc.asyncProperty(
+        verArb,
+        fc.option(verArb, { nil: undefined }),
+        fc.option(verArb, { nil: undefined }),
+        fc.option(verArb, { nil: undefined }),
+        fc.constantFrom<'stable' | 'latest'>('stable', 'latest'),
+        fc.integer({ min: 0, max: CHECK_INTERVAL_MS - 1 }),
+        async (current, cachedLatest, stagedVersion, failedVersion, channel, elapsedMs) => {
+          const root = fs.mkdtempSync(path.join(os.tmpdir(), 'upd-throttle-'));
+          try {
+            fs.mkdirSync(path.join(root, 'app', 'bin'), { recursive: true });
+            fs.mkdirSync(path.join(root, 'server'), { recursive: true });
+            fs.writeFileSync(path.join(root, 'install.json'), JSON.stringify({ version: current, kind: 'binary', os: 'linux', arch: 'x64' }));
+            writeUpdateState(root, {
+              version: 1,
+              lastCheckByChannel: { [channel]: now - elapsedMs },
+              ...(cachedLatest !== undefined ? { latestByChannel: { [channel]: cachedLatest } } : {}),
+              ...(failedVersion !== undefined ? { failedVersion } : {}),
+            });
+            if (stagedVersion !== undefined) {
+              writeStagedUpdate(root, {
+                schema: 1,
+                version: stagedVersion,
+                tag: `v${stagedVersion}`,
+                channel,
+                dir: stagedVersion,
+                asset: 'termbot-linux-x64.tar.gz',
+                hasServer: false,
+                manifestSha256: '0'.repeat(64),
+                binarySha256: '0'.repeat(64),
+                stagedAt: now - elapsedMs,
+              });
+            }
+
+            const isEligible = (v: string | undefined): v is string =>
+              v !== undefined
+              && compareVersions(v, current) > 0
+              && (!failedVersion || compareVersions(v, failedVersion) !== 0)
+              && (channel === 'latest' || !v.includes('-'));
+
+            const res = await stageBackgroundUpdate({
+              root,
+              policy: { mode: 'apply', channel, shouldCheck: true, shouldStage: true, shouldApply: true },
+              currentVersion: current,
+              feed: throwingFeed,
+              platform: 'linux',
+              arch: 'x64',
+              now,
+            });
+
+            if (isEligible(stagedVersion)) {
+              expect(res).toEqual({ status: 'staged', channel, version: stagedVersion, reused: true });
+              expect(compareVersions(res.version, current)).toBeGreaterThan(0);
+              if (failedVersion) expect(compareVersions(res.version, failedVersion)).not.toBe(0);
+              if (channel === 'stable') expect(res.version).not.toContain('-');
+            } else {
+              expect(res.status).toBe('throttled');
+              if (res.status === 'throttled') {
+                const expectedLatest = isEligible(cachedLatest) ? cachedLatest : undefined;
+                expect(res.latest).toBe(expectedLatest);
+                if (res.latest !== undefined) {
+                  expect(compareVersions(res.latest, current)).toBeGreaterThan(0);
+                  if (failedVersion) expect(compareVersions(res.latest, failedVersion)).not.toBe(0);
+                  if (channel === 'stable') expect(res.latest).not.toContain('-');
+                }
+              }
+            }
+          } finally {
+            fs.rmSync(root, { recursive: true, force: true });
+          }
+        },
+      ),
+      { numRuns: 100 },
+    );
+  });
+
+  it('property: mid-swap failure with pre-existing previous/ restores working current version and leaves data/ untouched', async () => {
+    const key = makeKeyPair();
+    const bundles = new Map<number, ReturnType<typeof makeSignedBundle>>();
+    for (let offset = 0; offset <= 3; offset++) {
+      const stagedVer = `0.4.${offset}`;
+      bundles.set(offset, makeSignedBundle({ version: stagedVer, binScript: `#!/bin/sh\necho "${stagedVer}"\n`, key }));
+    }
+
+    await fc.assert(
+      fc.asyncProperty(
+        fc.constantFrom<'full' | 'half-empty'>('full', 'half-empty'),
+        fc.integer({ min: 1, max: 8 }),
+        fc.integer({ min: 0, max: 3 }),
+        fc.stringMatching(/^data-[a-z0-9]{6,12}$/),
+        async (stalePrevLayout, failAtRename, patchOffset, sentinel) => {
+          const stalePrevVer = '0.1.0';
+          const currentVer = `0.3.${patchOffset}`;
+          const stagedVer = `0.4.${patchOffset}`;
+          const root = fs.mkdtempSync(path.join(os.tmpdir(), 'upd-midswap-'));
+          try {
+            fs.mkdirSync(path.join(root, 'app', 'bin'), { recursive: true });
+            fs.mkdirSync(path.join(root, 'server'), { recursive: true });
+            fs.mkdirSync(path.join(root, 'data'), { recursive: true });
+            fs.writeFileSync(path.join(root, 'app', 'bin', 'termbot'), `#!/bin/sh\necho "${currentVer}"\n`, { mode: 0o755 });
+            fs.writeFileSync(path.join(root, 'server', 'package.json'), JSON.stringify({ name: 'maestro', version: currentVer }));
+            fs.writeFileSync(path.join(root, 'data', 'maestro.db'), sentinel);
+            fs.writeFileSync(path.join(root, 'install.json'), JSON.stringify({ version: currentVer, kind: 'binary', os: 'linux', arch: 'x64', server: { version: currentVer, ref: 'test' } }));
+
+            // Pre-populate stale <root>/previous from an earlier upgrade or rollback
+            const prevDir = path.join(root, 'previous');
+            fs.mkdirSync(prevDir, { recursive: true });
+            fs.writeFileSync(path.join(prevDir, 'install.json'), JSON.stringify({ version: stalePrevVer, kind: 'binary', os: 'linux', arch: 'x64', server: { version: stalePrevVer, ref: 'stale' } }));
+            if (stalePrevLayout === 'full') {
+              fs.mkdirSync(path.join(prevDir, 'app', 'bin'), { recursive: true });
+              fs.mkdirSync(path.join(prevDir, 'server'), { recursive: true });
+              fs.writeFileSync(path.join(prevDir, 'app', 'bin', 'termbot'), `#!/bin/sh\necho "${stalePrevVer}"\n`, { mode: 0o755 });
+              fs.writeFileSync(path.join(prevDir, 'server', 'package.json'), JSON.stringify({ name: 'maestro', version: stalePrevVer }));
+            }
+
+            const stageRes = await stageBackgroundUpdate({
+              root,
+              policy: { mode: 'apply', channel: 'stable', shouldCheck: true, shouldStage: true, shouldApply: true },
+              currentVersion: currentVer,
+              feed: makeMemoryFeed([bundles.get(patchOffset)!]),
+              keys: [key.trusted],
+              platform: 'linux',
+              arch: 'x64',
+              forceCheck: true,
+            });
+            expect(stageRes).toEqual({ status: 'staged', channel: 'stable', version: stagedVer });
+
+            const realRename = fs.renameSync.bind(fs);
+            let calls = 0;
+            const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+              calls++;
+              if (calls === failAtRename) {
+                throw Object.assign(new Error(`simulated EIO at rename #${calls}`), { code: 'EIO' });
+              }
+              return realRename(from, to);
+            });
+            let res;
+            try {
+              res = await applyStagedUpdate({ root, currentVersion: currentVer, platform: 'linux', arch: 'x64', server: fakeServer });
+            } finally {
+              spy.mockRestore();
+            }
+
+            expect(res.status).toBe('rolled-back');
+            if (res.status === 'rolled-back') expect(res.failedVersion).toBe(stagedVer);
+
+            const binContent = fs.readFileSync(path.join(root, 'app', 'bin', 'termbot'), 'utf8');
+            expect(binContent).toContain(currentVer);
+            expect(binContent).not.toContain(stalePrevVer);
+            expect(binContent).not.toContain(stagedVer);
+
+            const srvPkg = JSON.parse(fs.readFileSync(path.join(root, 'server', 'package.json'), 'utf8')) as { version: string };
+            expect(srvPkg.version).toBe(currentVer);
+            expect(readInstallRecord(root)?.version).toBe(currentVer);
+            expect(fs.readFileSync(path.join(root, 'data', 'maestro.db'), 'utf8')).toBe(sentinel);
+            expect(readUpdateState(root).failedVersion).toBe(stagedVer);
+            expect(readStagedUpdate(root)).toBeNull();
+            if (failAtRename >= 7) {
+              expect(fs.existsSync(prevDir)).toBe(false);
+            }
+          } finally {
+            fs.rmSync(root, { recursive: true, force: true });
+          }
+        },
+      ),
+      { numRuns: 30 },
+    );
+  });
+
   it('clears corrupt staged.json metadata without touching live app', async () => {
     const root = makeInstalledRoot('0.3.0');
     writeStagedUpdate(root, {
@@ -478,6 +670,12 @@ describe('MT-16 TUI update status badge and Settings/palette controls', () => {
       const items = panelItems(m);
       expect(items.some((x) => x.key === ':upd-auto')).toBe(true);
       expect(items.some((x) => x.key === ':upd-channel')).toBe(true);
+
+      m.update = { status: 'rolled-back', failedVersion: '0.4.1', reason: 'probe failed' };
+      const rollbackItems = panelItems(m);
+      const updAutoItem = rollbackItems.find((x) => x.key === ':upd-auto');
+      expect(updAutoItem).toBeDefined();
+      expect(updAutoItem!.cols.map((c) => c.text).join('')).toContain('(! rollback)');
     }
 
     const m = createModel({ cfg: { ...DEFAULT_CONFIG }, caps: detectCaps({}), cols: 80, rows: 24, local: emptyLocal(), url: 'http://127.0.0.1:7777', firstRun: false });

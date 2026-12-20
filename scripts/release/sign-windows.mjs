@@ -30,6 +30,19 @@ export function redactSecrets(text, secrets) {
   return out;
 }
 
+export function redactValue(value, secrets) {
+  if (typeof value === 'string') return redactSecrets(value, secrets);
+  if (Array.isArray(value)) return value.map((item) => redactValue(item, secrets));
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = redactValue(v, secrets);
+    }
+    return out;
+  }
+  return value;
+}
+
 export function evaluateAuthenticodeStatus(status, requireAuthenticode) {
   switch (String(status ?? '')) {
     case 'Valid':
@@ -193,10 +206,7 @@ export function runWindowsSign(argv, opts = {}) {
 
   const secrets = [env.WINDOWS_CERT_PASSWORD ?? '', env.WINDOWS_CERT_PFX_B64 ?? ''].filter(Boolean);
   const redact = (s) => redactSecrets(s, secrets);
-  const format = (exitCode, payload) => {
-    const safe = JSON.parse(redact(JSON.stringify(payload)));
-    return { exitCode, payload: safe };
-  };
+  const format = (exitCode, payload) => ({ exitCode, payload: redactValue(payload, secrets) });
 
   const parsed = parseSignArgs(argv, env);
   if (parsed.help) {
@@ -256,7 +266,8 @@ export function runWindowsSign(argv, opts = {}) {
 
     for (const filePath of parsed.files) {
       const mode = parsed.verifyOnly ? 'verify' : 'sign';
-      const outPath = mode === 'sign' && tool === 'osslsigncode' ? path.join(tmpDir, `signed-${path.basename(filePath)}`) : filePath;
+      const usesTempOut = mode === 'sign' && tool === 'osslsigncode';
+      const outPath = usesTempOut ? `${filePath}.signed-${process.pid}` : filePath;
       const inv = buildToolInvocation({
         tool,
         mode,
@@ -273,14 +284,17 @@ export function runWindowsSign(argv, opts = {}) {
         inv.args.splice(inv.args.length - 1, 0, '/p', env.WINDOWS_CERT_PASSWORD);
       }
 
+      if (usesTempOut) fs.rmSync(outPath, { force: true });
       try {
         execFn(inv.cmd, inv.args, { env: childEnv });
-        if (mode === 'sign' && tool === 'osslsigncode') {
+        if (usesTempOut) {
           fs.renameSync(outPath, filePath);
         }
       } catch (e) {
         const errText = redact(e?.stderr?.toString?.() || e?.message || String(e));
         return format(1, { ok: false, signed: false, tool, file: filePath, error: errText });
+      } finally {
+        if (usesTempOut) fs.rmSync(outPath, { force: true });
       }
     }
 

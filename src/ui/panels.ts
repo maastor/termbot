@@ -221,7 +221,9 @@ export function panelItems(m: Model): PanelItem[] {
             ? [{ text: `  (${a ? '^' : '↑'} v${m.update.latest} ready)`, style: { fg: C(t.ok) } }]
             : m.update?.status === 'available' && m.update.latest
               ? [{ text: `  (${a ? '^' : '↑'} v${m.update.latest})`, style: { fg: C(t.accent2) } }]
-              : [{ text: '  (enter to cycle)', style: { fg: C(t.faint) } }]),
+              : m.update?.status === 'rolled-back'
+                ? [{ text: '  (! rollback)', style: { fg: C(t.warn) } }]
+                : [{ text: '  (enter to cycle)', style: { fg: C(t.faint) } }]),
         ],
         detail: '',
       });

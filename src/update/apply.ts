@@ -110,6 +110,7 @@ function restoreFromPrevious(root: string, target: ReturnType<typeof platformTar
       fs.copyFileSync(prevInstallFile, curInstallFile);
     }
     writeShim(root, target, prevAppRel);
+    fs.rmSync(prevDir, { recursive: true, force: true });
     return;
   }
 
@@ -125,6 +126,7 @@ function restoreFromPrevious(root: string, target: ReturnType<typeof platformTar
     fs.copyFileSync(prevInstallFile, curInstallFile);
   }
   writeShim(root, target);
+  fs.rmSync(prevDir, { recursive: true, force: true });
 }
 
 /**
@@ -203,6 +205,7 @@ export async function applyStagedUpdate(opts: ApplyStagedOpts): Promise<ApplySta
 
     let newAppDir = curApp;
     let newAppRel = 'app';
+    let previousCommitted = false;
 
     fs.mkdirSync(prevStage, { recursive: true });
     try {
@@ -228,6 +231,7 @@ export async function applyStagedUpdate(opts: ApplyStagedOpts): Promise<ApplySta
         if (shouldUpdateServer) fs.renameSync(stagedServer, curServer);
       }
       replaceDirAtomic(prevStage, path.join(root, 'previous'));
+      previousCommitted = true;
       writeShim(root, target, newAppRel);
       const serverVer = fs.existsSync(curServer) ? readServerVersion(curServer) : '';
       writeJsonAtomic(curInstallFile, {
@@ -245,12 +249,15 @@ export async function applyStagedUpdate(opts: ApplyStagedOpts): Promise<ApplySta
     } catch (e) {
       const reason = `swap failed: ${(e as Error).message}`;
       try {
-        if (fs.existsSync(path.join(root, 'previous'))) {
+        if (previousCommitted) {
           restoreFromPrevious(root, target, shouldUpdateServer, prevAppRel);
         } else {
           if (fs.existsSync(path.join(prevStage, 'app'))) replaceDirAtomic(path.join(prevStage, 'app'), curApp);
           if (shouldUpdateServer && fs.existsSync(path.join(prevStage, 'server'))) {
             replaceDirAtomic(path.join(prevStage, 'server'), curServer);
+          }
+          if (fs.existsSync(path.join(prevStage, 'install.json'))) {
+            fs.copyFileSync(path.join(prevStage, 'install.json'), curInstallFile);
           }
         }
       } catch { /* best effort */ }
