@@ -39,6 +39,10 @@ What termBot doesn't do yet, or does differently from the web UI. Each has a rea
   Answering a bot's question (`Q`) prefills a normal message rather than calling `answer_agent` directly.
 - **Onboarding extras:** daily brief and template picker inside the first-run onboarding wizard (bot templates
   are available via `n` new bot).
+- **Desktop tray wrapper & Mobile PWA:** Maestro's desktop tray shell (`desktop/`), browser Web Notification API
+  settings, and Mobile PWA (`manifest.webmanifest`, static-only `sw.js`, `offline.html`) are Maestro-only surfaces.
+  termBot keeps terminal bell / OSC 9/777 notifications and remains compatible with Maestro `apiVersion: 1`
+  (`server.compat.json`).
 
 ## Verified baseline
 
