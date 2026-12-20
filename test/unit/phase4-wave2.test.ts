@@ -1,7 +1,8 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../src/api/client.js';
-import type { McpServerView, Room, SidebarState, Skill } from '../../src/api/types.js';
+import type { McpServerView, Room, SidebarInput, SidebarState, Skill, Template } from '../../src/api/types.js';
+import { DEFAULT_SECTION } from '../../src/localstate.js';
 import { key as mkKey } from '../../src/term/input.js';
 import { width } from '../../src/term/width.js';
 import {
@@ -15,7 +16,7 @@ import {
 } from '../../src/state/composer.js';
 import { ed } from '../../src/state/editor.js';
 import { roomsKey } from '../../src/state/rooms.js';
-import { activeComposerPopup, act, onEvent, onHealth, syncSidebarOnConnect, update } from '../../src/state/update.js';
+import { activeComposerPopup, act, loadAll, onEvent, onHealth, syncSidebarOnConnect, update } from '../../src/state/update.js';
 import { THEMES } from '../../src/ui/theme.js';
 import { chatGeom, view } from '../../src/ui/view.js';
 import { agent, fakeCtx, onlineModel, settle } from '../helpers/fixtures.js';
@@ -310,5 +311,270 @@ describe('MT-40 termBot sidebar sync, migration, conflict handling & legacy fall
     await settle(ctxLegacy);
     expect(ctxLegacy.calls.some((c) => c.name === 'putSidebar')).toBe(false);
     expect(mLegacy.local.pins).toEqual([coder.id]);
+  });
+
+  it('property: loadAll loads bot-scoped skills regardless of templates() resolution order and falls back on legacy 404', async () => {
+    const skillNameArb = fc.stringMatching(/^[a-z][a-z0-9-]{1,12}$/);
+    const deferred = <T,>() => {
+      let resolve!: (v: T) => void;
+      let reject!: (e: unknown) => void;
+      const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+      promise.catch(() => {});
+      return { promise, resolve, reject };
+    };
+    const tick = () => new Promise<void>((r) => setTimeout(r, 0));
+
+    await fc.assert(
+      fc.asyncProperty(
+        fc.uniqueArray(skillNameArb, { minLength: 1, maxLength: 4 }),
+        fc.uniqueArray(skillNameArb, { minLength: 1, maxLength: 3 }),
+        fc.constantFrom('templates-first', 'botSkills-first', 'templates-404', 'templates-empty'),
+        fc.constantFrom('pre-open', 'restore-lastOpen'),
+        fc.boolean(),
+        async (botNames, sharedNames, resolveOrder, openMode, legacy404) => {
+          const botList: Skill[] = botNames.map((name, i) => ({
+            name,
+            description: `bot ${name}`,
+            body: '',
+            scope: i === 0 ? 'bot' : 'shared',
+            enabled: i !== 2,
+            overridden: i === 1 && botNames.length > 2,
+          }));
+          const sharedList: Skill[] = sharedNames.map((name) => ({
+            name: `sh-${name}`,
+            description: `shared ${name}`,
+            body: '',
+            scope: 'shared',
+            enabled: true,
+          }));
+          const tpls: Template[] = [{ id: 'tpl-1', name: 'Ops', title: 'Ops', description: '', avatar: '🤖' }];
+
+          const m = openMode === 'pre-open'
+            ? onlineModel([coder, ann], { cols: 120, rows: 36, open: coder.id })
+            : onlineModel([coder, ann], { cols: 120, rows: 36 });
+          if (openMode === 'restore-lastOpen') m.local.lastOpen = coder.id;
+          m.features.identity = false;
+
+          const tplDef = deferred<Template[]>();
+          const botDef = deferred<Skill[]>();
+          const ctx = fakeCtx(() => m, {
+            agents: [coder, ann],
+            approvals: [],
+            tasks: [],
+            agentMessages: { messages: [], unread: {} },
+            health: { ok: true, version: '0.4.0', apiVersion: 1, schemaVersion: 3, uptimeSec: 1, provider: 'mock', model: 'mock', checks: {}, features: [] },
+            templates: () => tplDef.promise,
+            botSkills: () => botDef.promise,
+            skills: () => sharedList,
+          });
+
+          loadAll(m, ctx);
+
+          const settleTemplates = () => {
+            if (resolveOrder === 'templates-404') tplDef.reject(new ApiError(404, 'http_404', 'Not found'));
+            else if (resolveOrder === 'templates-empty') tplDef.resolve([]);
+            else tplDef.resolve(tpls);
+          };
+          const settleBotSkills = () => {
+            if (legacy404) botDef.reject(new ApiError(404, 'http_404', 'Not found'));
+            else botDef.resolve(botList);
+          };
+
+          if (resolveOrder === 'templates-first' || resolveOrder === 'templates-404' || resolveOrder === 'templates-empty') {
+            settleTemplates();
+            await tick();
+            settleBotSkills();
+          } else {
+            settleBotSkills();
+            await tick();
+            settleTemplates();
+          }
+          await settle(ctx);
+
+          const botCalls = ctx.calls.filter((c) => c.name === 'botSkills');
+          const sharedCalls = ctx.calls.filter((c) => c.name === 'skills');
+          expect(botCalls.some((c) => c.args[0] === coder.id)).toBe(true);
+
+          if (!legacy404) {
+            expect(sharedCalls).toHaveLength(0);
+            expect(m.composerSkills[coder.id]).toEqual(botList);
+            m.focus = 'input';
+            m.input = ed('$');
+            const labels = (activeComposerPopup(m)?.items ?? []).map((x) => x.label);
+            for (const sk of botList) {
+              if (sk.enabled !== false && !sk.overridden) expect(labels).toContain(`$${sk.name}`);
+              else expect(labels).not.toContain(`$${sk.name}`);
+            }
+          } else {
+            expect(sharedCalls.length).toBeGreaterThanOrEqual(1);
+            expect(m.composerSkills[coder.id]).toEqual(sharedList);
+          }
+        },
+      ),
+      { numRuns: 40 },
+    );
+  });
+
+  it('property: creating a bot from template with a Section persists via putSidebar and survives agents_changed', async () => {
+    const labelArb = fc.stringMatching(/^[A-Za-z][A-Za-z0-9 -]{1,14}$/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2 && s !== DEFAULT_SECTION);
+
+    await fc.assert(
+      fc.asyncProperty(
+        labelArb,
+        labelArb,
+        fc.uniqueArray(labelArb, { maxLength: 3 }),
+        fc.subarray([coder.id, ann.id]),
+        fc.integer({ min: 1, max: 20 }),
+        fc.boolean(),
+        async (botName, section, existingSections, existingPins, initialRev, alreadyInOrder) => {
+          const tpl: Template = { id: 'tpl-ops', name: 'Ops', title: 'Ops bot', description: 'ops', avatar: '🛠️' };
+          const seedOrder = alreadyInOrder && !existingSections.includes(section)
+            ? [...existingSections, section]
+            : [...existingSections];
+          const seedSections: Record<string, string> = {};
+          if (existingSections.length > 0) seedSections[ann.id] = existingSections[0];
+          const seedPrimary = existingPins.length > 0 ? existingPins[0] : null;
+
+          const m = onlineModel([coder, ann], { cols: 120, rows: 36, open: coder.id });
+          m.features.identity = true;
+          m.features.sidebarSync = true;
+          m.sidebarRevision = initialRev;
+          m.local.sidebarMigrated = true;
+          m.local.pins = [...existingPins];
+          m.local.primary = seedPrimary;
+          m.local.sections = { ...seedSections };
+          m.local.sectionOrder = [...seedOrder];
+          m.templates = [tpl];
+
+          const serverAgents = [coder, ann];
+          const serverSidebar: SidebarState = {
+            pins: [...existingPins],
+            primary: seedPrimary,
+            sections: { ...seedSections },
+            sectionOrder: [...seedOrder],
+            revision: initialRev,
+            updatedAt: 100,
+          };
+          const saved = agent(botName);
+
+          const ctx = fakeCtx(() => m, {
+            agents: () => [...serverAgents],
+            createFromTemplate: () => {
+              if (!serverAgents.some((a) => a.id === saved.id)) serverAgents.push(saved);
+              return saved;
+            },
+            putSidebar: (body: SidebarInput & { baseRevision: number }) => {
+              expect(body.baseRevision).toBe(serverSidebar.revision);
+              serverSidebar.pins = [...body.pins];
+              serverSidebar.primary = body.primary;
+              serverSidebar.sections = { ...body.sections };
+              serverSidebar.sectionOrder = [...body.sectionOrder];
+              serverSidebar.revision += 1;
+              return { ...serverSidebar, pins: [...serverSidebar.pins], sections: { ...serverSidebar.sections }, sectionOrder: [...serverSidebar.sectionOrder] };
+            },
+            sidebar: () => ({ ...serverSidebar, pins: [...serverSidebar.pins], sections: { ...serverSidebar.sections }, sectionOrder: [...serverSidebar.sectionOrder] }),
+          });
+
+          act(m, 'new-agent', ctx);
+          const picker = m.overlays.pop() as { kind: 'picker'; pick: (v: string) => void };
+          expect(picker.kind).toBe('picker');
+          picker.pick(tpl.id);
+          const f = m.overlays[m.overlays.length - 1] as { kind: 'form'; submit: (v: Record<string, string>) => void };
+          expect(f.kind).toBe('form');
+          f.submit({ name: botName, section });
+          await settle(ctx);
+
+          const putCalls = ctx.calls.filter((c) => c.name === 'putSidebar');
+          expect(putCalls).toHaveLength(1);
+          const payload = putCalls[0].args[0] as SidebarInput & { baseRevision: number };
+          expect(payload.baseRevision).toBe(initialRev);
+          expect(payload.sections[saved.id]).toBe(section);
+          for (const [k, v] of Object.entries(seedSections)) expect(payload.sections[k]).toBe(v);
+          expect(payload.sectionOrder.filter((s) => s === section)).toHaveLength(1);
+          expect(payload.pins).toEqual(existingPins);
+          expect(payload.primary).toBe(seedPrimary);
+
+          onEvent(m, { type: 'agents_changed' }, ctx);
+          await settle(ctx);
+
+          expect(m.local.sections[saved.id]).toBe(section);
+          expect(m.local.sectionOrder.filter((s) => s === section)).toHaveLength(1);
+          expect(m.sidebarRevision).toBe(initialRev + 1);
+          expect(m.local.pins).toEqual(existingPins);
+        },
+      ),
+      { numRuns: 30 },
+    );
+
+    for (const emptySec of ['', DEFAULT_SECTION]) {
+      const m = onlineModel([coder, ann], { cols: 120, rows: 36, open: coder.id });
+      m.features.identity = true;
+      m.features.sidebarSync = true;
+      m.sidebarRevision = 3;
+      m.local.sidebarMigrated = true;
+      const tpl: Template = { id: 'tpl-ops', name: 'Ops', title: 'Ops bot', description: 'ops', avatar: '🛠️' };
+      m.templates = [tpl];
+      const saved = agent(`Empty-${emptySec || 'blank'}`);
+      const ctx = fakeCtx(() => m, {
+        createFromTemplate: () => saved,
+        putSidebar: () => { throw new Error('should not be called'); },
+      });
+      act(m, 'new-agent', ctx);
+      const picker = m.overlays.pop() as { kind: 'picker'; pick: (v: string) => void };
+      picker.pick(tpl.id);
+      const f = m.overlays[m.overlays.length - 1] as { kind: 'form'; submit: (v: Record<string, string>) => void };
+      f.submit({ name: saved.name, section: emptySec });
+      await settle(ctx);
+      expect(ctx.calls.filter((c) => c.name === 'putSidebar')).toHaveLength(0);
+      expect(m.local.sections[saved.id]).toBeUndefined();
+    }
+  });
+
+  it('property: buildComposerPopupItems strips control and bidi chars from insertText across all triggers', () => {
+    const ctrlRe = /[\x00-\x1f\x7f-\x9f\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
+    const evilArb = fc.constantFrom(
+      '\x1b[31mRED\x1b[0m',
+      '\x1b]52;c;YWJj\x07evil',
+      'bad\u202Ename\x00\nline2',
+      'ok\x9b32m\u2066name',
+    );
+    const triggers = [
+      { kind: 'mention' as const, start: 0, end: 1, query: '' },
+      { kind: 'slash' as const, start: 0, end: 1, query: '' },
+      { kind: 'skill' as const, start: 0, end: 1, query: '' },
+      { kind: 'mcp' as const, start: 0, end: 5, query: '' },
+    ];
+    fc.assert(
+      fc.property(evilArb, (evil) => {
+        const evilBot = agent(`Bot-${evil}`, { title: `desc ${evil}` });
+        const skills: Skill[] = [{ name: `sk-${evil}`, description: `d ${evil}`, body: '', scope: 'bot', enabled: true }];
+        const mcpServers: McpServerView[] = [{
+          id: 'm1',
+          name: `srv-${evil}`,
+          enabled: true,
+          status: { state: 'ready' },
+          tools: [{ name: `tool-${evil}`, description: `td ${evil}`, enabled: true, present: true }],
+        }];
+        for (const trig of triggers) {
+          const items = buildComposerPopupItems(trig, {
+            agents: [evilBot],
+            roomMemberIds: [evilBot.id],
+            skills,
+            mcpServers,
+            commands: termbotSlashCommands({ parallelTasks: true, multipleChats: true }),
+          });
+          expect(items.length).toBeGreaterThan(0);
+          for (const item of items) {
+            expect(item.insertText).not.toMatch(ctrlRe);
+            if (item.kind !== 'cmd') expect(item.insertText).toBe(`${item.label} `);
+            const applied = applyComposerCompletion(trig.kind === 'mcp' ? '@mcp:' : 'x', trig, item.insertText);
+            expect(applied.text).not.toMatch(ctrlRe);
+          }
+        }
+      }),
+      { numRuns: 60 },
+    );
   });
 });

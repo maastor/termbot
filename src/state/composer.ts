@@ -369,7 +369,7 @@ export function buildComposerPopupItems(
           description: sanitizeInline(a.title ?? ''),
           badge: memberSet && inRoom ? 'member' : undefined,
           usage: `Use: @${safeName} <message>`,
-          insertText: `@${a.name} `,
+          insertText: `@${safeName} `,
           color: validateHexColor(a.color),
         },
       });
@@ -415,7 +415,7 @@ export function buildComposerPopupItems(
             description: sanitizeInline(sk.description ?? ''),
             badge: sk.scope === 'bot' ? 'bot' : 'shared',
             usage: `Use: /${safeName} <goal>`,
-            insertText: `/${sk.name} `,
+            insertText: `/${safeName} `,
           },
         });
       }
@@ -439,7 +439,7 @@ export function buildComposerPopupItems(
           description: sanitizeInline(sk.description ?? ''),
           badge: sk.scope === 'bot' ? 'bot' : 'shared',
           usage: `Use: $${safeName} <goal>`,
-          insertText: `$${sk.name} `,
+          insertText: `$${safeName} `,
         },
       });
     }
@@ -480,7 +480,7 @@ function pushMcpItems(
           description: `${(srv.tools ?? []).filter((t) => t.enabled !== false && t.present !== false).length} tools`,
           badge: `${state}${srv.defaultPolicy ? ` · ${sanitizeInline(srv.defaultPolicy)}` : ''}`,
           usage: `MCP · ${safeSrvName} (${state}${srv.defaultPolicy ? `, policy: ${sanitizeInline(srv.defaultPolicy)}` : ''})`,
-          insertText: `@mcp:${srv.name} `,
+          insertText: `@mcp:${safeSrvName} `,
         },
       });
     }
@@ -502,7 +502,7 @@ function pushMcpItems(
           description: sanitizeInline(tool.description ?? ''),
           badge: `${state} · ${policy}`,
           usage: `MCP · ${safeSrvName} · ${sanitizeInline(tool.exposedName ?? tool.name)} (policy: ${policy})`,
-          insertText: `@mcp:${toolKey} `,
+          insertText: `@mcp:${safeToolKey} `,
         },
       });
     }

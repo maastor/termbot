@@ -216,15 +216,20 @@ export function persistSidebarChange(m: Model, next: SidebarInput, ctx: Ctx) {
   });
 }
 
-function loadComposerSkills(m: Model, id: string, ctx: Ctx) {
-  const req = m.features.identity && typeof ctx.api.botSkills === 'function' ? ctx.api.botSkills(id) : ctx.api.skills?.();
-  if (!req) return;
-  run(ctx, req, (m, list) => {
+function loadComposerSkills(_m: Model, id: string, ctx: Ctx) {
+  if (typeof ctx.api.botSkills === 'function') {
+    run(ctx, ctx.api.botSkills(id), (m, list) => {
+      m.composerSkills[id] = asList(list);
+    }, () => {
+      if (typeof ctx.api.skills !== 'function') return;
+      run(ctx, ctx.api.skills(), (m, list) => { m.composerSkills[id] = asList(list); }, () => {});
+    });
+    return;
+  }
+  if (typeof ctx.api.skills !== 'function') return;
+  run(ctx, ctx.api.skills(), (m, list) => {
     m.composerSkills[id] = asList(list);
-  }, (m) => {
-    if (!m.features.identity || typeof ctx.api.skills !== 'function') return;
-    run(ctx, ctx.api.skills(), (m, list) => { m.composerSkills[id] = asList(list); }, () => {});
-  });
+  }, () => {});
 }
 
 function loadComposerMcp(_m: Model, id: string, ctx: Ctx) {
@@ -1941,8 +1946,13 @@ function newBot(m: Model, ctx: Ctx) {
       m.overlays.pop();
       const section = v.section.trim();
       run(ctx, ctx.api.createFromTemplate(t.id, name), (m, saved) => {
-        if (section && section !== DEFAULT_SECTION) m.local.sections[saved.id] = section;
         if (!m.agents.some((x) => x.id === saved.id)) m.agents.push(saved);
+        if (section && section !== DEFAULT_SECTION) {
+          const nextSidebar = snapshotSidebarLocal(m.local);
+          nextSidebar.sections[saved.id] = section;
+          if (!nextSidebar.sectionOrder.includes(section)) nextSidebar.sectionOrder.push(section);
+          persistSidebarChange(m, nextSidebar, ctx);
+        }
         m.botCursor = saved.id; openAgent(m, saved.id, ctx); toast(m, `Created ${saved.name} from ${t.name}`, 'ok');
         ctx.persist();
       });
