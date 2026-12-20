@@ -4,7 +4,8 @@ import { ApiError } from '../api/client.js';
 import { negotiateCapabilities } from '../api/capabilities.js';
 import { VERSION } from '../version.js';
 import type { StreamStatus } from '../api/events.js';
-import { MEMORY_TYPES, type Agent, type AppEvent, type Hello, type IdentityFile, type MemoryType, type Message } from '../api/types.js';
+import { MEMORY_TYPES, type Agent, type AppEvent, type Hello, type IdentityFile, type McpServerView, type MemoryType, type Message, type SidebarInput, type SidebarState } from '../api/types.js';
+import { applyComposerCompletion, buildComposerPopupItems, detectComposerTrigger, termbotSlashCommands, type ComposerPopupItem, type ComposerTrigger } from './composer.js';
 import type { Config, ThemeName } from '../config.js';
 import { DEFAULT_SECTION, HISTORY_MAX, type ServerLocal } from '../localstate.js';
 import { key as mkKey, printable, type InputEvent, type Key } from '../term/input.js';
@@ -84,7 +85,7 @@ export function createModel(o: InitOpts): Model {
     openId: null, view: 'chat', threads: {}, chat: {}, input: ed(), drafts: {}, histIdx: null, histDraft: '', attachments: [],
     panels: { idx: 0, loading: false, filesPath: '.', scroll: 0, memType: 'all', memScope: 'all' }, attachPane: false, overlays: [], toast: null, quitArmedAt: 0, termFocused: true,
     takeovers: [], dismissedTakeovers: new Set(), browserSessions: {}, browser: null, termInfo: { cell: null, pixelMouse: false, da1: null },
-    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false, multipleChats: false, parallelTasks: false, scheduledBackups: false }, chats: {}, chatTasks: {}, routes: {}, lastBootId: null, templates: [], runSettings: {}, contextUsage: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], roomUnread: {}, roomSeeded: new Set(), pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
+    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false, multipleChats: false, parallelTasks: false, scheduledBackups: false, sidebarSync: false }, sidebarRevision: 0, composerSkills: {}, composerMcp: {}, composerPopup: { idx: 0, dismissed: null }, chats: {}, chatTasks: {}, routes: {}, lastBootId: null, templates: [], runSettings: {}, contextUsage: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], roomUnread: {}, roomSeeded: new Set(), pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
   } as Model;
 }
 
@@ -127,8 +128,134 @@ export function onHealth(m: Model, h: unknown, ctx: Ctx): boolean {
   m.features.multipleChats = advertisesFeature(h, MULTIPLE_CHATS_FLAG);
   m.features.parallelTasks = advertisesFeature(h, PARALLEL_TASKS_FLAG);
   m.features.scheduledBackups = advertisesFeature(h, 'scheduled-backups');
+  m.features.sidebarSync = advertisesFeature(h, 'sidebar-sync');
   ctx.log.info('server', { version: h.version, apiVersion: compat.apiVersion, schema: h.schemaVersion });
   return true;
+}
+
+function isValidSidebarState(x: unknown): x is SidebarState {
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return false;
+  const s = x as Partial<SidebarState>;
+  return Array.isArray(s.pins)
+    && (s.primary === null || typeof s.primary === 'string')
+    && !!s.sections && typeof s.sections === 'object' && !Array.isArray(s.sections)
+    && Array.isArray(s.sectionOrder)
+    && typeof s.revision === 'number';
+}
+
+function hasLocalSidebarPrefs(l: ServerLocal): boolean {
+  return l.pins.length > 0 || l.primary !== null || Object.keys(l.sections).length > 0 || l.sectionOrder.length > 0;
+}
+
+function snapshotSidebarLocal(l: ServerLocal): SidebarInput {
+  return {
+    pins: [...l.pins],
+    primary: l.primary,
+    sections: { ...l.sections },
+    sectionOrder: [...l.sectionOrder],
+  };
+}
+
+function applySidebarState(m: Model, s: SidebarState, ctx: Ctx) {
+  m.local.pins = [...s.pins];
+  m.local.primary = s.primary;
+  m.local.sections = { ...s.sections };
+  m.local.sectionOrder = [...s.sectionOrder];
+  m.sidebarRevision = s.revision;
+  ctx.persist();
+}
+
+export function syncSidebarOnConnect(m: Model, ctx: Ctx) {
+  if (!m.features.sidebarSync || typeof ctx.api.sidebar !== 'function') return;
+  run(ctx, ctx.api.sidebar(), (m, serverState) => {
+    if (!isValidSidebarState(serverState)) return;
+    if (serverState.revision === 0 && !m.local.sidebarMigrated && hasLocalSidebarPrefs(m.local)) {
+      const payload = snapshotSidebarLocal(m.local);
+      run(ctx, ctx.api.migrateSidebar(payload), (m, res) => {
+        if (isValidSidebarState(res?.sidebar)) {
+          m.local.sidebarMigrated = true;
+          applySidebarState(m, res.sidebar, ctx);
+        }
+      }, () => { /* leave sidebarMigrated unset to retry on next connect */ });
+      return;
+    }
+    m.local.sidebarMigrated = true;
+    applySidebarState(m, serverState, ctx);
+  }, (m, e) => {
+    if (e instanceof ApiError && (e.status === 404 || e.status === 405)) {
+      m.features.sidebarSync = false;
+    }
+  });
+}
+
+export function persistSidebarChange(m: Model, next: SidebarInput, ctx: Ctx) {
+  const prev = snapshotSidebarLocal(m.local);
+  const prevRev = m.sidebarRevision;
+  m.local.pins = [...next.pins];
+  m.local.primary = next.primary;
+  m.local.sections = { ...next.sections };
+  m.local.sectionOrder = [...next.sectionOrder];
+  ctx.persist();
+  if (!m.features.sidebarSync || typeof ctx.api.putSidebar !== 'function') return;
+  run(ctx, ctx.api.putSidebar({ ...next, baseRevision: prevRev }), (m, saved) => {
+    if (isValidSidebarState(saved)) applySidebarState(m, saved, ctx);
+  }, (m, e) => {
+    const conflictSidebar = e instanceof ApiError && e.status === 409 ? (e.body as { sidebar?: unknown } | undefined)?.sidebar : undefined;
+    if (isValidSidebarState(conflictSidebar)) {
+      applySidebarState(m, conflictSidebar, ctx);
+      toast(m, 'Sidebar updated from another client.', 'info');
+      return;
+    }
+    m.local.pins = prev.pins;
+    m.local.primary = prev.primary;
+    m.local.sections = prev.sections;
+    m.local.sectionOrder = prev.sectionOrder;
+    m.sidebarRevision = prevRev;
+    ctx.persist();
+    toast(m, `Couldn't save sidebar: ${errText(e)}`, 'error');
+  });
+}
+
+function loadComposerSkills(m: Model, id: string, ctx: Ctx) {
+  const req = m.features.identity && typeof ctx.api.botSkills === 'function' ? ctx.api.botSkills(id) : ctx.api.skills?.();
+  if (!req) return;
+  run(ctx, req, (m, list) => {
+    m.composerSkills[id] = asList(list);
+  }, (m) => {
+    if (!m.features.identity || typeof ctx.api.skills !== 'function') return;
+    run(ctx, ctx.api.skills(), (m, list) => { m.composerSkills[id] = asList(list); }, () => {});
+  });
+}
+
+function loadComposerMcp(_m: Model, id: string, ctx: Ctx) {
+  if (typeof ctx.api.mcpServers !== 'function') return;
+  run(ctx, ctx.api.mcpServers(id), (m, list) => {
+    m.composerMcp[id] = Array.isArray(list) ? (list as McpServerView[]) : [];
+  }, () => {});
+}
+
+export function activeComposerPopup(
+  m: Model,
+): { trigger: ComposerTrigger; items: ComposerPopupItem[]; idx: number } | null {
+  if (!m.openId || m.view !== 'chat' || m.focus !== 'input') return null;
+  if (pendingForOpen(m) || pendingSecretForOpen(m) || takeoverForOpen(m)) return null;
+  const trigger = detectComposerTrigger(m.input.text, m.input.cursor, m.agents);
+  if (!trigger) return null;
+  const dis = m.composerPopup.dismissed;
+  if (dis && dis.start === trigger.start && dis.kind === trigger.kind) return null;
+  const items = buildComposerPopupItems(trigger, {
+    agents: m.agents,
+    skills: m.composerSkills[m.openId] ?? [],
+    mcpServers: m.composerMcp[m.openId] ?? [],
+    commands: termbotSlashCommands({ multipleChats: m.features.multipleChats, parallelTasks: m.features.parallelTasks }),
+    maxItems: 50,
+  });
+  if (!items.length) return null;
+  return {
+    trigger,
+    items,
+    idx: Math.max(0, Math.min(m.composerPopup.idx, items.length - 1)),
+  };
 }
 
 export function loadAll(m: Model, ctx: Ctx) {
@@ -142,9 +269,23 @@ export function loadAll(m: Model, ctx: Ctx) {
   checkOnboarding(m, ctx);
   // bot identity (typed memory, scoped skills, templates) is a newer server feature: detect it, never assume it
   run(ctx, ctx.api.templates(), (m, t) => { m.templates = asList(t); m.features.identity = m.templates.length > 0; }, (m) => { m.templates = []; m.features.identity = false; });
-  // browser takeover, messaging, approvals, multiple chats, and parallel tasks: advertised in /api/health `features`
-  run(ctx, ctx.api.health(), (m, h) => { if (isMaestroHealth(h)) m.conn.health = h; detect(m, ctx); detectMessaging(m, ctx); detectApprovals(m, ctx); detectChatsAndTasks(m, ctx); }, (m) => { detect(m, ctx); detectMessaging(m, ctx); detectApprovals(m, ctx); detectChatsAndTasks(m, ctx); });
-  if (m.openId) loadThread(m, m.openId, ctx);
+  // browser takeover, messaging, approvals, multiple chats, parallel tasks, and sidebar sync: advertised in /api/health `features`
+  run(ctx, ctx.api.health(), (m, h) => {
+    if (isMaestroHealth(h)) {
+      m.conn.health = h;
+      m.features.sidebarSync = advertisesFeature(h, 'sidebar-sync');
+    }
+    detect(m, ctx); detectMessaging(m, ctx); detectApprovals(m, ctx); detectChatsAndTasks(m, ctx);
+    if (m.features.sidebarSync) syncSidebarOnConnect(m, ctx);
+  }, (m) => {
+    detect(m, ctx); detectMessaging(m, ctx); detectApprovals(m, ctx); detectChatsAndTasks(m, ctx);
+    if (m.features.sidebarSync) syncSidebarOnConnect(m, ctx);
+  });
+  if (m.openId) {
+    loadThread(m, m.openId, ctx);
+    loadComposerSkills(m, m.openId, ctx);
+    loadComposerMcp(m, m.openId, ctx);
+  }
   if (m.view !== 'chat') loadPanel(m, ctx);
 }
 
@@ -468,8 +609,26 @@ export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
     case 'routine': case 'routine_run': if (m.view === 'routines') loadPanel(m, ctx); break;
     case 'memory_changed': if (m.view === 'memory') loadPanel(m, ctx); break;
     case 'identity_changed': if (m.view === 'identity' && (!e.agentId || e.agentId === m.openId)) loadPanel(m, ctx); break;
-    case 'skills_changed': if (m.view === 'skills' && (!e.agentId || e.agentId === m.openId)) loadPanel(m, ctx); break;
-    case 'agents_changed': run(ctx, ctx.api.agents(), (m, a) => setAgents(m, a, ctx)); break;
+    case 'skills_changed':
+      if (m.view === 'skills' && (!e.agentId || e.agentId === m.openId)) loadPanel(m, ctx);
+      if (m.openId && (!e.agentId || e.agentId === m.openId)) loadComposerSkills(m, m.openId, ctx);
+      break;
+    case 'mcp_changed': case 'mcp_server':
+      if (m.openId) loadComposerMcp(m, m.openId, ctx);
+      break;
+    case 'sidebar_changed':
+      if (isValidSidebarState((e as { sidebar?: unknown }).sidebar)) {
+        applySidebarState(m, (e as { sidebar: SidebarState }).sidebar, ctx);
+      } else if (m.features.sidebarSync) {
+        syncSidebarOnConnect(m, ctx);
+      }
+      break;
+    case 'agents_changed':
+      run(ctx, ctx.api.agents(), (m, a) => {
+        setAgents(m, a, ctx);
+        if (m.features.sidebarSync) syncSidebarOnConnect(m, ctx);
+      });
+      break;
     case 'agent_message.created': case 'agent_message.updated': {
       const r = e.agentMessage;
       if (!r) break;
@@ -520,7 +679,7 @@ export function openAgent(m: Model, id: string, ctx: Ctx, focusInput = true) {
   const cid = selectedChatId(m, id);
   const nextTh = threadForChat(id, cid);
   if (prevTh && prevTh !== nextTh) m.drafts[prevTh] = m.input.text;
-  if (prevTh !== nextTh) { m.input = ed(m.drafts[nextTh] ?? ''); m.histIdx = null; m.attachments = []; }
+  if (prevTh !== nextTh) { m.input = ed(m.drafts[nextTh] ?? ''); m.histIdx = null; m.attachments = []; m.composerPopup = { idx: 0, dismissed: null }; }
   m.openId = id;
   m.botCursor = id;
   m.view = 'chat';
@@ -530,6 +689,8 @@ export function openAgent(m: Model, id: string, ctx: Ctx, focusInput = true) {
   if (!m.threads[nextTh]?.loaded) loadThread(m, id, ctx, cid);
   if (m.features.parallelTasks) loadThreadTasks(m, id, cid, ctx);
   if (m.features.multipleChats || !m.runSettings[id]?.loaded) loadRun(m, id, ctx);
+  loadComposerSkills(m, id, ctx);
+  loadComposerMcp(m, id, ctx);
   loadPolicy(m, ctx, id);
   refreshPeer(m, ctx, id);
   chatOf(m, nextTh).scroll = 0;
@@ -719,6 +880,8 @@ function send(m: Model, ctx: Ctx, text?: string) {
   });
 }
 
+const KNOWN_SLASH_CMDS = new Set(['/clear', '/retry', '/copy', '/chat', '/chats', '/tasks', '/stop', '/cancel', '/steer', '/task', '/help', '/theme', '/attach']);
+
 function slash(m: Model, s: string, ctx: Ctx): boolean {
   const [cmd, ...rest] = s.trim().split(/\s+/);
   const arg = rest.join(' ');
@@ -800,9 +963,20 @@ function agentForm(m: Model, ctx: Ctx, a?: Agent) {
     const body = { name, title: v.title.trim(), avatar: v.avatar.trim(), systemPrompt: v.systemPrompt };
     const section = v.section.trim();
     run(ctx, a ? ctx.api.updateAgent(a.id, body) : ctx.api.createAgent({ ...body, description: '' }), (m, saved) => {
-      if (section && section !== DEFAULT_SECTION) m.local.sections[saved.id] = section; else delete m.local.sections[saved.id];
+      const prevSection = m.local.sections[saved.id] ?? '';
+      const nextSection = section && section !== DEFAULT_SECTION ? section : '';
       const i = m.agents.findIndex((x) => x.id === saved.id);
       if (i >= 0) m.agents[i] = { ...m.agents[i], ...saved }; else m.agents.push(saved);
+      if (nextSection !== prevSection) {
+        const nextSidebar = snapshotSidebarLocal(m.local);
+        if (nextSection) {
+          nextSidebar.sections[saved.id] = nextSection;
+          if (!nextSidebar.sectionOrder.includes(nextSection)) nextSidebar.sectionOrder.push(nextSection);
+        } else {
+          delete nextSidebar.sections[saved.id];
+        }
+        persistSidebarChange(m, nextSidebar, ctx);
+      }
       if (!a) { m.botCursor = saved.id; openAgent(m, saved.id, ctx); toast(m, `Created ${saved.name}`, 'ok'); } else toast(m, 'Saved.', 'ok');
       ctx.persist();
     });
@@ -820,10 +994,12 @@ function pickSection(m: Model, a: Agent, ctx: Ctx) {
   } });
 }
 function setSection(m: Model, a: Agent, s: string, ctx: Ctx) {
-  if (!s || s === DEFAULT_SECTION) delete m.local.sections[a.id]; else m.local.sections[a.id] = s;
-  if (s && !m.local.sectionOrder.includes(s) && s !== DEFAULT_SECTION) m.local.sectionOrder.push(s);
-  m.local.pins = m.local.pins.filter((x) => x !== a.id);
-  ctx.persist();
+  const next = snapshotSidebarLocal(m.local);
+  if (!s || s === DEFAULT_SECTION) delete next.sections[a.id]; else next.sections[a.id] = s;
+  if (s && !next.sectionOrder.includes(s) && s !== DEFAULT_SECTION) next.sectionOrder.push(s);
+  next.pins = next.pins.filter((x) => x !== a.id);
+  if (next.primary === a.id) next.primary = null;
+  persistSidebarChange(m, next, ctx);
   toast(m, `${a.name} → ${s || DEFAULT_SECTION}`, 'ok');
 }
 
@@ -1243,16 +1419,24 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
       });
     }, true); return;
     case 'pin': if (agent) {
-      const l = m.local;
-      if (l.pins.includes(agent.id)) { l.pins = l.pins.filter((x) => x !== agent.id); toast(m, `Unpinned ${agent.name}`, 'info'); }
-      else { l.pins.push(agent.id); toast(m, `Pinned ${agent.name}`, 'ok'); }
-      ctx.persist(); ensureBotVisible(m);
+      const next = snapshotSidebarLocal(m.local);
+      if (next.pins.includes(agent.id)) {
+        next.pins = next.pins.filter((x) => x !== agent.id);
+        if (next.primary === agent.id) next.primary = null;
+        toast(m, `Unpinned ${agent.name}`, 'info');
+      } else {
+        next.pins.push(agent.id);
+        toast(m, `Pinned ${agent.name}`, 'ok');
+      }
+      persistSidebarChange(m, next, ctx);
+      ensureBotVisible(m);
     } return;
     case 'primary': if (agent) {
-      m.local.primary = m.local.primary === agent.id ? null : agent.id;
-      if (m.local.primary && !m.local.pins.includes(agent.id)) m.local.pins.unshift(agent.id);
-      ctx.persist();
-      toast(m, m.local.primary ? `${agent.name} is your primary bot ★` : 'No primary bot.', 'ok');
+      const next = snapshotSidebarLocal(m.local);
+      next.primary = next.primary === agent.id ? null : agent.id;
+      if (next.primary) next.pins = [agent.id, ...next.pins.filter((x) => x !== agent.id)];
+      persistSidebarChange(m, next, ctx);
+      toast(m, next.primary ? `${agent.name} is your primary bot ★` : 'No primary bot.', 'ok');
     } return;
     case 'section': if (agent) pickSection(m, agent, ctx); return;
     case 'retry': {
@@ -1382,6 +1566,7 @@ function paste(m: Model, text: string) {
   m.focus = 'input';
   m.view = 'chat';
   m.input = insert(m.input, text);
+  m.composerPopup = { idx: 0, dismissed: null };
 }
 
 const DOUBLE_CLICK_MS = 400;
@@ -1552,6 +1737,34 @@ function key(m: Model, k: Key, ctx: Ctx) {
   if (m.overlays.length) return overlayKey(m, k, ctx);
   if (m.filter.active) return filterKey(m, k, ctx);
   const ctxName = keyCtx(m);
+  if (ctxName === 'input') {
+    const pop = activeComposerPopup(m);
+    if (pop) {
+      if (k.id === 'up' || k.id === 'ctrl+p') {
+        m.composerPopup = { idx: (pop.idx - 1 + pop.items.length) % pop.items.length, dismissed: null };
+        return;
+      }
+      if (k.id === 'down' || k.id === 'ctrl+n') {
+        m.composerPopup = { idx: (pop.idx + 1) % pop.items.length, dismissed: null };
+        return;
+      }
+      const exactSlash = k.id === 'enter'
+        && pop.trigger.kind === 'slash'
+        && KNOWN_SLASH_CMDS.has(m.input.text.trim().toLowerCase());
+      if ((k.id === 'tab' || k.id === 'enter') && !exactSlash) {
+        const applied = applyComposerCompletion(m.input.text, pop.trigger, pop.items[pop.idx].insertText);
+        m.input = ed(applied.text);
+        m.input.cursor = applied.cursor;
+        m.composerPopup = { idx: 0, dismissed: null };
+        m.histIdx = null;
+        return;
+      }
+      if (k.id === 'escape') {
+        m.composerPopup = { idx: 0, dismissed: { start: pop.trigger.start, kind: pop.trigger.kind } };
+        return;
+      }
+    }
+  }
   const typing = ctxName === 'input' || ctxName === 'approval' || ctxName === 'takeover' || ctxName === 'secret';
   const globalA = lookup('global', k.id);
   if (globalA && !(typing && k.id === 'tab' && false)) return act(m, globalA, ctx);
@@ -1673,7 +1886,14 @@ function inputKey(m: Model, k: Key, a: Action | null, ctx: Ctx) {
   // already at the end of the text, so it never fights normal line editing.
   if ((k.id === 'end' || k.id === 'ctrl+end') && (k.id === 'ctrl+end' || m.input.cursor === m.input.text.length)) return chatAction(m, 'bottom', ctx);
   const e = editKey(m.input, k.id, k.text, true);
-  if (e) { m.input = e; m.histIdx = null; }
+  if (e) {
+    m.input = e;
+    m.histIdx = null;
+    const nextTrig = detectComposerTrigger(e.text, e.cursor, m.agents);
+    const dis = m.composerPopup.dismissed;
+    const keepDis = dis && nextTrig && dis.start === nextTrig.start && dis.kind === nextTrig.kind ? dis : null;
+    m.composerPopup = { idx: 0, dismissed: keepDis };
+  }
 }
 
 function history(m: Model, dir: -1 | 1) {

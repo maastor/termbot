@@ -1,6 +1,6 @@
 import { Frame, type Rect } from '../term/frame.js';
 import type { Line, Style } from '../term/style.js';
-import { sanitize, truncate, width } from '../term/width.js';
+import { sanitize, sanitizeInline, truncate, width } from '../term/width.js';
 import { filteredCommands } from '../state/commands.js';
 import { SETTINGS_SCREENS } from '../state/apikeys.js';
 import { KEYMAP, NOT_TYPING, type KeyCtx } from '../state/keymap.js';
@@ -22,6 +22,8 @@ import { qrLines } from './browser.js';
 import { security } from '../browser/protocol.js';
 import { HIT_Z } from './hits.js';
 import { clipLine, lineWidth, wrap } from './wrap.js';
+import { computePopupRect, themeSafeMentionColor, wrapStyledInput, type ComposerPopupItem } from '../state/composer.js';
+import { activeRoomPopup } from '../state/rooms.js';
 
 const C = (c: string) => c || undefined;
 
@@ -385,8 +387,62 @@ function rooms(f: Frame, m: Model, o: Extract<Overlay, { kind: 'rooms' }>, top: 
   const typing = (room.view.typing ?? []).map((id) => m.agents.find((a) => a.id === id)?.name ?? 'a bot');
   if (typing.length) f.text(r.x + 3, r.y + r.h - 5, truncate(`${(A ? SPINNER_ASCII : SPINNER)[m.frame % (A ? 4 : 10)]} ${typing.join(', ')} ${typing.length > 1 ? 'are' : 'is'} replying…`, inner), { fg: C(t.running), bg });
   f.box({ x: r.x + 1, y: r.y + r.h - 4, w: r.w - 2, h: 3 }, { fg: C(t.accent), bg }, { ascii: A });
-  const txt = room.input.text; const show = txt.length > inner - 4 ? txt.slice(txt.length - (inner - 4)) : txt;
-  f.text(r.x + 3, r.y + r.h - 3, show || 'Message the group · @name to ask one bot', { fg: C(show ? t.fg : t.faint), bg });
+  const txt = room.input.text;
+  if (!txt) {
+    f.text(r.x + 3, r.y + r.h - 3, truncate('Message the group · @name to ask one bot', Math.max(4, inner)), { fg: C(t.faint), bg });
+  } else {
+    const wrapped = wrapStyledInput(txt, room.input.cursor, Math.max(4, inner + 2), m.agents, t, { allowAll: true, highlightMcp: false });
+    const rowIdx = Math.max(0, Math.min(wrapped.lines.length - 1, wrapped.cursor.y));
+    f.line(r.x + 3, r.y + r.h - 3, clipLine(wrapped.lines[rowIdx] ?? [], inner), inner);
+    if (top) f.cursor = { x: r.x + 3 + Math.min(Math.max(0, inner - 1), wrapped.cursor.x), y: r.y + r.h - 3 };
+  }
+  const pop = activeRoomPopup(m, o);
+  if (top && pop) {
+    const popRect = computePopupRect({ x: r.x + 2, y: r.y + 1, w: Math.max(10, r.w - 4), h: Math.max(1, r.h - 5) }, r.y + r.h - 4, pop.items.length);
+    if (popRect) drawAutocompletePopup(f, m, popRect, pop.items, pop.idx);
+  }
+}
+
+export function drawAutocompletePopup(f: Frame, m: Model, rect: Rect, items: ComposerPopupItem[], idx: number) {
+  const t = m.theme;
+  const A = ascii(m);
+  const bg = C(t.raised);
+  const safeIdx = Math.max(0, Math.min(idx, items.length - 1));
+  const selected = items[safeIdx];
+  const visibleRows = Math.max(1, rect.h - 3);
+  const start = Math.max(0, Math.min(safeIdx - visibleRows + 1, items.length - visibleRows));
+  f.fill(rect, { bg, fg: C(t.fg) });
+  f.box(rect, { fg: C(t.accent), bg }, { ascii: A, title: [{ text: selected ? selected.group : 'Suggestions', style: { fg: C(t.accent), bold: true } }] });
+  const inner = Math.max(4, rect.w - 4);
+  for (let i = 0; i < visibleRows && start + i < items.length; i++) {
+    const item = items[start + i];
+    const active = start + i === safeIdx;
+    const y = rect.y + 1 + i;
+    const st: Style = active
+      ? { bg: C(t.selBg) ?? bg, fg: C(t.selFg), inverse: t.name === 'mono' ? true : undefined }
+      : { bg, fg: C(t.fg) };
+    f.fill({ x: rect.x + 1, y, w: rect.w - 2, h: 1 }, st);
+    const label = sanitizeInline(item.label);
+    const badge = item.badge ? `[${sanitizeInline(item.badge)}]` : '';
+    const desc = sanitizeInline(item.description);
+    const labelColor = active ? st.fg : item.kind === 'mention' ? themeSafeMentionColor(item.isAll ? t.accent : item.color, t) : item.kind === 'mcp' ? C(t.accent2) : item.kind === 'skill' ? C(t.ok) : C(t.accent);
+    const badgeW = badge ? width(badge) + 1 : 0;
+    const labelText = truncate(label, Math.max(4, Math.min(24, inner - badgeW)));
+    const used = width(labelText);
+    const descBudget = inner - used - badgeW - 2;
+    const line: Line = [
+      { text: labelText, style: { ...st, fg: labelColor, bold: true } },
+      ...(desc && descBudget >= 6 ? [{ text: `  ${truncate(desc, descBudget)}`, style: { ...st, fg: active ? st.fg : C(t.dim) } }] : []),
+    ];
+    f.line(rect.x + 2, y, clipLine(line, Math.max(1, inner - badgeW)), Math.max(1, inner - badgeW));
+    if (badge && width(badge) <= inner) {
+      f.text(rect.x + rect.w - 2 - width(badge), y, badge, { ...st, fg: active ? st.fg : C(t.faint) });
+    }
+  }
+  const usageText = selected ? truncate(sanitizeInline(selected.usage), inner) : '';
+  const footY = rect.y + rect.h - 2;
+  f.fill({ x: rect.x + 1, y: footY, w: rect.w - 2, h: 1 }, { bg: C(t.panel), fg: C(t.dim) });
+  f.text(rect.x + 2, footY, usageText, { fg: C(t.dim), bg: C(t.panel) });
 }
 
 function usageView(f: Frame, m: Model, o: Extract<Overlay, { kind: 'usage' }>, isTop: boolean) {

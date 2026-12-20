@@ -3,6 +3,7 @@ import { ApiError } from '../api/client.js';
 import type { Room, RoomMessage } from '../api/types.js';
 import type { Key } from '../term/input.js';
 import { ed, editKey } from './editor.js';
+import { applyComposerCompletion, buildComposerPopupItems, detectComposerTrigger, type ComposerPopupItem, type ComposerTrigger } from './composer.js';
 import type { Model } from './model.js';
 import { openAdmin } from './admin.js';
 import { agentById, confirm, errText, field, form, run, toast, type Ctx } from './update.js';
@@ -150,9 +151,38 @@ export function memberPicker(m: Model, ctx: Ctx, room?: Room, draft?: { name: st
   a.loading = false; paint(a);
 }
 
+export function activeRoomPopup(
+  m: Model,
+  o: RoomsOverlay,
+): { trigger: ComposerTrigger; items: ComposerPopupItem[]; idx: number } | null {
+  if (!o.room) return null;
+  const trigger = detectComposerTrigger(o.room.input.text, o.room.input.cursor, m.agents);
+  if (!trigger || trigger.kind !== 'mention') return null;
+  const dis = o.room.popup?.dismissed;
+  if (dis && dis.start === trigger.start && dis.kind === trigger.kind) return null;
+  const memberIds = o.room.view.room.memberIds;
+  const members = m.agents.filter((a) => memberIds.includes(a.id));
+  const items = buildComposerPopupItems(trigger, {
+    agents: members,
+    roomMemberIds: memberIds,
+    maxItems: 50,
+  });
+  if (!items.length) return null;
+  const rawIdx = o.room.popup?.idx ?? 0;
+  return { trigger, items, idx: Math.max(0, Math.min(rawIdx, items.length - 1)) };
+}
+
 /** Tab completes the `@name` before the cursor from the room's members. */
 export function completeMention(m: Model, o: RoomsOverlay): boolean {
   if (!o.room) return false;
+  const pop = activeRoomPopup(m, o);
+  if (pop) {
+    const applied = applyComposerCompletion(o.room.input.text, pop.trigger, pop.items[pop.idx].insertText);
+    o.room.input = ed(applied.text);
+    o.room.input.cursor = applied.cursor;
+    o.room.popup = { idx: 0, dismissed: null };
+    return true;
+  }
   const e = o.room.input; const before = e.text.slice(0, e.cursor);
   const mt = /(^|\s)@([\p{L}\p{N}_-]*)$/u.exec(before);
   if (!mt) return false;
@@ -178,6 +208,28 @@ export function sendRoom(m: Model, o: RoomsOverlay, ctx: Ctx) {
 export function roomsKey(m: Model, o: RoomsOverlay, k: Key, ctx: Ctx, close: () => void) {
   if (o.room) {
     const r = o.room;
+    const pop = activeRoomPopup(m, o);
+    if (pop) {
+      if (k.id === 'escape') {
+        r.popup = { idx: 0, dismissed: { start: pop.trigger.start, kind: pop.trigger.kind } };
+        return;
+      }
+      if (k.id === 'up' || k.id === 'ctrl+p') {
+        r.popup = { idx: (pop.idx - 1 + pop.items.length) % pop.items.length, dismissed: null };
+        return;
+      }
+      if (k.id === 'down' || k.id === 'ctrl+n') {
+        r.popup = { idx: (pop.idx + 1) % pop.items.length, dismissed: null };
+        return;
+      }
+      if (k.id === 'tab' || k.id === 'enter') {
+        const applied = applyComposerCompletion(r.input.text, pop.trigger, pop.items[pop.idx].insertText);
+        r.input = ed(applied.text);
+        r.input.cursor = applied.cursor;
+        r.popup = { idx: 0, dismissed: null };
+        return;
+      }
+    }
     if (k.id === 'escape') { o.room = null; loadRooms(m, ctx); return; }
     if (k.id === 'enter') return sendRoom(m, o, ctx);
     if (k.id === 'ctrl+e') return memberPicker(m, ctx, r.view.room);
@@ -189,7 +241,13 @@ export function roomsKey(m: Model, o: RoomsOverlay, k: Key, ctx: Ctx, close: () 
     if (k.id === 'up') { r.scroll += 1; return; }
     if (k.id === 'down') { r.scroll = Math.max(0, r.scroll - 1); return; }
     const e = editKey(r.input, k.id, k.text, false);
-    if (e) r.input = e;
+    if (e) {
+      r.input = e;
+      const nextTrig = detectComposerTrigger(e.text, e.cursor, m.agents);
+      const dis = r.popup?.dismissed;
+      const keepDis = dis && nextTrig && dis.start === nextTrig.start && dis.kind === nextTrig.kind ? dis : null;
+      r.popup = { idx: 0, dismissed: keepDis };
+    }
     return;
   }
   const list = o.rooms ?? [];

@@ -113,6 +113,34 @@ export interface EffectivePolicy { chosen?: string; level: string; source?: stri
 export interface ApprovalPolicy { global?: unknown; agent?: unknown; chat?: unknown; effective: EffectivePolicy | null }
 export interface ApprovalDigest { count: number; byAgent: Record<string, number>; byTool: Record<string, number>; ids?: string[] }
 
+export interface SidebarInput {
+  pins: string[];
+  primary: string | null;
+  sections: Record<string, string>;
+  sectionOrder: string[];
+}
+export interface SidebarState extends SidebarInput {
+  revision: number;
+  updatedAt: number;
+}
+export interface McpToolView {
+  name: string;
+  exposedName?: string;
+  description?: string;
+  enabled?: boolean;
+  present?: boolean;
+  effectivePolicy?: 'ask' | 'auto';
+}
+export interface McpServerView {
+  id: string;
+  name: string;
+  agentId?: string | null;
+  enabled?: boolean;
+  defaultPolicy?: string;
+  status?: { state?: string };
+  tools?: McpToolView[];
+}
+
 export type AppEvent =
   | { type: 'message'; message: Message }
   | { type: 'message_updated'; message: Message }
@@ -125,6 +153,9 @@ export type AppEvent =
   | { type: 'routine'; routine: Routine }
   | { type: 'routine_run'; run: unknown }
   | { type: 'agents_changed' }
+  | { type: 'sidebar_changed'; sidebar: SidebarState }
+  | { type: 'mcp_server'; server?: unknown }
+  | { type: 'mcp_changed' }
   | { type: 'secret_request'; request: SecretRequest }
   | { type: 'secret_request_resolved'; id: string; status: string }
   | { type: 'room_message'; message: RoomMessage }
@@ -141,6 +172,9 @@ export type AppEvent =
   | { type: 'agent_message.created'; agentMessage: AgentMessage }
   | { type: 'agent_message.updated'; agentMessage: AgentMessage }
   | { type: 'agents_changed' }
+  | { type: 'sidebar_changed'; sidebar: SidebarState }
+  | { type: 'mcp_server'; server?: unknown }
+  | { type: 'mcp_changed' }
   | { type: 'chats_changed'; agentId: string; chatId?: string }
   | { type: 'chat_task.created'; task: ChatTask }
   | { type: 'chat_task.updated'; task: ChatTask }

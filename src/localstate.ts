@@ -16,6 +16,8 @@ export interface ServerLocal {
   selectedChat: Record<string, string>;
   /** First-run provider onboarding done (or skipped) for this server. */
   onboarded?: boolean;
+  /** Local pins/sections already migrated (or deferred to server state) for this server. */
+  sidebarMigrated?: boolean;
 }
 export interface LocalFile { version: 1; servers: Record<string, ServerLocal>; updateCheckedAt?: number; latestVersion?: string }
 

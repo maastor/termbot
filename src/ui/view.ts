@@ -12,7 +12,9 @@ import { formatContextMeter } from './context-meter.js';
 import { runLabel } from '../state/runsettings.js';
 import { HIT_Z } from './hits.js';
 import { BOTS_PAD, botsLayout, effectiveBotScroll, layout, MIN_COLS, MIN_ROWS, ROW_H, type Layout } from './layout.js';
-import { drawOverlay } from './overlays.js';
+import { drawAutocompletePopup, drawOverlay } from './overlays.js';
+import { computePopupRect, wrapStyledInput } from '../state/composer.js';
+import { activeComposerPopup } from '../state/update.js';
 import { drawPanel } from './panels.js';
 import { isPaused } from '../state/usage.js';
 import { pendingSecretForOpen } from '../state/secrets.js';
@@ -53,26 +55,7 @@ export function inputLayout(m: Model, w: number, agent: Agent | undefined): { li
   const text = m.input.text;
   const inner = Math.max(4, w - 4);
   if (!text) return { lines: [[{ text: `Message ${agent?.name ?? ''}`, style: { fg: C(t.faint), dim: !t.faint } }]], cursor: { x: 0, y: 0 } };
-  // Wrap by characters (keeping the cursor mapping exact): split on \n, then hard-wrap each line.
-  const lines: Line[] = [];
-  let cur = { x: 0, y: 0 };
-  let idx = 0;
-  for (const raw of text.split('\n')) {
-    let row = '';
-    let col = 0;
-    const chars = Array.from(raw);
-    if (!chars.length && m.input.cursor === idx) cur = { x: 0, y: lines.length };
-    for (const ch of chars) {
-      const cw = width(ch) || 1;
-      if (col + cw > inner) { lines.push([{ text: row, style: { fg: C(t.strong) } }]); row = ''; col = 0; }
-      if (idx === m.input.cursor) cur = { x: col, y: lines.length };
-      row += ch; col += cw; idx += ch.length;
-    }
-    if (idx === m.input.cursor) cur = { x: col, y: lines.length };
-    lines.push([{ text: row, style: { fg: C(t.strong) } }]);
-    idx += 1; // the \n
-  }
-  return { lines, cursor: cur };
+  return wrapStyledInput(text, m.input.cursor, inner, m.agents, t, { allowAll: false, highlightMcp: true });
 }
 
 export function chatGeom(m: Model, r: Rect): ChatGeom {
@@ -565,6 +548,14 @@ function drawChat(f: Frame, m: Model, r: Rect) {
   }
   if (g.taskStrip) drawTaskStrip(f, m, g.taskStrip, tasksForThread(m, thId));
   drawInput(f, m, g, agent);
+  if (!m.overlays.length) {
+    const pop = activeComposerPopup(m);
+    if (pop) {
+      const anchorY = g.taskStrip ? g.taskStrip.y : g.input.y;
+      const popRect = computePopupRect(g.body, anchorY, pop.items.length);
+      if (popRect) drawAutocompletePopup(f, m, popRect, pop.items, pop.idx);
+    }
+  }
 }
 
 /** Compact 1-line parallel task strip safe at 80×24: `Tasks: [#1 ⠋ …] [#2 ◌ …] (t inspect)`. */

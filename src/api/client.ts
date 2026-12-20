@@ -1,4 +1,4 @@
-import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemorySettings, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView } from './types.js';
+import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemorySettings, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, SidebarInput, SidebarState, McpServerView } from './types.js';
 
 /**
  * The server's CSRF marker. Maestro reads `x-maestro`; servers from before the rename only know `x-grokbot`, so both
@@ -66,6 +66,9 @@ export class Api {
     return this.get<ContextView>(`/api/context?${qs}`);
   };
   agents = () => this.get<Agent[]>('/api/agents');
+  sidebar = () => this.get<SidebarState>('/api/sidebar');
+  putSidebar = (b: SidebarInput & { baseRevision?: number }) => this.put<SidebarState>('/api/sidebar', b);
+  migrateSidebar = (b: SidebarInput) => this.post<{ migrated: boolean; sidebar: SidebarState }>('/api/sidebar/migrate', b);
   createAgent = (a: Partial<Agent> & { name: string }) => this.post<Agent>('/api/agents', a);
   updateAgent = (id: string, a: Partial<Agent>) => this.patch<Agent>(`/api/agents/${enc(id)}`, a);
   deleteAgent = (id: string) => this.del<{ ok: true }>(`/api/agents/${enc(id)}`);
@@ -260,7 +263,11 @@ export class Api {
   setPrices = (prices: Record<string, [number, number]>) => this.put<unknown>('/api/usage/prices', { prices });
 
   // ---- MCP servers (docs/MCP.md) ----
-  mcpServers = async () => { const r = await this.get<{ servers: any[] } | any[]>('/api/mcp/servers'); return Array.isArray(r) ? r : r.servers ?? []; };
+  mcpServers = async (agentId?: string): Promise<McpServerView[]> => {
+    const qs = agentId ? `?agentId=${enc(agentId)}` : '';
+    const r = await this.get<{ servers: McpServerView[] } | McpServerView[]>(`/api/mcp/servers${qs}`);
+    return Array.isArray(r) ? r : r.servers ?? [];
+  };
   createMcp = (b: Record<string, unknown>) => this.post<any>('/api/mcp/servers', b);
   patchMcp = (id: string, b: Record<string, unknown>) => this.patch<any>(`/api/mcp/servers/${enc(id)}`, b);
   deleteMcp = (id: string) => this.del<unknown>(`/api/mcp/servers/${enc(id)}`);
