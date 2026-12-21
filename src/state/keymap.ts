@@ -60,7 +60,7 @@ export const KEYMAP: Binding[] = [
   { ctx: 'chat', keys: ['G', 'end'], label: '', desc: '', action: 'bottom' },
   { ctx: 'chat', keys: ['['], label: '[ ]', desc: 'Select previous / next block', action: 'prev-block', hint: 3 },
   { ctx: 'chat', keys: [']'], label: '', desc: '', action: 'next-block' },
-  { ctx: 'chat', keys: ['enter', 'o'], label: 'enter', desc: 'Expand / collapse tool card', action: 'toggle-block', hint: 4 },
+  { ctx: 'chat', keys: ['enter', 'o', 'e'], label: 'enter', desc: 'Expand / collapse tool card or recalled notes', action: 'toggle-block', hint: 4 },
   { ctx: 'chat', keys: ['x'], label: 'x', desc: 'Cancel the selected bot message (while queued or running)', action: 'cancel-message' },
   { ctx: 'chat', keys: ['Q'], label: 'Q', desc: 'Answer a bot that is waiting on a clarifying question', action: 'answer-question' },
   { ctx: 'chat', keys: ['y'], label: 'y Y', desc: 'Copy block / last reply (OSC 52)', action: 'copy-block', hint: 5 },

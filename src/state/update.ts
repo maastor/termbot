@@ -24,7 +24,7 @@ import { adminKey, onAdminEvent } from './admin.js';
 import { openPolicy, pickLevel, openSecretsList, openMcp } from './manage.js';
 import { openTriggers } from './triggers.js';
 import { exportBot, importBot } from './portable.js';
-import { exportMemoryMd, importMemoryMd, openMemoryUpkeep, toggleMemoryRecall } from './memory-ops.js';
+import { editUpkeepHelperModel, exportMemoryMd, importMemoryMd, isMemoryBudget, openMemoryUpkeep, pickMemoryEmbeddings, toggleMemoryRecall } from './memory-ops.js';
 import { editSharedUser, openIdentityHistory, pickIdentityApproval, saveWithConflict } from './identity-extras.js';
 import { openBackups } from './backups.js';
 import { assignComputerToOpenBot, openComputers } from './computers.js';
@@ -83,9 +83,9 @@ export function createModel(o: InitOpts): Model {
     agents: [], running: new Set(), approvals: [], dismissedApprovals: new Set(), previews: {}, unread: {}, counted: new Set(),
     local: o.local, focus: 'bots', botCursor: null, botScroll: 0, filter: { active: false, text: ed() },
     openId: null, view: 'chat', threads: {}, chat: {}, input: ed(), drafts: {}, histIdx: null, histDraft: '', attachments: [],
-    panels: { idx: 0, loading: false, filesPath: '.', scroll: 0, memType: 'all', memScope: 'all' }, attachPane: false, overlays: [], toast: null, quitArmedAt: 0, termFocused: true,
+    panels: { idx: 0, loading: false, filesPath: '.', scroll: 0, memType: 'all', memScope: 'all', memBudget: null, memSettings: null }, attachPane: false, overlays: [], toast: null, quitArmedAt: 0, termFocused: true,
     takeovers: [], dismissedTakeovers: new Set(), browserSessions: {}, browser: null, termInfo: { cell: null, pixelMouse: false, da1: null },
-    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false, multipleChats: false, parallelTasks: false, scheduledBackups: false, sidebarSync: false }, sidebarRevision: 0, composerSkills: {}, composerMcp: {}, composerPopup: { idx: 0, dismissed: null }, chats: {}, chatTasks: {}, routes: {}, lastBootId: null, templates: [], runSettings: {}, contextUsage: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], roomUnread: {}, roomSeeded: new Set(), pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
+    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false, multipleChats: false, parallelTasks: false, scheduledBackups: false, sidebarSync: false, hybridMemory: false }, sidebarRevision: 0, composerSkills: {}, composerMcp: {}, composerPopup: { idx: 0, dismissed: null }, chats: {}, chatTasks: {}, routes: {}, lastBootId: null, templates: [], runSettings: {}, contextUsage: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], roomUnread: {}, roomSeeded: new Set(), pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
   } as Model;
 }
 
@@ -129,6 +129,7 @@ export function onHealth(m: Model, h: unknown, ctx: Ctx): boolean {
   m.features.parallelTasks = advertisesFeature(h, PARALLEL_TASKS_FLAG);
   m.features.scheduledBackups = advertisesFeature(h, 'scheduled-backups');
   m.features.sidebarSync = advertisesFeature(h, 'sidebar-sync');
+  m.features.hybridMemory = advertisesFeature(h, 'hybrid-memory');
   ctx.log.info('server', { version: h.version, apiVersion: compat.apiVersion, schema: h.schemaVersion });
   return true;
 }
@@ -279,6 +280,7 @@ export function loadAll(m: Model, ctx: Ctx) {
     if (isMaestroHealth(h)) {
       m.conn.health = h;
       m.features.sidebarSync = advertisesFeature(h, 'sidebar-sync');
+  m.features.hybridMemory = advertisesFeature(h, 'hybrid-memory');
     }
     detect(m, ctx); detectMessaging(m, ctx); detectApprovals(m, ctx); detectChatsAndTasks(m, ctx);
     if (m.features.sidebarSync) syncSidebarOnConnect(m, ctx);
@@ -428,7 +430,12 @@ export function loadPanel(m: Model, ctx: Ctx) {
   switch (v) {
     case 'tasks': return run(ctx, ctx.api.tasks(), (m, x) => { m.panels.tasks = asList(x); done(m); }, fail);
     case 'routines': return run(ctx, ctx.api.routines(), (m, x) => { m.panels.routines = asList(x); done(m); }, fail);
-    case 'memory': return run(ctx, ctx.api.memory(), (m, x) => { m.panels.memory = asList(x); done(m); }, fail);
+    case 'memory': {
+      if (typeof ctx.api.memoryBudget === 'function') {
+        run(ctx, ctx.api.memoryBudget(m.openId ?? undefined), (m, b) => { m.panels.memBudget = isMemoryBudget(b) ? b : null; }, () => { m.panels.memBudget = null; });
+      }
+      return run(ctx, ctx.api.memory(), (m, x) => { m.panels.memory = asList(x); done(m); }, fail);
+    }
     case 'skills': {
       // with bot identity: this bot's own skills plus the shared ones, with an on/off switch for the shared ones
       const id = m.openId;
@@ -443,6 +450,9 @@ export function loadPanel(m: Model, ctx: Ctx) {
     case 'settings': {
       if (m.openId && !m.runSettings[m.openId]?.loaded) loadRun(m, m.openId, ctx);
       run(ctx, ctx.api.settings(), (m, x) => { m.panels.settings = x; }, () => {});
+      if (typeof ctx.api.memorySettings === 'function') {
+        run(ctx, ctx.api.memorySettings(), (m, ms) => { if (ms && typeof ms === 'object') m.panels.memSettings = ms; }, () => {});
+      }
       return run(ctx, ctx.api.providers(), (m, x) => { m.panels.providers = x; done(m); }, fail);
     }
     default: m.panels.loading = false;
@@ -1860,7 +1870,7 @@ function chatAction(m: Model, a: Action, ctx: Ctx) {
     case 'toggle-block': {
       const b = selectedBlock(m);
       if (!b || !m.openId) { selectBlock(m, -1); return; }
-      if (b.kind === 'tool' || b.kind === 'agent') { const cs = chatOf(m, activeThread(m)!); cs.expanded = { ...cs.expanded, [b.msgId]: !cs.expanded[b.msgId] }; }
+      if (b.kind === 'tool' || b.kind === 'agent' || b.hasRecalled) { const cs = chatOf(m, activeThread(m)!); cs.expanded = { ...cs.expanded, [b.msgId]: !cs.expanded[b.msgId] }; }
       else m.overlays.push({ kind: 'detail', title: b.kind === 'code' ? `Code (${b.code?.lang || 'text'})` : 'Message', text: b.kind === 'code' ? b.text : b.text, markdown: b.kind === 'message', scroll: 0 });
       return;
     }
@@ -2224,6 +2234,18 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
           }
           return;
         }
+        return;
+      }
+      if (sel?.key === ':mem-embeddings') {
+        if (a === 'open') pickMemoryEmbeddings(m, ctx, () => loadPanel(m, ctx));
+        return;
+      }
+      if (sel?.key === ':mem-helper') {
+        if (a === 'open') editUpkeepHelperModel(m, ctx, {
+          currentProvider: m.panels.memSettings?.helperModel?.provider ?? '',
+          currentModel: m.panels.memSettings?.helperModel?.model ?? '',
+          onSaved: () => loadPanel(m, ctx),
+        });
         return;
       }
       if (sel?.key === ':upd-auto') {

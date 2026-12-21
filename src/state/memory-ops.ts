@@ -1,14 +1,23 @@
 /**
- * Memory recall toggle, per-bot nightly upkeep (schedule, run, proposal review/apply/dismiss),
- * and MEMORY.md export/import with mandatory dry-run preview.
+ * Memory recall toggle, hybrid embedding settings (with explicit cloud privacy warning),
+ * multi-thread helper-model Memory Upkeep (schedule, includeShared, helper model, proposal review,
+ * undo journal with `z`), and MEMORY.md export/import with mandatory dry-run preview.
  */
 import path from 'node:path';
-import type { MemoryProposal, MemoryProposalOp, MemoryUpkeepView } from '../api/types.js';
+import type {
+  EmbeddingMode,
+  MemoryBudget,
+  MemoryProposal,
+  MemoryProposalOp,
+  MemorySettings,
+  MemoryUpkeepView,
+  UpkeepJournalEntry,
+} from '../api/types.js';
 import { ApiError } from '../api/client.js';
 import { sanitize, sanitizeInline } from '../term/width.js';
 import { ago, shortWhen } from '../ui/format.js';
 import { adminOverlay, loadRows, openAdmin } from './admin.js';
-import { oldServer, yes } from './manage.js';
+import { oldServer, picker, yes } from './manage.js';
 import type { AdminRow, AdminState, Model, Overlay } from './model.js';
 import { agentById, confirm, errText, field, form, loadPanel, run, toast, type Ctx } from './update.js';
 
@@ -19,6 +28,98 @@ const formError = (m: Model, f: Overlay, text: string) => { if (f.kind === 'form
 const popForm = (m: Model, f: Overlay) => { const i = m.overlays.indexOf(f); if (i >= 0) m.overlays.splice(i, 1); };
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'bot';
 const is404 = (e: unknown) => e instanceof ApiError && e.status === 404;
+
+export function isMemoryBudget(x: unknown): x is MemoryBudget {
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return false;
+  const b = x as Partial<MemoryBudget>;
+  return typeof b.promptChars === 'number'
+    && typeof b.promptCap === 'number'
+    && typeof b.mdLines === 'number'
+    && typeof b.mdLineCap === 'number'
+    && typeof b.mdBytes === 'number'
+    && typeof b.mdByteCap === 'number'
+    && (b.status === 'ok' || b.status === 'warn' || b.status === 'overflow');
+}
+
+export function cloudEmbeddingWarning(provider: 'openai' | 'gemini'): string {
+  const label = provider === 'openai' ? 'OpenAI' : 'Gemini';
+  return `Cloud embeddings send scrubbed memory text to ${label} to compute vectors. Secret patterns are stripped first, but private notes leave this machine.`;
+}
+
+export function pickMemoryEmbeddings(m: Model, ctx: Ctx, onSaved?: (s: MemorySettings) => void) {
+  run(ctx, ctx.api.memorySettings(), (m, cur) => {
+    const mode = cur.embeddings?.mode ?? 'local';
+    const items = [
+      { label: 'Local (offline)', value: 'local', hint: mode === 'local' ? 'current · zero upload' : 'default · zero upload' },
+      { label: 'Local HTTP (Ollama)', value: 'local-http', hint: mode === 'local-http' ? 'current · localhost' : 'localhost endpoint' },
+      { label: 'OpenAI (cloud)', value: 'openai', hint: mode === 'openai' ? 'current · consent required' : 'uploads scrubbed text' },
+      { label: 'Gemini (cloud)', value: 'gemini', hint: mode === 'gemini' ? 'current · consent required' : 'uploads scrubbed text' },
+    ];
+    picker(m, 'Memory embeddings', items, (picked) => {
+      const next = picked as EmbeddingMode;
+      const save = (patch: Parameters<typeof ctx.api.putMemorySettings>[0]) => {
+        run(ctx, ctx.api.putMemorySettings(patch), (m, saved) => {
+          m.panels.memSettings = saved;
+          toast(m, `Memory embeddings set to ${saved.embeddings?.mode ?? next}.`, 'ok');
+          onSaved?.(saved);
+        }, (m, e) => (is404(e) ? oldServer(m, 'memory embeddings') : toast(m, errText(e), 'error')));
+      };
+      if (next === 'local') {
+        save({ embeddings: { mode: 'local' } });
+        return;
+      }
+      if (next === 'local-http') {
+        let f!: Overlay;
+        form(m, 'Local HTTP embeddings', [
+          field('localUrl', 'Loopback URL', cur.embeddings?.localUrl || 'http://localhost:11434/v1', { hint: 'localhost, 127.0.0.1, or ::1' }),
+          field('model', 'Model', cur.embeddings?.model || 'nomic-embed-text'),
+        ], (v) => {
+          const url = v.localUrl.trim();
+          if (!/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|::1)(:\d+)?(\/|$)/i.test(url)) {
+            return formError(m, f, 'URL must point to localhost, 127.0.0.1, or ::1.');
+          }
+          popForm(m, f);
+          save({ embeddings: { mode: 'local-http', localUrl: url, model: v.model.trim() } });
+        }, 'save');
+        f = m.overlays[m.overlays.length - 1];
+        return;
+      }
+      // Cloud opt-in requires explicit privacy confirmation.
+      confirm(
+        m,
+        `Enable ${next === 'openai' ? 'OpenAI' : 'Gemini'} embeddings?`,
+        cloudEmbeddingWarning(next),
+        () => save({ embeddings: { mode: next, cloudConsent: true } }),
+        true,
+      );
+    }, `Current: ${mode}`);
+  }, (m, e) => (is404(e) ? oldServer(m, 'memory embeddings') : toast(m, errText(e), 'error')));
+}
+
+export function editUpkeepHelperModel(
+  m: Model,
+  ctx: Ctx,
+  opts: { agentId?: string; currentProvider?: string; currentModel?: string; onSaved?: () => void } = {},
+) {
+  const title = opts.agentId ? 'Upkeep helper model (bot)' : 'Upkeep helper model (global)';
+  let f!: Overlay;
+  form(m, title, [
+    field('provider', 'Provider', opts.currentProvider ?? '', { hint: 'blank = primary model' }),
+    field('model', 'Model', opts.currentModel ?? '', { hint: 'blank = primary / provider default' }),
+  ], (v) => {
+    const provider = v.provider.trim();
+    const model = v.model.trim();
+    const req: Promise<unknown> = opts.agentId
+      ? ctx.api.putMemoryUpkeep(opts.agentId, { helperProvider: provider || null, helperModel: model || null })
+      : ctx.api.putMemorySettings({ helperModel: { provider, model } });
+    run(ctx, req, (m) => {
+      popForm(m, f);
+      toast(m, provider || model ? `Helper model saved (${[provider, model].filter(Boolean).join(' / ')}).` : 'Helper model reset to primary.', 'ok');
+      opts.onSaved?.();
+    }, (m, e) => (is404(e) ? oldServer(m, 'upkeep helper model') : formError(m, f, errText(e))));
+  }, 'save');
+  f = m.overlays[m.overlays.length - 1];
+}
 
 export function toggleMemoryRecall(m: Model, ctx: Ctx) {
   run(ctx, ctx.api.memorySettings(), (m, cur) => {
@@ -34,7 +135,8 @@ export function toggleMemoryRecall(m: Model, ctx: Ctx) {
 function opSummary(op: MemoryProposalOp): string {
   const target = op.content ? sanitizeInline(op.content) : op.before?.[0]?.content ? sanitizeInline(op.before[0].content) : '';
   const typeTag = op.type ? ` [${op.type}]` : '';
-  return `${op.op}${typeTag}${target ? `: ${target}` : ''}`;
+  const sharedTag = op.before?.some((b) => b.shared) ? ' [shared]' : '';
+  return `${op.op}${typeTag}${sharedTag}${target ? `: ${target}` : ''}`;
 }
 
 function opDetailText(op: MemoryProposalOp): string {
@@ -42,12 +144,18 @@ function opDetailText(op: MemoryProposalOp): string {
   if (op.reason) lines.push(`Reason: ${sanitize(op.reason)}`);
   if (op.before?.length) {
     lines.push('', '--- Before ---');
-    for (const b of op.before) lines.push(`[${sanitizeInline(b.type)}] ${sanitize(b.content)}`);
+    for (const b of op.before) lines.push(`[${sanitizeInline(b.type)}${b.shared ? ', shared' : ''}] ${sanitize(b.content)}`);
   }
   if (op.content) {
     lines.push('', '--- After ---', sanitize(op.content));
   }
   return lines.join('\n');
+}
+
+function journalCounts(entry: UpkeepJournalEntry): { restore: number; remove: number } {
+  const restore = (entry.snapshotBefore ?? []).reduce((s, b) => s + (b.memories?.length ?? 0), 0);
+  const remove = (entry.snapshotAfter ?? []).reduce((s, a) => s + (a.createdIds?.length ?? 0), 0);
+  return { restore, remove };
 }
 
 export function openMemoryUpkeep(m: Model, ctx: Ctx) {
@@ -58,10 +166,15 @@ export function openMemoryUpkeep(m: Model, ctx: Ctx) {
   let selectedId: string | null = null;
   let selected = new Set<number>();
 
+  const safeJournal = () => {
+    if (typeof ctx.api.upkeepJournal !== 'function') return Promise.resolve({ entries: [] as UpkeepJournalEntry[] });
+    return ctx.api.upkeepJournal(bot.id, 10).catch(() => ({ entries: [] as UpkeepJournalEntry[] }));
+  };
+
   const reload = (m: Model, ctx: Ctx, a: AdminState) => loadRows(
     m, ctx, a,
-    Promise.all([ctx.api.memorySettings(), ctx.api.memoryUpkeep(bot.id)]),
-    ([settings, view]: [{ recall: boolean }, MemoryUpkeepView]) => {
+    Promise.all([ctx.api.memorySettings(), ctx.api.memoryUpkeep(bot.id), safeJournal()]),
+    ([settings, view, journal]: [MemorySettings, MemoryUpkeepView, { entries?: UpkeepJournalEntry[] }]) => {
       const cfg = view.config;
       pendingProp = view.pending;
       if (pendingProp) {
@@ -81,6 +194,7 @@ export function openMemoryUpkeep(m: Model, ctx: Ctx) {
       if (cfg.lastError) head.push(`Last error: ${sanitizeInline(cfg.lastError)}`);
       if (pendingProp) head.push(`Pending proposal: ${pendingProp.ops.length} op(s) · ${sanitizeInline(pendingProp.note || 'ready to review')}`);
 
+      // Keep rows 0, 1, and 2.. stable for keyboard workflows and existing tests.
       const rows: AdminRow[] = [
         { id: ':recall', label: `Automatic memory recall: ${settings.recall ? 'on' : 'off'}`, checked: settings.recall, detail: 'enter toggles global recall', data: { recall: settings.recall } },
         { id: ':schedule', label: `Nightly upkeep: ${cfg.enabled ? `on at ${cfg.time}` : `off (${cfg.time})`}`, checked: cfg.enabled, detail: 'enter edits schedule', data: cfg },
@@ -103,6 +217,35 @@ export function openMemoryUpkeep(m: Model, ctx: Ctx) {
           tone: 'dim',
         });
       }
+
+      const helperLabel = [cfg.helperProvider, cfg.helperModel].filter(Boolean).join(' / ') || 'primary model';
+      rows.push({
+        id: ':helper',
+        label: `Helper model: ${sanitizeInline(helperLabel)}`,
+        detail: 'enter edits helper provider/model',
+        data: { provider: cfg.helperProvider ?? '', model: cfg.helperModel ?? '' },
+      });
+      rows.push({
+        id: ':shared',
+        label: `Include shared memories: ${cfg.includeShared ? 'on' : 'off'}`,
+        checked: Boolean(cfg.includeShared),
+        detail: 'enter toggles shared scope',
+        data: { includeShared: Boolean(cfg.includeShared) },
+      });
+
+      const entries = Array.isArray(journal?.entries) ? journal.entries : [];
+      for (const entry of entries) {
+        const { restore, remove } = journalCounts(entry);
+        const stateLabel = entry.undoneAt ? 'undone' : 'z undo';
+        rows.push({
+          id: `journal:${entry.id}`,
+          label: `Journal: ${sanitizeInline(entry.summary || 'Upkeep batch')}`,
+          detail: `${ago(entry.appliedAt, m.now)} · ${restore} before / ${remove} added · ${stateLabel}`,
+          tone: entry.undoneAt ? 'dim' : undefined,
+          data: entry,
+        });
+      }
+
       return { rows, head };
     },
   );
@@ -142,6 +285,39 @@ export function openMemoryUpkeep(m: Model, ctx: Ctx) {
             f = m.overlays[m.overlays.length - 1];
             return;
           }
+          if (row!.id === ':helper') {
+            editUpkeepHelperModel(m, ctx, {
+              agentId: bot.id,
+              currentProvider: row!.data.provider,
+              currentModel: row!.data.model,
+              onSaved: () => reload(m, ctx, a),
+            });
+            return;
+          }
+          if (row!.id === ':shared') {
+            const next = !row!.data.includeShared;
+            run(ctx, ctx.api.putMemoryUpkeep(bot.id, { includeShared: next }), (m) => {
+              toast(m, `Include shared memories is now ${next ? 'on' : 'off'}.`, 'ok');
+              reload(m, ctx, a);
+            }, (m, e) => toast(m, errText(e), 'error'));
+            return;
+          }
+          if (row!.id.startsWith('journal:')) {
+            const entry = row!.data as UpkeepJournalEntry;
+            const { restore, remove } = journalCounts(entry);
+            m.overlays.push({
+              kind: 'detail',
+              title: 'Upkeep journal entry',
+              text: [
+                `Summary: ${sanitize(entry.summary || 'Upkeep batch')}`,
+                `Applied: ${shortWhen(entry.appliedAt, m.now)}`,
+                `Status: ${entry.undoneAt ? `undone (${shortWhen(entry.undoneAt, m.now)})` : 'applied (press z to undo)'}`,
+                `Will restore ${restore} memory row(s) and remove ${remove} added row(s).`,
+              ].join('\n'),
+              scroll: 0,
+            });
+            return;
+          }
           if (row!.id.startsWith('op:')) {
             m.overlays.push({ kind: 'detail', title: `Proposal op #${row!.data.idx + 1}`, text: opDetailText(row!.data.op), scroll: 0 });
           }
@@ -152,6 +328,11 @@ export function openMemoryUpkeep(m: Model, ctx: Ctx) {
         run: (m, ctx, row, a) => {
           if (row!.id === ':recall') {
             run(ctx, ctx.api.putMemorySettings(!row!.data.recall), (m) => reload(m, ctx, a), (m, e) => toast(m, errText(e), 'error'));
+            return;
+          }
+          if (row!.id === ':shared') {
+            const next = !row!.data.includeShared;
+            run(ctx, ctx.api.putMemoryUpkeep(bot.id, { includeShared: next }), (m) => reload(m, ctx, a), (m, e) => toast(m, errText(e), 'error'));
             return;
           }
           if (row!.id.startsWith('op:')) {
@@ -199,6 +380,34 @@ export function openMemoryUpkeep(m: Model, ctx: Ctx) {
               reload(m, ctx, a);
             }, (m, e) => toast(m, `Dismiss failed: ${errText(e)}`, 'error'));
           }, true);
+        },
+      },
+      {
+        keys: ['z'], label: 'z undo', needsRow: true,
+        run: (m, ctx, row, a) => {
+          if (!row!.id.startsWith('journal:')) {
+            toast(m, 'Select a journal entry to undo.', 'info');
+            return;
+          }
+          const entry = row!.data as UpkeepJournalEntry;
+          if (entry.undoneAt) {
+            toast(m, 'This journal entry is already undone.', 'info');
+            return;
+          }
+          const { restore, remove } = journalCounts(entry);
+          confirm(
+            m,
+            'Undo upkeep batch?',
+            `Restore ${restore} previous memory row(s) and remove ${remove} added note(s) from "${sanitizeInline(entry.summary || 'Upkeep batch')}"? Manual edits after apply will be reverted.`,
+            () => {
+              run(ctx, ctx.api.undoUpkeepJournal(entry.id), (m, res) => {
+                toast(m, `Undone: restored ${res.restored}, removed ${res.removed}.`, 'ok');
+                if (m.view === 'memory') loadPanel(m, ctx);
+                reload(m, ctx, a);
+              }, (m, e) => toast(m, `Undo failed: ${errText(e)}`, 'error'));
+            },
+            true,
+          );
         },
       },
     ],

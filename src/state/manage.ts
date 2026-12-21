@@ -9,6 +9,8 @@ import { agentById, confirm, errText, field, form, run, toast, type Ctx } from '
 import { loadPolicy } from './approvals.js';
 import { ago } from '../ui/format.js';
 
+export { pickMemoryEmbeddings, editUpkeepHelperModel } from './memory-ops.js';
+
 export const oldServer = (m: Model, what: string) => toast(m, `This server has no ${what}. Update Maestro.`, 'info');
 const formError = (m: Model, text: string) => { const top = m.overlays[m.overlays.length - 1]; if (top?.kind === 'form') top.error = text; };
 const closeForm = (m: Model) => { m.overlays.pop(); };

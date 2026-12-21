@@ -1,7 +1,9 @@
 import type { Frame, Rect } from '../term/frame.js';
 import type { Line, Style } from '../term/style.js';
 import { truncate, width } from '../term/width.js';
+import type { MemoryBudget } from '../api/types.js';
 import type { Model } from '../state/model.js';
+import type { Theme } from './theme.js';
 import { routineChatLabel } from '../state/chats.js';
 import { SETTINGS_SCREENS } from '../state/apikeys.js';
 import { sourceLabel, tokens } from '../state/runsettings.js';
@@ -205,6 +207,35 @@ export function panelItems(m: Model): PanelItem[] {
         });
       }
       rows.push({
+        key: ':hdr-memory',
+        header: true,
+        cols: [{ text: 'Memory & embeddings', style: { fg: C(t.accent), bold: true } }],
+        detail: '',
+      });
+      const embMode = m.panels.memSettings?.embeddings?.mode ?? 'local';
+      const helperCfg = m.panels.memSettings?.helperModel;
+      const helperLabel = [helperCfg?.provider, helperCfg?.model].filter(Boolean).join(' / ') || 'primary model';
+      rows.push({
+        key: ':mem-embeddings',
+        immediateClick: true,
+        cols: [
+          { text: '  Memory embeddings ', style: dim },
+          { text: embMode, style: { fg: C(embMode === 'openai' || embMode === 'gemini' ? t.warn : t.strong), bold: true } },
+          { text: embMode === 'local' ? '  (offline)' : embMode === 'local-http' ? '  (localhost)' : '  (cloud)', style: { fg: C(t.faint) } },
+        ],
+        detail: '',
+      });
+      rows.push({
+        key: ':mem-helper',
+        immediateClick: true,
+        cols: [
+          { text: '  Upkeep helper     ', style: dim },
+          { text: helperLabel, style: { fg: C(t.strong) } },
+          { text: '  (enter to edit)', style: { fg: C(t.faint) } },
+        ],
+        detail: '',
+      });
+      rows.push({
         key: ':hdr-updates',
         header: true,
         cols: [{ text: 'Updates', style: { fg: C(t.accent), bold: true } }],
@@ -257,6 +288,46 @@ const statusIcon = (s: string, a: boolean) => (s === 'done' ? (a ? 'v' : '✓') 
 const TITLES = { tasks: 'Background tasks', routines: 'Routines', memory: 'Memory', skills: 'Skills', files: 'Workspace files', settings: 'Providers', identity: 'Identity', chat: '' } as const;
 const EMPTY = { tasks: 'No background tasks. n starts one (the bot works on it in the background).', routines: 'No routines. n schedules a prompt with cron, e.g. 0 9 * * 1-5.', memory: 'Nothing remembered yet. n adds a fact every bot can recall.', skills: 'No skills. n creates one (a Markdown playbook bots can load).', files: 'This folder is empty.', settings: 'Loading providers…', identity: 'Loading the identity files…', chat: '' } as const;
 
+const fmtCapK = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n % 1000 === 0 ? 0 : 1)}k` : String(Math.max(0, Math.round(n))));
+const toPrintableAscii = (s: string) => s.replace(/[^\x20-\x7e]/g, '?');
+const clipSafe = (line: Line, maxW: number, isAscii: boolean): Line => {
+  const safe = isAscii ? line.map((sp) => ({ ...sp, text: toPrintableAscii(sp.text) })) : line;
+  const targetW = Math.max(0, Math.floor(maxW));
+  if (lineWidth(safe) <= targetW) return safe;
+  if (!isAscii) return clipLine(safe, targetW);
+  if (targetW === 0) return [];
+  const clipped = clipLine(safe, targetW);
+  return clipped.map((sp) => ({ ...sp, text: sp.text.replace(/\u2026/g, '.') }));
+};
+
+/** Compact 1-line MEMORY.md & prompt budget gauge, strictly bounded to `w` columns and printable ASCII when `isAscii`. */
+export function formatBudgetBar(budget: MemoryBudget, w: number, t: Theme, isAscii: boolean): Line {
+  const maxW = Math.max(0, Math.floor(w));
+  const promptPct = Number.isFinite(budget.promptPercent) ? Math.max(0, Math.round(budget.promptPercent)) : 0;
+  const mdPct = Number.isFinite(budget.mdPercent) ? Math.max(0, Math.round(budget.mdPercent)) : 0;
+  const pct = Math.max(promptPct, mdPct);
+  const barW = maxW >= 60 ? 10 : maxW >= 46 ? 6 : 0;
+  const fill = barW ? Math.max(0, Math.min(barW, Math.round((Math.min(100, pct) / 100) * barW))) : 0;
+  const fullCh = isAscii ? '#' : '█';
+  const emptyCh = isAscii ? '.' : '░';
+  const sep = isAscii ? ' | ' : ' · ';
+  const color = budget.status === 'overflow' ? t.err : budget.status === 'warn' ? t.warn : t.accent;
+  const tag = budget.status === 'overflow' ? (isAscii ? ' OVER' : ' OVER') : budget.status === 'warn' ? ' WARN' : '';
+  const omit = budget.omittedCount > 0 ? ` (-${budget.omittedCount})` : '';
+  const raw: Line = [
+    { text: 'Prompt ', style: { fg: C(t.dim) } },
+    ...(barW ? [
+      { text: '[', style: { fg: C(t.dim) } },
+      { text: fullCh.repeat(fill), style: { fg: C(color) } },
+      { text: emptyCh.repeat(barW - fill), style: { fg: C(t.faint) } },
+      { text: '] ', style: { fg: C(t.dim) } },
+    ] : []),
+    { text: `${pct}%`, style: { fg: C(color), bold: true } },
+    { text: ` ${fmtCapK(budget.promptChars)}/${fmtCapK(budget.promptCap)}${sep}${budget.mdLines}/${budget.mdLineCap}L${omit}${tag}`, style: { fg: C(t.dim) } },
+  ];
+  return clipSafe(raw, maxW, isAscii);
+}
+
 export function drawPanel(f: Frame, m: Model, r: Rect, headerH: number) {
   const t = m.theme;
   f.hits.add(r, { kind: 'chat-body' }, HIT_Z.container);
@@ -270,7 +341,11 @@ export function drawPanel(f: Frame, m: Model, r: Rect, headerH: number) {
   const title = m.view === 'files' && m.panels.files ? `${TITLES.files}  ${m.panels.files.path}` : TITLES[m.view] + scope;
   f.text(x, y, truncate(title, w), { fg: C(t.strong), bold: true });
   if (m.panels.loading) f.text(x + w - 9, y, 'loading…', { fg: C(t.dim) });
-  y += 2;
+  y += 1;
+  if (m.view === 'memory' && m.panels.memBudget) {
+    f.line(x, y, formatBudgetBar(m.panels.memBudget, w, t, ascii(m)), w);
+  }
+  y += 1;
   if (m.panels.error) { for (const l of wrap([{ text: m.panels.error, style: { fg: C(t.err) } }], w)) f.line(x, y++, l, w); return; }
   const items = panelItems(m);
   const bottom = r.y + r.h;

@@ -1,4 +1,4 @@
-import type { Agent, AgentMessage, Message, ReplyToMeta, RouteSummary } from '../api/types.js';
+import type { Agent, AgentMessage, Message, RecalledNoteMeta, ReplyToMeta, RouteSummary } from '../api/types.js';
 import { badges } from './badges.js';
 import { isHiddenMessage, routeChipLabel } from '../state/chats.js';
 import type { Line, Span, Style } from '../term/style.js';
@@ -10,7 +10,7 @@ import type { Theme } from './theme.js';
 import { clipLine, lineWidth, wrap } from './wrap.js';
 
 export type BlockKind = 'message' | 'tool' | 'code' | 'agent';
-export interface Block { kind: BlockKind; msgId: string; start: number; end: number; text: string; code?: CodeBlock; toolName?: string }
+export interface Block { kind: BlockKind; msgId: string; start: number; end: number; text: string; code?: CodeBlock; toolName?: string; hasRecalled?: boolean }
 /** `live`: something animates (spinner, streaming), so the result depends on the frame counter. */
 export interface Transcript { lines: Line[]; blocks: Block[]; live?: boolean }
 
@@ -82,7 +82,9 @@ function renderVisible(vis: Message[], o: TranscriptOpts): { lines: Line[]; bloc
     const replyTo = m.meta?.replyTo as ReplyToMeta | undefined;
     const rKey = route ? `${route.action}:${route.taskNumber ?? ''}:${(route.taskNumbers ?? []).join(',')}:${route.mode ?? ''}` : '';
     const repKey = replyTo ? `${replyTo.messageId ?? ''}:${replyTo.taskNumber ?? ''}:${replyTo.status ?? ''}` : '';
-    const key = `${rec ? `${rec.status}|${rec.reply?.length ?? 0}|${rec.updatedAt}|` : ''}${m.id}|${m.content.length}|${m.meta?.status ?? ''}|${m.meta?.streaming ? 1 : 0}|${o.width}|${o.expanded[m.id] ? 1 : 0}|${t.name}|${header ? 1 : 0}|${o.ascii ? 1 : 0}|${m.meta?.reply?.length ?? ''}|${rKey}|${repKey}`;
+    const recalled = Array.isArray(m.meta?.recalled) ? (m.meta!.recalled as RecalledNoteMeta[]) : [];
+    const recKey = recalled.length ? `${recalled.length}:${recalled.map((x) => `${x.id}:${x.matchKind ?? ''}:${x.type ?? ''}:${x.shared ? 1 : 0}`).join(',')}` : '';
+    const key = `${rec ? `${rec.status}|${rec.reply?.length ?? 0}|${rec.updatedAt}|` : ''}${m.id}|${m.content.length}|${m.meta?.status ?? ''}|${m.meta?.streaming ? 1 : 0}|${o.width}|${o.expanded[m.id] ? 1 : 0}|${t.name}|${header ? 1 : 0}|${o.ascii ? 1 : 0}|${m.meta?.reply?.length ?? ''}|${rKey}|${repKey}|${recKey}`;
     if (live) anyLive = true;
     let piece = live ? undefined : cache.get(key);
     if (!piece) {
@@ -185,6 +187,51 @@ function renderMessage(m: Message, header: boolean, o: TranscriptOpts): Piece {
   return assistant(m, header, o);
 }
 
+const toAsciiPrint = (s: string) => s.replace(/[^\x20-\x7e]/g, ' ');
+function clipRecalled(line: Line, maxW: number, isAscii: boolean): Line {
+  const safe = isAscii ? line.map((sp) => ({ ...sp, text: toAsciiPrint(sp.text) })) : line;
+  const targetW = Math.max(0, Math.floor(maxW));
+  if (lineWidth(safe) <= targetW) return safe;
+  if (!isAscii) return clipLine(safe, targetW);
+  if (targetW === 0) return [];
+  return clipLine(safe, targetW).map((sp) => ({ ...sp, text: sp.text.replace(/\u2026/g, '.') }));
+}
+
+/** Compact recalled-notes pill (collapsed or inline-expanded), strictly bounded to `opts.width` and printable ASCII when `opts.ascii`. */
+export function renderRecalledLines(
+  recalled: RecalledNoteMeta[],
+  opts: { width: number; theme: Theme; ascii: boolean; expanded: boolean },
+): Line[] {
+  if (!recalled.length) return [];
+  const t = opts.theme;
+  const maxW = Math.max(0, Math.floor(opts.width));
+  const kinds = [...new Set(recalled.map((r) => (r.matchKind ? sanitize(String(r.matchKind)) : '')).filter(Boolean))];
+  const icon = opts.ascii ? '*' : '✦';
+  const caret = opts.expanded ? (opts.ascii ? 'v' : '▾') : (opts.ascii ? '>' : '▸');
+  const noun = recalled.length === 1 ? 'note' : 'notes';
+  const kindSuffix = kinds.length ? ` (${kinds.join(', ')})` : '';
+  const summary: Line = [
+    { text: `${icon} `, style: { fg: t.accent || undefined } },
+    { text: `Recalled ${recalled.length} ${noun}${kindSuffix} ${caret}`, style: { fg: t.dim || undefined } },
+  ];
+  const out: Line[] = [clipRecalled(summary, maxW, opts.ascii)];
+  if (!opts.expanded) return out;
+  for (const r of recalled) {
+    const kind = r.matchKind ? `[${sanitize(String(r.matchKind))}] ` : '';
+    const typeTag = r.type ? `[${sanitize(String(r.type))}] ` : '';
+    const sharedTag = r.shared ? '[shared] ' : '';
+    const body = sanitize(String(r.content ?? '')).replace(/\s+/g, ' ').trim();
+    const row: Line = [
+      { text: '  ', style: {} },
+      { text: kind, style: { fg: (r.matchKind === 'hybrid' ? t.accent : r.matchKind === 'semantic' ? t.ok : t.dim) || undefined } },
+      { text: `${typeTag}${sharedTag}`, style: { fg: t.accent2 || undefined } },
+      { text: body, style: { fg: t.fg || undefined } },
+    ];
+    out.push(clipRecalled(row, maxW, opts.ascii));
+  }
+  return out;
+}
+
 function userBubble(m: Message, o: TranscriptOpts): Piece {
   const t = o.theme;
   const mono = t.name === 'mono';
@@ -208,7 +255,15 @@ function userBubble(m: Message, o: TranscriptOpts): Piece {
     const pad = bw - 2 - lineWidth(l);
     lines.push([{ text: ' '.repeat(Math.max(0, o.width - bw)) }, { text: ' ', style }, ...l.map((s) => ({ ...s, style })), { text: ' '.repeat(Math.max(0, pad)) + ' ', style }]);
   }
-  return { lines, blocks: [{ kind: 'message', msgId: m.id, start: 0, end: lines.length, text: m.content }] };
+  const recalled = Array.isArray(m.meta?.recalled) ? (m.meta!.recalled as RecalledNoteMeta[]) : [];
+  if (recalled.length > 0) {
+    const rLines = renderRecalledLines(recalled, { width: o.width, theme: t, ascii: o.ascii, expanded: Boolean(o.expanded[m.id]) });
+    for (const rl of rLines) {
+      const rw = lineWidth(rl);
+      lines.push(rw < o.width ? [{ text: ' '.repeat(Math.max(0, o.width - rw)) }, ...rl] : rl);
+    }
+  }
+  return { lines, blocks: [{ kind: 'message', msgId: m.id, start: 0, end: lines.length, text: m.content, ...(recalled.length > 0 ? { hasRecalled: true } : {}) }] };
 }
 
 function assistant(m: Message, header: boolean, o: TranscriptOpts): Piece {

@@ -14,8 +14,28 @@ export interface Message {
 export interface Page { messages: Message[]; hasMore: boolean; oldestId: string | null }
 export const MEMORY_TYPES = ['fact', 'preference', 'workstream', 'journal'] as const;
 export type MemoryType = (typeof MEMORY_TYPES)[number];
+export type MemoryMatchKind = 'hybrid' | 'bm25' | 'semantic';
+export type EmbeddingMode = 'local' | 'local-http' | 'openai' | 'gemini';
+export interface MemoryEmbeddingSettings { mode: EmbeddingMode; cloudConsent: boolean; localUrl: string; model: string }
+export interface MemoryHelperModelSettings { provider: string; model: string }
+export interface MemorySettingsPatch { recall?: boolean; embeddings?: Partial<MemoryEmbeddingSettings>; helperModel?: Partial<MemoryHelperModelSettings> }
+export interface MemoryBudget {
+  agentId: string;
+  entries: number;
+  promptChars: number;
+  promptCap: number;
+  promptPercent: number;
+  omittedCount: number;
+  mdLines: number;
+  mdLineCap: number;
+  mdBytes: number;
+  mdByteCap: number;
+  mdPercent: number;
+  status: 'ok' | 'warn' | 'overflow';
+}
+export interface RecalledNoteMeta { id: string; type?: string; content: string; shared?: boolean; matchKind?: MemoryMatchKind; score?: number }
 /** `type` and `source` exist on servers with bot identity (docs/IDENTITY.md); older servers omit them. */
-export interface Memory { id: string; agentId: string | null; content: string; createdAt: number; type?: MemoryType; source?: 'user' | 'agent' | 'import'; updatedAt?: number }
+export interface Memory { id: string; agentId: string | null; content: string; createdAt: number; type?: MemoryType; source?: 'user' | 'agent' | 'import'; updatedAt?: number; score?: number; matchKind?: MemoryMatchKind }
 export interface Routine { id: string; agentId: string; name: string; cron: string; prompt: string; enabled: boolean; chatId?: string | null; lastRunAt: number | null; nextRunAt: number | null; createdAt: number; running?: boolean }
 export interface Task { id: string; agentId: string; parentThreadId: string | null; title: string; prompt: string; status: string; result: string; createdAt: number; finishedAt: number | null }
 /** `scope`/`enabled`/`overridden` come from GET /api/agents/:id/skills (bot identity); the shared list omits them. */
@@ -350,11 +370,25 @@ export interface Pause { all: boolean; bots: string[] }
 export interface OnboardingState { needed: boolean; [k: string]: unknown }
 export interface OnboardingBody { name?: string; timezone?: string; style?: 'concise' | 'balanced' | 'detailed'; about?: string; template?: string; botName?: string; brief?: { time: string; prompt?: string; agentId?: string } }
 
-/** Memory recall, nightly upkeep, and MEMORY.md export/import (docs/MEMORY.md). */
-export interface MemorySettings { recall: boolean }
-export interface MemoryUpkeepConfig { agentId: string; enabled: boolean; time: string; lastRunAt: number | null; lastStatus: string | null; lastError: string | null }
-export interface MemoryProposalOp { op: 'merge' | 'rewrite' | 'archive' | 'add'; id?: string; ids?: string[]; content?: string; type?: MemoryType; reason?: string; before: { id: string; content: string; type: string }[] }
-export interface MemoryProposal { id: string; agentId: string; status: 'pending' | 'applied' | 'dismissed' | 'superseded'; ops: MemoryProposalOp[]; note: string; createdAt: number; resolvedAt: number | null; results?: string[] }
+/** Memory recall, hybrid embeddings, multi-thread helper-model upkeep, undo journal, and MEMORY.md export/import (docs/MEMORY.md). */
+export interface MemorySettings { recall: boolean; embeddings?: MemoryEmbeddingSettings; helperModel?: MemoryHelperModelSettings }
+export interface MemoryUpkeepConfig {
+  agentId: string; enabled: boolean; time: string;
+  includeShared?: boolean; helperProvider?: string | null; helperModel?: string | null;
+  lastRunAt: number | null; lastStatus: string | null; lastError: string | null;
+}
+export interface MemoryProposalOp { op: 'merge' | 'rewrite' | 'archive' | 'add'; id?: string; ids?: string[]; content?: string; type?: MemoryType; reason?: string; before: { id: string; content: string; type: string; shared?: boolean }[] }
+export interface MemoryProposal { id: string; agentId: string; status: 'pending' | 'applied' | 'dismissed' | 'superseded'; ops: MemoryProposalOp[]; note: string; createdAt: number; resolvedAt: number | null; results?: string[]; journalId?: string }
+export interface UpkeepJournalEntry {
+  id: string;
+  agentId: string;
+  proposalId: string | null;
+  appliedAt: number;
+  undoneAt: number | null;
+  summary: string;
+  snapshotBefore: { op: string; memories: { id: string; content: string; type: string }[] }[];
+  snapshotAfter: { op: string; createdIds: string[]; touchedIds: string[] }[];
+}
 export interface MemoryUpkeepView { config: MemoryUpkeepConfig; nextRunAt: number | null; running: boolean; pending: MemoryProposal | null; recent: MemoryProposal[] }
 export interface MemoryUpkeepRunResult { proposal: MemoryProposal | null; note: string; dropped?: number }
 export interface MemoryImportResult { ok: boolean; dryRun: boolean; parsed: number; added?: number; skipped?: number; removed?: number; [k: string]: unknown }

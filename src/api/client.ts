@@ -1,4 +1,4 @@
-import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemorySettings, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, SidebarInput, SidebarState, McpServerView } from './types.js';
+import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemoryBudget, MemorySettings, MemorySettingsPatch, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, UpkeepJournalEntry, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, SidebarInput, SidebarState, McpServerView } from './types.js';
 
 /**
  * The server's CSRF marker. Maestro reads `x-maestro`; servers from before the rename only know `x-grokbot`, so both
@@ -291,14 +291,17 @@ export class Api {
   triggerSettings = () => this.get<{ watchRoots: string[] }>('/api/routine-triggers/settings');
   putTriggerSettings = (watchRoots: string[]) => this.put<{ watchRoots: string[] }>('/api/routine-triggers/settings', { watchRoots });
 
-  // ---- memory recall, upkeep, MEMORY.md export/import (docs/MEMORY.md) ----
+  // ---- memory recall, hybrid embeddings, budget, upkeep, undo journal, MEMORY.md export/import (docs/MEMORY.md) ----
+  memoryBudget = (agentId?: string) => this.get<MemoryBudget>(`/api/memory/budget${agentId ? `?agentId=${enc(agentId)}` : ''}`);
   memorySettings = () => this.get<MemorySettings>('/api/memory/settings');
-  putMemorySettings = (recall: boolean) => this.put<MemorySettings>('/api/memory/settings', { recall });
+  putMemorySettings = (patch: boolean | MemorySettingsPatch) => this.put<MemorySettings>('/api/memory/settings', typeof patch === 'boolean' ? { recall: patch } : patch);
   memoryUpkeep = (agentId: string) => this.get<MemoryUpkeepView>(`/api/agents/${enc(agentId)}/memory-upkeep`);
-  putMemoryUpkeep = (agentId: string, patch: { enabled?: boolean; time?: string }) => this.put<MemoryUpkeepView>(`/api/agents/${enc(agentId)}/memory-upkeep`, patch);
+  putMemoryUpkeep = (agentId: string, patch: { enabled?: boolean; time?: string; includeShared?: boolean; helperProvider?: string | null; helperModel?: string | null }) => this.put<MemoryUpkeepView>(`/api/agents/${enc(agentId)}/memory-upkeep`, patch);
   runMemoryUpkeep = (agentId: string) => this.req<MemoryUpkeepRunResult>('POST', `/api/agents/${enc(agentId)}/memory-upkeep/run`, {}, { timeoutMs: 60_000 });
   applyMemoryProposal = (id: string, ops?: number[]) => this.post<MemoryProposal>(`/api/memory/proposals/${enc(id)}/apply`, ops ? { ops } : {});
   dismissMemoryProposal = (id: string) => this.post<MemoryProposal>(`/api/memory/proposals/${enc(id)}/dismiss`, {});
+  upkeepJournal = (agentId?: string, limit = 10) => this.get<{ entries: UpkeepJournalEntry[] }>(`/api/memory/upkeep/journal?${new URLSearchParams({ ...(agentId ? { agentId } : {}), limit: String(limit) })}`);
+  undoUpkeepJournal = (id: string) => this.post<{ entry: UpkeepJournalEntry; restored: number; removed: number }>(`/api/memory/upkeep/undo/${enc(id)}`, {});
   exportMemoryMd = async (o: { agentId?: string; scope?: 'agent' | 'shared' } = {}) => {
     const q = new URLSearchParams({ ...(o.agentId ? { agentId: o.agentId } : {}), ...(o.scope ? { scope: o.scope } : {}) });
     return (await this.bin('GET', `/api/memory/export${q.size ? `?${q}` : ''}`)).buf;

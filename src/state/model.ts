@@ -1,4 +1,4 @@
-import type { Agent, AgentMessage, Approval, Chain, ChatSummary, ChatTask, ChatTaskDetail, ContextUsageSnapshot, Health, IdentityView, McpServerView, Memory, MemoryType, Message, Providers, RouteSummary, Routine, Settings, Skill, Task, Template, WorkspaceView, SecretRequest, Room, RoomView, Usage, Pause } from '../api/types.js';
+import type { Agent, AgentMessage, Approval, Chain, ChatSummary, ChatTask, ChatTaskDetail, ContextUsageSnapshot, Health, IdentityView, McpServerView, Memory, MemoryBudget, MemorySettings, MemoryType, Message, Providers, RouteSummary, Routine, Settings, Skill, Task, Template, WorkspaceView, SecretRequest, Room, RoomView, Usage, Pause } from '../api/types.js';
 import type { TriggerKind } from './composer.js';
 import type { Config } from '../config.js';
 import type { ServerLocal } from '../localstate.js';
@@ -82,6 +82,10 @@ export interface Panels {
   identity?: IdentityView;
   /** Memory filters: by type, and by who sees it (this bot / shared / everything). */
   memType: MemoryType | 'all'; memScope: 'all' | 'bot' | 'shared';
+  /** Live MEMORY.md & prompt budget gauge (null when unavailable). */
+  memBudget: MemoryBudget | null;
+  /** Hybrid embedding & helper-model settings displayed in 7 Settings. */
+  memSettings?: MemorySettings | null;
   files?: WorkspaceView; filesPath: string;
   settings?: Settings; providers?: Providers;
   scroll: number;
@@ -138,7 +142,7 @@ export interface Model {
   quitArmedAt: number;
   termFocused: boolean;
   /** Server features detected at connect. */
-  features: { agentMessaging: boolean; /** per-bot identity, typed memory, scoped skills and templates (docs/IDENTITY.md) */ identity: boolean; /** browser takeover + live view (docs/BROWSER-CLIENT.md) */ takeover: boolean; /** bot messaging v2: chains, cancel, intents, peer status (docs/BOT-MESSAGING.md) */ messagingV2: boolean; /** approval levels, remembered decisions, digests (docs/APPROVALS.md) */ approvalPolicy: boolean; /** secret requests (docs/SECRETS.md) */ secrets: boolean; /** group chats (docs/GROUP-CHATS.md) */ rooms: boolean; /** usage, caps and pause (docs/USAGE.md) */ usage: boolean; /** multiple chats per bot (#11) */ multipleChats: boolean; /** smart parallel chat tasks (Phase 1) */ parallelTasks: boolean; /** scheduled on-disk backups & rotation (Phase 2) */ scheduledBackups: boolean; /** server-synced sidebar pins & sections (Phase 4 Wave 2) */ sidebarSync: boolean };
+  features: { agentMessaging: boolean; /** per-bot identity, typed memory, scoped skills and templates (docs/IDENTITY.md) */ identity: boolean; /** browser takeover + live view (docs/BROWSER-CLIENT.md) */ takeover: boolean; /** bot messaging v2: chains, cancel, intents, peer status (docs/BOT-MESSAGING.md) */ messagingV2: boolean; /** approval levels, remembered decisions, digests (docs/APPROVALS.md) */ approvalPolicy: boolean; /** secret requests (docs/SECRETS.md) */ secrets: boolean; /** group chats (docs/GROUP-CHATS.md) */ rooms: boolean; /** usage, caps and pause (docs/USAGE.md) */ usage: boolean; /** multiple chats per bot (#11) */ multipleChats: boolean; /** smart parallel chat tasks (Phase 1) */ parallelTasks: boolean; /** scheduled on-disk backups & rotation (Phase 2) */ scheduledBackups: boolean; /** server-synced sidebar pins & sections (Phase 4 Wave 2) */ sidebarSync: boolean; /** hybrid semantic memory search + budget gauge + undo journal (Phase 5 Wave 1A) */ hybridMemory: boolean };
   /** Last synced server sidebar revision (0 = never synced / empty). */
   sidebarRevision: number;
   /** Per-bot skills for composer autocomplete (MT-27). */
