@@ -3,6 +3,17 @@
 All notable changes to termBot. The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-21
+
+### Added
+- **Single multicall Bun binary & capability contract (`MT-38` / `D-5`)**: compiled `termbot` and Maestro (`__maestro-server`) into one self-contained binary per platform, replaced `server.pin` with `server.compat.json`, and enforced `/api/health` `apiVersion: 1` / `minClientVersion: '0.3.0'` negotiation.
+- **Signed background auto-update (`MT-16` / `#2`)**: Ed25519 + SHA-256 verified background update pipeline with `updateChannel`, `autoUpdate` (`apply`/`notify`/`off`), `O_EXCL` `update.lock`, atomic swap/rollback, `7 Settings` UI, `^k` update controls, and `80x24` footer notifications.
+- **Windows Authenticode pipeline (`MT-39` / `D-3`)**: added `scripts/release/sign-windows.mjs` and fail-closed `Test-AuthenticodePolicy` in `install.ps1` (live Windows CA Authenticode signing remains host-gated `BLOCKED` on headless Linux).
+- **Web + TUI parity (`MT-28`, `MT-27`, `MT-40`)**: synced SQLite v3 sidebar pins/sections/order, deterministic colored `@bot` mentions in 1-on-1 chats and Rooms, `@` mention popup, unified `/` Commands + Skills + MCPs popup, and mid-prompt `$` Skills autocomplete.
+
+### Changed
+- Bundled Maestro `v0.4.0` (`7c867c2`) in all 5 platform multicall archives and updated `GAPS.md` (`MT-17` desktop tray wrapper and Mobile PWA noted as Maestro-only surfaces).
+
 ## [0.3.0] - 2026-12-15
 
 ### Added
