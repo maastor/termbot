@@ -1,4 +1,4 @@
-import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemoryBudget, MemorySettings, MemorySettingsPatch, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, UpkeepJournalEntry, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, SidebarInput, SidebarState, McpServerView } from './types.js';
+import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemoryBudget, MemorySettings, MemorySettingsPatch, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, UpkeepJournalEntry, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, SidebarInput, SidebarState, McpServerView, SharedTableColumn, SharedTableSummary, SharedTableRow, SharedTableRowsPage } from './types.js';
 
 /**
  * The server's CSRF marker. Maestro reads `x-maestro`; servers from before the rename only know `x-grokbot`, so both
@@ -216,6 +216,26 @@ export class Api {
   postRoomMessage = (id: string, content: string) => this.post<{ message: RoomMessage; woke?: string[] }>(`/api/rooms/${enc(id)}/messages`, { content });
   clearRoom = (id: string) => this.del<unknown>(`/api/rooms/${enc(id)}/messages`);
   stopRoom = (id: string) => this.post<{ stopped?: number }>(`/api/rooms/${enc(id)}/stop`, {});
+  roomTasks = (id: string) => this.get<ChatTask[]>(`/api/rooms/${enc(id)}/tasks`);
+  roomTaskDetail = (id: string, taskId: string) => this.get<ChatTaskDetail>(`/api/rooms/${enc(id)}/tasks/${enc(taskId)}`);
+  steerRoomTask = (id: string, taskId: string, content: string, mode?: SteerMode) =>
+    this.post<{ ok: boolean; task: ChatTask; steer: TaskSteer }>(`/api/rooms/${enc(id)}/tasks/${enc(taskId)}/steer`, { content, ...(mode ? { mode } : {}) });
+  cancelRoomTask = (id: string, taskId: string, reason?: string) =>
+    this.post<{ ok: boolean; task: ChatTask }>(`/api/rooms/${enc(id)}/tasks/${enc(taskId)}/cancel`, reason ? { reason } : {});
+
+  // ---- shared structured tables (Phase 5 Wave 1B) ----
+  tables = () => this.get<{ tables: SharedTableSummary[] } | SharedTableSummary[]>('/api/tables').then((r) => (Array.isArray(r) ? r : r.tables ?? []));
+  createTable = (body: { name: string; description?: string; columns: SharedTableColumn[] }) => this.post<SharedTableSummary>('/api/tables', body);
+  deleteTable = (name: string) => this.del<{ ok: boolean }>(`/api/tables/${enc(name)}`);
+  tableRows = (name: string, o: { q?: string; limit?: number; offset?: number } = {}) => {
+    const qs = new URLSearchParams();
+    if (o.q) qs.set('q', o.q);
+    if (o.limit !== undefined) qs.set('limit', String(o.limit));
+    if (o.offset !== undefined) qs.set('offset', String(o.offset));
+    return this.get<SharedTableRowsPage>(`/api/tables/${enc(name)}/rows${qs.size ? `?${qs}` : ''}`);
+  };
+  upsertTableRow = (name: string, body: { id?: string; data: Record<string, unknown> }) => this.post<SharedTableRow>(`/api/tables/${enc(name)}/rows`, body);
+  deleteTableRow = (name: string, rowId: string) => this.del<{ ok: boolean }>(`/api/tables/${enc(name)}/rows/${enc(rowId)}`);
 
   // ---- usage, caps, pause (docs/USAGE.md) ----
   usage = (days = 30) => this.get<Usage>(`/api/usage?days=${days}`);

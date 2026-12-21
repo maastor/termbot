@@ -23,7 +23,7 @@ import { security } from '../browser/protocol.js';
 import { HIT_Z } from './hits.js';
 import { clipLine, lineWidth, wrap } from './wrap.js';
 import { computePopupRect, themeSafeMentionColor, wrapStyledInput, type ComposerPopupItem } from '../state/composer.js';
-import { activeRoomPopup } from '../state/rooms.js';
+import { activeRoomPopup, formatRoomTaskStrip } from '../state/rooms.js';
 
 const C = (c: string) => c || undefined;
 
@@ -158,6 +158,7 @@ export function helpLines(m: Model, w: number): Line[] {
       && (b.action !== 'browser-view' || m.features.takeover)
       && (!['chats', 'prev-chat', 'next-chat'].includes(b.action) || m.features.multipleChats)
       && (b.action !== 'chat-tasks' || m.features.parallelTasks)
+      && (b.action !== 'tables' || m.features.sharedTables)
     );
     for (const b of rows) {
       const view = b.views ? `  (${b.views.join(', ')})` : '';
@@ -358,7 +359,7 @@ function rooms(f: Frame, m: Model, o: Extract<Overlay, { kind: 'rooms' }>, top: 
   const t = m.theme; const A = ascii(m);
   const r = overlayRect(m, 100, Math.min(m.rows - 2, 30));
   const inRoom = !!o.room;
-  const bg = panel(f, m, r, inRoom ? o.room!.view.room.name : 'Group chats', inRoom ? 'enter send · tab @ · ^e members · ^x stop · ^d clear · esc' : 'enter open · n new · e edit · m members · d delete · esc', t.accent2, top);
+  const bg = panel(f, m, r, inRoom ? o.room!.view.room.name : 'Group chats', inRoom ? truncate(r.w >= 78 ? 'enter send · tab @ · ^t tasks · ^k stop · ^e members · ^d clear · esc' : 'enter · ^t tasks · ^k stop · ^e · esc', r.w - 6) : 'enter open · n new · e edit · m members · d delete · esc', t.accent2, top);
   const inner = r.w - 6;
   if (o.error) { f.text(r.x + 3, r.y + 1, truncate(o.error, inner), { fg: C(t.err), bg }); }
   if (!inRoom) {
@@ -378,12 +379,15 @@ function rooms(f: Frame, m: Model, o: Extract<Overlay, { kind: 'rooms' }>, top: 
     return;
   }
   const room = o.room!;
-  const bodyH = r.h - 6;
+  const strip = formatRoomTaskStrip(room.tasks ?? [], m.agents, inner, A);
+  const bodyY = r.y + (strip ? 2 : 1);
+  const bodyH = Math.max(1, r.h - (strip ? 7 : 6));
+  if (strip) f.text(r.x + 3, r.y + 1, strip, { fg: C(t.accent2), bg, bold: true });
   const lines = roomLines(m, room.view.messages, inner);
   const maxScroll = Math.max(0, lines.length - bodyH);
   room.scroll = Math.min(room.scroll, maxScroll);
   const from = Math.max(0, lines.length - bodyH - room.scroll);
-  for (let i = 0; i < bodyH && from + i < lines.length; i++) f.line(r.x + 3, r.y + 1 + i, clipLine(lines[from + i], inner));
+  for (let i = 0; i < bodyH && from + i < lines.length; i++) f.line(r.x + 3, bodyY + i, clipLine(lines[from + i], inner));
   const typing = (room.view.typing ?? []).map((id) => m.agents.find((a) => a.id === id)?.name ?? 'a bot');
   if (typing.length) f.text(r.x + 3, r.y + r.h - 5, truncate(`${(A ? SPINNER_ASCII : SPINNER)[m.frame % (A ? 4 : 10)]} ${typing.join(', ')} ${typing.length > 1 ? 'are' : 'is'} replying…`, inner), { fg: C(t.running), bg });
   f.box({ x: r.x + 1, y: r.y + r.h - 4, w: r.w - 2, h: 3 }, { fg: C(t.accent), bg }, { ascii: A });

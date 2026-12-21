@@ -26,6 +26,7 @@ export function commands(m: Model): Command[] {
   add('next-chat', 'Next chat', ']', m.features.multipleChats && open);
   add('chat-tasks', 'Parallel tasks for this chat (inspect, steer, cancel)', 't', m.features.parallelTasks && open);
   add('rooms', `Group chats${Object.values(m.roomUnread).reduce((a, b) => a + b, 0) ? ` (${Object.values(m.roomUnread).reduce((a, b) => a + b, 0)} new)` : ''}`, 'M', m.features.rooms);
+  add('tables', 'Shared tables (inspect, filter, delete)', 'T', m.features.sharedTables);
   add('usage', 'Usage and caps', 'U', m.features.usage);
   add('pause-bot', m.pause.bots.includes(m.openId ?? '') ? 'Resume this bot' : 'Pause this bot', 'P', m.features.usage && open);
   add('pause-all', m.pause.all ? 'Resume every bot' : 'Pause every bot', undefined, m.features.usage);

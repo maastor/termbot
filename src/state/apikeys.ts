@@ -20,6 +20,7 @@ export const SETTINGS_SCREENS: readonly SettingsScreenItem[] = [
   { key: ':open-computers', cmd: 'computers', label: 'Computers', desc: 'Sandboxed machines' },
   { key: ':open-channels', cmd: 'channels', label: 'Channels', desc: 'Telegram bots & pairing' },
   { key: ':open-rooms', cmd: 'rooms', label: 'Rooms', desc: 'Group chats', shortcut: 'M' },
+  { key: ':open-tables', cmd: 'tables', label: 'Tables', desc: 'Shared structured tables', shortcut: 'T' },
 ];
 
 /** Mask every code point of a secret so raw key material is never rendered. */

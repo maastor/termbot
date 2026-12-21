@@ -32,6 +32,7 @@ import { openChannels } from './channels.js';
 import { canClearProviderKey, providerKeyPatch, redactSecret, SETTINGS_SCREENS } from './apikeys.js';
 import { canEditWorkspaceFile, extOf, isSafeTextContent, splitDirAndName, validateFileName, validateWorkspacePath } from './files.js';
 import { loadRooms, onRoomEvent, openRooms, roomsKey } from './rooms.js';
+import { openSharedTables } from './tables.js';
 import { loadPause, onUsageEvent, openUsage, openPrices, usageKey, togglePauseBot, togglePauseAll } from './usage.js';
 import { checkOnboarding } from './onboarding.js';
 import { loadSecrets, onSecretEvent, pendingSecretForOpen, answerSecret, declineSecret, answerFirstSecret } from './secrets.js';
@@ -85,7 +86,7 @@ export function createModel(o: InitOpts): Model {
     openId: null, view: 'chat', threads: {}, chat: {}, input: ed(), drafts: {}, histIdx: null, histDraft: '', attachments: [],
     panels: { idx: 0, loading: false, filesPath: '.', scroll: 0, memType: 'all', memScope: 'all', memBudget: null, memSettings: null }, attachPane: false, overlays: [], toast: null, quitArmedAt: 0, termFocused: true,
     takeovers: [], dismissedTakeovers: new Set(), browserSessions: {}, browser: null, termInfo: { cell: null, pixelMouse: false, da1: null },
-    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false, multipleChats: false, parallelTasks: false, scheduledBackups: false, sidebarSync: false, hybridMemory: false }, sidebarRevision: 0, composerSkills: {}, composerMcp: {}, composerPopup: { idx: 0, dismissed: null }, chats: {}, chatTasks: {}, routes: {}, lastBootId: null, templates: [], runSettings: {}, contextUsage: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], roomUnread: {}, roomSeeded: new Set(), pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
+    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false, multipleChats: false, parallelTasks: false, scheduledBackups: false, sidebarSync: false, hybridMemory: false, unifiedOrchestration: false, sharedTables: false }, sidebarRevision: 0, composerSkills: {}, composerMcp: {}, composerPopup: { idx: 0, dismissed: null }, chats: {}, chatTasks: {}, routes: {}, lastBootId: null, templates: [], runSettings: {}, contextUsage: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], roomUnread: {}, roomSeeded: new Set(), pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
   } as Model;
 }
 
@@ -130,6 +131,8 @@ export function onHealth(m: Model, h: unknown, ctx: Ctx): boolean {
   m.features.scheduledBackups = advertisesFeature(h, 'scheduled-backups');
   m.features.sidebarSync = advertisesFeature(h, 'sidebar-sync');
   m.features.hybridMemory = advertisesFeature(h, 'hybrid-memory');
+  m.features.unifiedOrchestration = advertisesFeature(h, 'unified-orchestration');
+  m.features.sharedTables = advertisesFeature(h, 'shared-tables');
   ctx.log.info('server', { version: h.version, apiVersion: compat.apiVersion, schema: h.schemaVersion });
   return true;
 }
@@ -281,6 +284,8 @@ export function loadAll(m: Model, ctx: Ctx) {
       m.conn.health = h;
       m.features.sidebarSync = advertisesFeature(h, 'sidebar-sync');
   m.features.hybridMemory = advertisesFeature(h, 'hybrid-memory');
+  m.features.unifiedOrchestration = advertisesFeature(h, 'unified-orchestration');
+  m.features.sharedTables = advertisesFeature(h, 'shared-tables');
     }
     detect(m, ctx); detectMessaging(m, ctx); detectApprovals(m, ctx); detectChatsAndTasks(m, ctx);
     if (m.features.sidebarSync) syncSidebarOnConnect(m, ctx);
@@ -539,7 +544,12 @@ export function onReset(m: Model, ctx: Ctx) { loadAll(m, ctx); }
 
 export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
   if (onTakeoverEvent(m, e, ctx)) return;
-  if (onChatTaskEvent(m, e, ctx)) return;
+  const isChatTaskEvt = e.type.startsWith('chat_task.');
+  const handledChatTask = onChatTaskEvent(m, e, ctx);
+  if (isChatTaskEvt && m.view === 'tasks') {
+    run(ctx, ctx.api.tasks(m.openId ?? undefined), (mm, t) => { mm.panels.tasks = asList(t); }, () => {});
+  }
+  if (handledChatTask && !isChatTaskEvt) return;
   onTaskThreadStreamEvent(m, e);
   onBotMsgEvent(m, e, ctx);
   if (onSecretEvent(m, e, ctx)) return;
@@ -1303,6 +1313,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'help': m.overlays.push({ kind: 'help', scroll: 0 }); return;
     case 'approvals': m.overlays.push({ kind: 'approvals', idx: 0 }); return;
     case 'rooms': openRooms(m, ctx); return;
+    case 'tables': openSharedTables(m, ctx); return;
     case 'usage': openUsage(m, ctx); return;
     case 'policy': openPolicy(m, ctx); return;
     case 'policy-bot': pickLevel(m, ctx, 'agent'); return;
@@ -1783,6 +1794,10 @@ function key(m: Model, k: Key, ctx: Ctx) {
   const typing = ctxName === 'input' || ctxName === 'approval' || ctxName === 'takeover' || ctxName === 'secret';
   const globalA = lookup('global', k.id);
   if (globalA && !(typing && k.id === 'tab' && false)) return act(m, globalA, ctx);
+  if (ctxName === 'panel') {
+    const pa = lookup('panel', k.id, m.view);
+    if (pa) return panelAction(m, pa, ctx);
+  }
   if (!typing) { const na = lookupNotTyping(k.id); if (na) return act(m, na, ctx); }
   const a = lookup(ctxName, k.id, m.view);
   if (ctxName === 'input') return inputKey(m, k, a, ctx);

@@ -207,6 +207,7 @@ export type AppEvent =
   | { type: 'approval_digest'; count: number; byAgent?: Record<string, number>; byTool?: Record<string, number>; ids?: string[] }
   | { type: 'computers_changed' }
   | { type: 'channels_changed' }
+  | { type: 'tables_changed'; tableName?: string }
   | { type: 'context.usage'; usage: ContextUsageSnapshot }
   | { type: 'compaction.status'; threadId: string; agentId: string; compacting: boolean; compactedTurns?: number; compactionCount: number; lastCompactedAt: number | null; method?: string };
 
@@ -274,6 +275,7 @@ export interface ChatTask {
   id: string;
   agentId: string;
   parentThreadId: string;
+  roomId?: string;
   taskNumber: number;
   threadId: string;
   originMessageId: string;
@@ -445,3 +447,14 @@ export interface ChannelChat {
   chatId: string; status: 'allowed' | 'blocked' | 'pending'; trust: 'owner' | 'guest';
   title?: string; username?: string; code?: string | null; updatedAt?: number; lastMessageAt?: number | null;
 }
+
+/** Shared structured tables (Phase 5 Wave 1B). */
+export type SharedColumnType = 'text' | 'number' | 'boolean' | 'json';
+export interface SharedTableColumn { name: string; type: SharedColumnType; required?: boolean }
+export interface SharedTableSummary {
+  name: string; description: string; columns: SharedTableColumn[]; rowCount: number; createdAt: number; updatedAt: number;
+}
+export interface SharedTableRow {
+  id: string; tableName: string; data: Record<string, unknown>; createdBy: string; createdAt: number; updatedAt: number;
+}
+export interface SharedTableRowsPage { table: SharedTableSummary; rows: SharedTableRow[]; total: number }

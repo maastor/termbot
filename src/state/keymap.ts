@@ -8,7 +8,7 @@ export type Action =
   | 'page-up' | 'page-down' | 'half-up' | 'half-down' | 'prev-block' | 'next-block' | 'toggle-block' | 'copy-block' | 'copy-last' | 'run-code' | 'pager' | 'focus-input' | 'retry' | 'clear-chat'
   | 'send' | 'newline' | 'editor' | 'attach-file' | 'run-settings'
   | 'approve' | 'deny' | 'later' | 'chains' | 'cancel-message' | 'answer-question' | 'secret-answer' | 'secret-decline' | 'secret-later' | 'answer-secret' | 'rooms' | 'usage' | 'policy' | 'policy-bot' | 'policy-chat' | 'stored-secrets' | 'mcp' | 'triggers' | 'export-bot' | 'import-bot' | 'prices' | 'panel-triggers' | 'pause-bot' | 'pause-all' | 'approve-bot' | 'approve-all-bots' | 'approve-like' | 'deny-like'
-  | 'chats' | 'prev-chat' | 'next-chat' | 'chat-tasks'
+  | 'chats' | 'prev-chat' | 'next-chat' | 'chat-tasks' | 'tables'
   | 'browser-view' | 'takeover-open' | 'takeover-headed' | 'takeover-view' | 'takeover-copy' | 'takeover-done' | 'takeover-cancel' | 'takeover-later'
   | 'panel-new' | 'panel-delete' | 'panel-edit' | 'panel-run' | 'panel-toggle' | 'panel-cancel' | 'panel-up-dir' | 'panel-refresh' | 'panel-key' | 'panel-model' | 'panel-provider'
   | 'memory-type' | 'memory-scope' | 'memory-set-type' | 'memory-move' | 'memory-upkeep' | 'memory-export' | 'memory-import' | 'memory-recall' | 'identity-workspace' | 'identity-prompt' | 'identity-history';
@@ -146,6 +146,7 @@ export const NOT_TYPING: Binding[] = [
   { ctx: 'global', keys: ['8'], label: '', desc: '', action: 'view-identity' },
   { ctx: 'global', keys: ['S'], label: 'S', desc: 'Answer a bot that is asking for a secret', action: 'answer-secret' },
   { ctx: 'global', keys: ['M'], label: 'M', desc: 'Group chats (rooms)', action: 'rooms' },
+  { ctx: 'global', keys: ['T'], label: 'T', desc: 'Shared tables (rows & schema)', action: 'tables' },
   { ctx: 'global', keys: ['U'], label: 'U', desc: 'Usage and caps', action: 'usage' },
   { ctx: 'global', keys: ['P'], label: 'P', desc: 'Pause / resume this bot (usage screen: all bots)', action: 'pause-bot' },
   { ctx: 'global', keys: ['C'], label: 'C', desc: 'Bot chains: who asked whom, cancel, work threads (when the server has them)', action: 'chains' },

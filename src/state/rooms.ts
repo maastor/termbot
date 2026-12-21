@@ -1,12 +1,76 @@
 /** Group chats (Maestro docs/GROUP-CHATS.md): a list, a room with a composer, `@` completion, live replies. */
 import { ApiError } from '../api/client.js';
-import type { Room, RoomMessage } from '../api/types.js';
+import type { ChatTask, Room, RoomMessage } from '../api/types.js';
 import type { Key } from '../term/input.js';
+import { sanitizeInline, truncate, width } from '../term/width.js';
 import { ed, editKey } from './editor.js';
 import { applyComposerCompletion, buildComposerPopupItems, detectComposerTrigger, type ComposerPopupItem, type ComposerTrigger } from './composer.js';
-import type { Model } from './model.js';
-import { openAdmin } from './admin.js';
+import type { AdminRow, AdminState, Model } from './model.js';
+import { loadRows, openAdmin } from './admin.js';
 import { agentById, confirm, errText, field, form, run, toast, type Ctx } from './update.js';
+
+const ROOM_TASK_EVENTS = [
+  'chat_task.created',
+  'chat_task.updated',
+  'chat_task.steered',
+  'chat_task.completed',
+  'chat_task.failed',
+  'chat_task.cancelled',
+  'chat_task.interrupted',
+];
+
+function roomTaskRank(t: ChatTask): number {
+  if (t.awaitingHuman === 'approval') return 0;
+  if (t.awaitingHuman === 'secret') return 1;
+  if (t.status === 'running') return 2;
+  return 3;
+}
+
+function clipToWidth(raw: string, w: number, isAscii: boolean): string {
+  if (w <= 0) return '';
+  const cleaned = isAscii ? sanitizeInline(raw).replace(/[^\x20-\x7e]/g, '?') : sanitizeInline(raw);
+  if (width(cleaned) <= w) return cleaned;
+  if (isAscii) return w <= 3 ? cleaned.slice(0, w) : `${cleaned.slice(0, w - 3)}...`;
+  return truncate(cleaned, w);
+}
+
+/** Pure 1-line Room Task Strip formatter, clipped safely to `w` columns (strict ASCII when `isAscii`). */
+export function formatRoomTaskStrip(
+  tasks: ChatTask[],
+  agents: { id: string; name: string }[],
+  w: number,
+  isAscii: boolean,
+): string {
+  if (w <= 0) return '';
+  const active = tasks
+    .filter((t) => t.status === 'queued' || t.status === 'running')
+    .sort((a, b) => roomTaskRank(a) - roomTaskRank(b) || a.taskNumber - b.taskNumber);
+  if (!active.length) return '';
+  const byId = new Map(agents.map((a) => [a.id, a.name]));
+  const parts = active.map((t) => {
+    const icon = t.awaitingHuman === 'approval'
+      ? (isAscii ? '[!]' : '⚠')
+      : t.awaitingHuman === 'secret'
+        ? (isAscii ? '[K]' : '🔑')
+        : t.status === 'running'
+          ? (isAscii ? '>' : '●')
+          : (isAscii ? '.' : '○');
+    const nameRaw = sanitizeInline(byId.get(t.agentId) ?? 'bot');
+    const name = (isAscii ? nameRaw.replace(/[^\x20-\x7e]/g, '?') : nameRaw).slice(0, 10);
+    return `${icon} #${t.taskNumber} ${name}`;
+  });
+  const suffix = isAscii ? ' | ^t tasks ^k stop' : ' · ^t tasks · ^k stop';
+  const joined = parts.join(isAscii ? ' ' : '  ');
+  const full = width(joined + suffix) <= w ? joined + suffix : width(joined) <= w ? joined : clipToWidth(joined, w, isAscii);
+  return clipToWidth(full, w, isAscii);
+}
+
+function upsertRoomTask(list: ChatTask[] | undefined, task: ChatTask): ChatTask[] {
+  const cur = list ?? [];
+  const idx = cur.findIndex((t) => t.id === task.id);
+  const next = idx >= 0 ? cur.map((t, i) => (i === idx ? task : t)) : [...cur, task];
+  return next.sort((a, b) => a.taskNumber - b.taskNumber);
+}
 
 type RoomsOverlay = Extract<Model['overlays'][number], { kind: 'rooms' }>;
 export const roomsOverlay = (m: Model): RoomsOverlay | null => (m.overlays.find((o) => o.kind === 'rooms') as RoomsOverlay | undefined) ?? null;
@@ -65,6 +129,13 @@ export function onRoomEvent(m: Model, e: { type: string; [k: string]: any }, ctx
       const t = new Set(o.room.view.typing ?? []); if (e.running) t.add(botId); else t.delete(botId);
       o.room.view.typing = [...t];
     }
+  } else if (ROOM_TASK_EVENTS.includes(e.type) && e.task && typeof e.task.parentThreadId === 'string' && e.task.parentThreadId.startsWith('room:')) {
+    const task = e.task as ChatTask;
+    const roomId = task.parentThreadId.slice(5);
+    const o = roomsOverlay(m);
+    if (o?.room && o.room.view.room.id === roomId) {
+      o.room.tasks = upsertRoomTask(o.room.tasks, task);
+    }
   }
 }
 
@@ -80,9 +151,113 @@ export function readRoom(m: Model, id: string, ctx: Ctx, enter = true) {
     const msgs = Array.isArray(v?.messages) ? v.messages : [];
     const view = { ...v, messages: msgs, typing: Array.isArray(v?.typing) ? v.typing : [] };
     if (o.room && o.room.view.room.id === id) o.room.view = view;
-    else if (enter) o.room = { view, input: ed(''), scroll: 0 };
+    else if (enter) o.room = { view, tasks: [], input: ed(''), scroll: 0 };
     if (o.room?.view.room.id === id) markSeen(m, id, Math.max(0, ...msgs.map((x) => x.createdAt)));
+    if (typeof ctx.api.roomTasks === 'function') {
+      run(ctx, ctx.api.roomTasks(id), (m2, tasks) => {
+        const cur = roomsOverlay(m2);
+        if (cur?.room && cur.room.view.room.id === id) cur.room.tasks = Array.isArray(tasks) ? tasks : [];
+      }, (m2, err) => {
+        if ((err as ApiError)?.status !== 404) {
+          const cur = roomsOverlay(m2);
+          if (cur?.room && cur.room.view.room.id === id) cur.room.tasks = cur.room.tasks ?? [];
+        }
+      });
+    }
   }, (m, e) => { const o = roomsOverlay(m); if (o) o.error = errText(e); });
+}
+
+export function openRoomTasks(m: Model, room: Room, ctx: Ctx) {
+  const load = (mm: Model, cc: Ctx, a: AdminState) => {
+    loadRows(mm, cc, a, cc.api.roomTasks(room.id), (list: ChatTask[]) => {
+      const items = (Array.isArray(list) ? list : []).sort((x, y) => roomTaskRank(x) - roomTaskRank(y) || x.taskNumber - y.taskNumber);
+      const rows: AdminRow[] = items.map((t) => {
+        const name = agentById(mm, t.agentId)?.name ?? 'bot';
+        const status = t.awaitingHuman !== 'none' ? `awaiting ${t.awaitingHuman}` : t.status;
+        return {
+          id: t.id,
+          label: `#${t.taskNumber} ${name}`,
+          detail: `${status} · ${sanitizeInline(t.title)}`,
+          tone: t.awaitingHuman !== 'none' ? 'warn' : t.status === 'error' ? 'err' : t.status === 'done' ? 'ok' : t.status === 'running' ? 'ok' : 'dim',
+          data: t,
+        };
+      });
+      const activeN = items.filter((x) => x.status === 'queued' || x.status === 'running').length;
+      return {
+        head: [`${activeN} active · ${items.length} total in ${room.name}`],
+        rows,
+      };
+    });
+  };
+  openAdmin(m, ctx, {
+    screen: `room-tasks:${room.id}`,
+    title: `Room tasks · ${room.name}`,
+    empty: 'No room tasks yet.',
+    on: ROOM_TASK_EVENTS,
+    reload: load,
+    keys: [
+      {
+        keys: ['enter'],
+        label: 'enter view',
+        needsRow: true,
+        run: (mm, _cc, row) => {
+          const t = row?.data as ChatTask | undefined;
+          if (!t) return;
+          mm.overlays.push({
+            kind: 'detail',
+            title: `#${t.taskNumber} ${t.title}`,
+            text: [`Status: ${t.status}`, `Awaiting: ${t.awaitingHuman}`, `Bot: ${agentById(mm, t.agentId)?.name ?? t.agentId}`, `Error: ${t.error ?? '-'}`, '', t.summary || t.result || t.prompt].join('\n'),
+            scroll: 0,
+          });
+        },
+      },
+      {
+        keys: ['s'],
+        label: 's steer',
+        needsRow: true,
+        run: (mm, cc, row, a) => {
+          const t = row?.data as ChatTask | undefined;
+          if (!t) return;
+          if (t.status !== 'queued' && t.status !== 'running') {
+            toast(mm, `Task #${t.taskNumber} is already ${t.status}.`, 'info');
+            return;
+          }
+          form(mm, `Steer #${t.taskNumber}`, [
+            field('content', 'Instruction', '', { placeholder: 'Add guidance or redirect…' }),
+            field('mode', 'Mode (steer/redirect)', 'steer'),
+          ], (vals) => {
+            const content = (vals.content ?? '').trim();
+            if (!content) return;
+            const mode = vals.mode?.trim() === 'redirect' ? 'redirect' : 'steer';
+            mm.overlays.pop();
+            run(cc, cc.api.steerRoomTask(room.id, t.id, content, mode), (m2) => {
+              toast(m2, `${mode === 'redirect' ? 'Redirected' : 'Steered'} #${t.taskNumber}.`, 'ok');
+              load(m2, cc, a);
+            }, (m2, e) => { a.error = errText(e); toast(m2, errText(e), 'error'); });
+          }, 'send');
+        },
+      },
+      {
+        keys: ['x', 'd'],
+        label: 'x cancel',
+        needsRow: true,
+        run: (mm, cc, row, a) => {
+          const t = row?.data as ChatTask | undefined;
+          if (!t) return;
+          if (t.status !== 'queued' && t.status !== 'running') {
+            toast(mm, `Task #${t.taskNumber} is already ${t.status}.`, 'info');
+            return;
+          }
+          confirm(mm, `Cancel room task #${t.taskNumber}?`, `Stops only ${agentById(mm, t.agentId)?.name ?? 'this bot'}'s task #${t.taskNumber}.`, () => {
+            run(cc, cc.api.cancelRoomTask(room.id, t.id), (m2) => {
+              toast(m2, `Cancelled #${t.taskNumber}.`, 'ok');
+              load(m2, cc, a);
+            }, (m2, e) => { a.error = errText(e); toast(m2, errText(e), 'error'); });
+          }, true);
+        },
+      },
+    ],
+  });
 }
 
 /** Resolve "Ana, Bo" (case-insensitive, exact or unique prefix) to bot ids. */
@@ -233,7 +408,8 @@ export function roomsKey(m: Model, o: RoomsOverlay, k: Key, ctx: Ctx, close: () 
     if (k.id === 'escape') { o.room = null; loadRooms(m, ctx); return; }
     if (k.id === 'enter') return sendRoom(m, o, ctx);
     if (k.id === 'ctrl+e') return memberPicker(m, ctx, r.view.room);
-    if (k.id === 'ctrl+x') { run(ctx, ctx.api.stopRoom(r.view.room.id), (m) => toast(m, 'Stopped.', 'info')); return; }
+    if (k.id === 'ctrl+t') { openRoomTasks(m, r.view.room, ctx); return; }
+    if (k.id === 'ctrl+k' || k.id === 'ctrl+x') { run(ctx, ctx.api.stopRoom(r.view.room.id), (m) => toast(m, 'Stopped.', 'info')); return; }
     if (k.id === 'ctrl+d') { confirm(m, 'Clear this group chat?', 'Every message in it is deleted.', () => run(ctx, ctx.api.clearRoom(r.view.room.id), (m) => { const o = roomsOverlay(m); if (o?.room) o.room.view.messages = []; }), true); return; }
     if (k.id === 'tab') { completeMention(m, o); return; }
     if (k.id === 'pageup') { r.scroll += 8; return; }
