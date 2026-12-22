@@ -4,10 +4,11 @@
  */
 import type { AppEvent, ChatSummary, ChatTask, ChatTaskStatus, Message, RouteSummary, SteerMode } from '../api/types.js';
 import type { Key } from '../term/input.js';
-import { activeThread, chatIdFromThread, MAIN_CHAT_ID, selectedChatId, threadForChat, type Model, type Overlay } from './model.js';
-import { ed } from './editor.js';
+import { chatIdFromThread, focusedBotId, MAIN_CHAT_ID, pendingComposer, selectedChatId, threadForChat, type Model, type Overlay } from './model.js';
+import { forgetDraft, switchDraft } from './drafts.js';
+import { claim, invalidate } from './ownership.js';
 import { loadPolicy } from './approvals.js';
-import { agentById, confirm, errText, field, form, loadRun, loadThread, markRead, run, toast, type Ctx } from './update.js';
+import { agentById, confirm, errText, field, form, loadRun, loadThread, markRead, resumeComposer, run, toast, type Ctx } from './update.js';
 
 export const MULTIPLE_CHATS_FLAG = 'multiple-chats';
 export const PARALLEL_TASKS_FLAG = 'parallel-tasks';
@@ -50,17 +51,32 @@ export function detectChatsAndTasks(m: Model, ctx: Ctx) {
 /** Load every bot's non-archived chats in one request. */
 export function loadAllChats(m: Model, ctx: Ctx) {
   if (!m.features.multipleChats) return;
+  const current = claim(m, 'all-chats');
+  const known = new Set([...m.agents.map((a) => a.id), ...Object.keys(m.local.selectedChat)]);
+  const target = pendingComposer(m);
+  if (target) {
+    known.add(target.agentId);
+    delete m.chats[target.agentId];
+  }
+  const claims = new Map([...known].map((id) => [id, claim(m.chats, id)]));
+  const before = { ...m.chats };
   run(ctx, ctx.api.allChats('no'), (m, map) => {
-    if (!map || typeof map !== 'object') return;
-    m.chats = map;
-    reconcileSelectedChats(m, ctx);
+    if (!current() || !map || typeof map !== 'object') return;
+    for (const [id, rows] of Object.entries(map)) {
+      if (!Array.isArray(rows) || m.chats[id] !== before[id] || claims.get(id)?.() === false) continue;
+      m.chats[id] = rows;
+      reconcileSelectedChats(m, ctx, id);
+    }
   }, () => {});
 }
 
 export function loadAgentChats(m: Model, agentId: string, ctx: Ctx) {
   if (!m.features.multipleChats) return;
+  const owner = m.chats;
+  if (pendingComposer(m)?.agentId === agentId) delete owner[agentId];
+  const current = claim(owner, agentId);
   run(ctx, ctx.api.agentChats(agentId, 'no'), (m, list) => {
-    if (!Array.isArray(list)) return;
+    if (!current() || owner !== m.chats || !Array.isArray(list)) return;
     m.chats[agentId] = list;
     reconcileSelectedChats(m, ctx, agentId);
     refreshChatsOverlayIfOpen(m, agentId, ctx);
@@ -68,46 +84,42 @@ export function loadAgentChats(m: Model, agentId: string, ctx: Ctx) {
 }
 
 export function pruneRoutesForThread(m: Model, threadId: string) {
+  invalidate(m.chatTasks, threadId);
+  invalidate(m.contextUsage, threadId);
   const msgs = m.threads[threadId]?.messages;
   if (!msgs) return;
   for (const msg of msgs) delete m.routes[msg.id];
 }
 
 /** If a selected non-main chat disappeared or was archived, fall back cleanly to Main chat. */
-function reconcileSelectedChats(m: Model, ctx: Ctx, onlyAgentId?: string) {
-  const ids = onlyAgentId ? [onlyAgentId] : Object.keys(m.local.selectedChat);
-  let changed = false;
-  for (const agentId of ids) {
-    const cid = m.local.selectedChat[agentId];
-    if (!cid || cid === MAIN_CHAT_ID) continue;
-    const list = m.chats[agentId];
-    if (!list) continue;
-    if (!list.some((c) => c.id === cid)) {
-      const oldTh = threadForChat(agentId, cid);
-      const mainTh = threadForChat(agentId, MAIN_CHAT_ID);
-      pruneRoutesForThread(m, oldTh);
-      delete m.threads[oldTh];
-      delete m.chat[oldTh];
-      delete m.drafts[oldTh];
-      delete m.chatTasks[oldTh];
-      for (let i = m.overlays.length - 1; i >= 0; i--) {
-        const o = m.overlays[i];
-        if (o.kind === 'chat-tasks' && o.threadId === oldTh) m.overlays.splice(i, 1);
-      }
-      delete m.local.selectedChat[agentId];
-      changed = true;
-      if (m.openId === agentId) {
-        m.input = ed(m.drafts[mainTh] ?? '');
-        m.histIdx = null;
-        m.attachments = [];
-        if (!m.threads[mainTh]?.loaded) loadThread(m, agentId, ctx, MAIN_CHAT_ID);
-        if (m.features.parallelTasks) loadThreadTasks(m, agentId, MAIN_CHAT_ID, ctx);
-        loadRun(m, agentId, ctx);
-        loadPolicy(m, ctx, agentId);
-      }
-    }
+function reconcileSelectedChats(m: Model, ctx: Ctx, agentId: string) {
+  if (pendingComposer(m)?.agentId === agentId) resumeComposer(m, ctx);
+  const cid = m.local.selectedChat[agentId];
+  if (!cid || cid === MAIN_CHAT_ID || m.chats[agentId].some((c) => c.id === cid && !c.archived)) return;
+  const oldTh = threadForChat(agentId, cid);
+  const mainTh = threadForChat(agentId, MAIN_CHAT_ID);
+  forgetThread(m, oldTh);
+  delete m.local.selectedChat[agentId];
+  if (m.openId === agentId) {
+    if (m.focus === 'input') m.focus = 'bots';
+    switchDraft(m, mainTh, null);
+    if (!m.threads[mainTh]?.loaded) loadThread(m, agentId, ctx, MAIN_CHAT_ID);
+    if (m.features.parallelTasks) loadThreadTasks(m, agentId, MAIN_CHAT_ID, ctx);
+    loadRun(m, agentId, ctx);
+    loadPolicy(m, ctx, agentId);
   }
-  if (changed) ctx.persist();
+  ctx.persist();
+}
+
+export function forgetThread(m: Model, th: string) {
+  pruneRoutesForThread(m, th);
+  forgetDraft(m, th);
+  delete m.threads[th];
+  delete m.chat[th];
+  delete m.chatTasks[th];
+  delete m.contextUsage[th];
+  m.running.delete(th);
+  m.overlays = m.overlays.filter((o) => o.kind !== 'chat-tasks' || o.threadId !== th);
 }
 
 export function chatsForAgent(m: Model, agentId: string): ChatSummary[] {
@@ -213,6 +225,7 @@ export function upsertChatTask(m: Model, task: ChatTask) {
 /** Hydrate `hello.activeTasks` cleanly on connect/reconnect, dropping stale active tasks. */
 export function hydrateActiveTasks(m: Model, active: ChatTask[] | undefined) {
   if (!Array.isArray(active)) return;
+  invalidate(m.chatTasks);
   const liveIds = new Set(active.map((t) => t.id));
   // Drop tasks previously thought active that are no longer active on the server.
   for (const [th, list] of Object.entries(m.chatTasks)) {
@@ -228,10 +241,23 @@ export function loadThreadTasks(m: Model, agentId: string, chatId: string, ctx: 
   if (!m.features.parallelTasks) return;
   const cid = chatId || MAIN_CHAT_ID;
   const th = threadForChat(agentId, cid);
-  run(ctx, ctx.api.chatTasks(agentId, cid), (m, list) => {
-    if (!Array.isArray(list)) return;
-    m.chatTasks[th] = [...list].sort((a, b) => a.taskNumber - b.taskNumber);
-  }, () => {});
+  const merge = taskSnapshot(m, th);
+  run(ctx, ctx.api.chatTasks(agentId, cid), (_, list) => { merge(list); }, () => {});
+}
+
+/** Keep rows replaced by events since this read began, including terminal states. */
+export function taskSnapshot(m: Model, th: string) {
+  const owner = m.chatTasks;
+  const current = claim(owner, th);
+  const before = new Set(owner[th]);
+  return (list: ChatTask[]) => {
+    if (!current() || owner !== m.chatTasks || !Array.isArray(list)) return;
+    const rows = new Map(list.filter((t) => t.parentThreadId === th).map((t) => [t.id, t]));
+    for (const t of owner[th] ?? []) {
+      if (!before.has(t) || (rows.has(t.id) && t.updatedAt > rows.get(t.id)!.updatedAt)) rows.set(t.id, t);
+    }
+    return owner[th] = [...rows.values()].sort((a, b) => a.taskNumber - b.taskNumber);
+  };
 }
 
 export function onChatTaskEvent(m: Model, e: AppEvent, ctx: Ctx): boolean {
@@ -302,12 +328,10 @@ export function onTaskThreadStreamEvent(m: Model, e: AppEvent) {
 // ---- Chat switching & cycling ------------------------------------------------------------------------
 
 export function switchChat(m: Model, agentId: string, chatId: string, ctx: Ctx, focusInput = true) {
-  const prevThread = activeThread(m);
+  m.initialChat = undefined;
   const nextCid = m.features.multipleChats && chatId ? chatId : MAIN_CHAT_ID;
   const nextThread = threadForChat(agentId, nextCid);
-  if (prevThread && prevThread !== nextThread) {
-    m.drafts[prevThread] = m.input.text;
-  }
+  switchDraft(m, nextThread);
   if (nextCid === MAIN_CHAT_ID) delete m.local.selectedChat[agentId];
   else m.local.selectedChat[agentId] = nextCid;
   m.openId = agentId;
@@ -315,11 +339,6 @@ export function switchChat(m: Model, agentId: string, chatId: string, ctx: Ctx, 
   m.view = 'chat';
   m.local.lastOpen = agentId;
   markRead(m, agentId);
-  if (prevThread !== nextThread) {
-    m.input = ed(m.drafts[nextThread] ?? '');
-    m.histIdx = null;
-    m.attachments = [];
-  }
   if (!m.threads[nextThread]?.loaded) loadThread(m, agentId, ctx, nextCid);
   if (m.features.parallelTasks) loadThreadTasks(m, agentId, nextCid, ctx);
   loadRun(m, agentId, ctx);
@@ -331,16 +350,12 @@ export function switchChat(m: Model, agentId: string, chatId: string, ctx: Ctx, 
   ctx.persist();
 }
 
-function targetChatAgentId(m: Model): string | null {
-  return m.focus === 'bots' ? m.botCursor ?? m.openId : m.openId ?? m.botCursor;
-}
-
 export function cycleChat(m: Model, dir: 1 | -1, ctx: Ctx) {
   if (!m.features.multipleChats) {
     toast(m, 'Multiple chats need a newer Maestro.', 'info');
     return;
   }
-  const agentId = targetChatAgentId(m);
+  const agentId = focusedBotId(m);
   if (!agentId) { toast(m, 'Open a bot first.', 'info'); return; }
   const list = chatsForAgent(m, agentId).filter((c) => !c.archived);
   if (list.length <= 1) {
@@ -385,12 +400,11 @@ function reloadChatsOverlay(m: Model, o: Extract<Overlay, { kind: 'chats' }>, ct
   });
 }
 
-export function openChatsOverlay(m: Model, ctx: Ctx) {
+export function openChatsOverlay(m: Model, ctx: Ctx, agentId = focusedBotId(m)) {
   if (!m.features.multipleChats) {
     toast(m, 'Multiple chats need a newer Maestro.', 'info');
     return;
   }
-  const agentId = targetChatAgentId(m);
   if (!agentId) { toast(m, 'Open a bot first.', 'info'); return; }
   const cached = m.chats[agentId] ?? null;
   const curId = selectedChatId(m, agentId);
@@ -438,6 +452,7 @@ export function chatsOverlayKey(m: Model, o: Extract<Overlay, { kind: 'chats' }>
     form(m, `New chat with ${botName}`, [field('title', 'Title', '', { hint: 'optional — untitled chats name themselves on first message', placeholder: 'e.g. Trip planning' })], (vals) => {
       m.overlays.pop();
       run(ctx, ctx.api.createChat(o.agentId, vals.title.trim() || undefined), (m, created) => {
+        if (m.overlays.at(-1) !== o) return;
         const cur = chatsForAgent(m, o.agentId).filter((c) => c.id !== created.id);
         m.chats[o.agentId] = [...cur, created];
         // Close Chats overlay and jump right into the new chat
@@ -480,7 +495,8 @@ export function chatsOverlayKey(m: Model, o: Extract<Overlay, { kind: 'chats' }>
     run(ctx, ctx.api.updateChat(o.agentId, sel.id, { archived: nextArchived }), (m) => {
       toast(m, nextArchived ? `Archived "${sel.title}".` : `Unarchived "${sel.title}".`, 'ok');
       if (nextArchived && selectedChatId(m, o.agentId) === sel.id) {
-        switchChat(m, o.agentId, MAIN_CHAT_ID, ctx, false);
+        if (m.openId === o.agentId) switchChat(m, o.agentId, MAIN_CHAT_ID, ctx, false);
+        else { delete m.local.selectedChat[o.agentId]; ctx.persist(); }
       }
       loadAgentChats(m, o.agentId, ctx);
     });
@@ -493,15 +509,12 @@ export function chatsOverlayKey(m: Model, o: Extract<Overlay, { kind: 'chats' }>
     }
     confirm(m, `Delete chat "${sel.title}"?`, 'Stops any running work and permanently deletes its messages on the server.', () => {
       run(ctx, ctx.api.deleteChat(o.agentId, sel.id), (m) => {
-        pruneRoutesForThread(m, sel.threadId);
-        delete m.threads[sel.threadId];
-        delete m.chat[sel.threadId];
-        delete m.drafts[sel.threadId];
-        delete m.chatTasks[sel.threadId];
-        delete m.contextUsage[sel.threadId];
         if (selectedChatId(m, o.agentId) === sel.id) {
-          switchChat(m, o.agentId, MAIN_CHAT_ID, ctx, false);
+          if (m.openId === o.agentId) switchChat(m, o.agentId, MAIN_CHAT_ID, ctx, false);
+          else delete m.local.selectedChat[o.agentId];
         }
+        forgetThread(m, sel.threadId);
+        ctx.persist();
         toast(m, `Deleted "${sel.title}".`, 'ok');
         loadAgentChats(m, o.agentId, ctx);
       });
@@ -513,6 +526,7 @@ export function chatsOverlayKey(m: Model, o: Extract<Overlay, { kind: 'chats' }>
 // ---- Chat Tasks overlay (`t` / `/tasks`) -------------------------------------------------------------
 
 export function loadTaskDetail(m: Model, o: Extract<Overlay, { kind: 'chat-tasks' }>, taskId: string, ctx: Ctx) {
+  const before = m.chatTasks[o.threadId]?.find((t) => t.id === taskId);
   const reqId = (o.detailReqId ?? 0) + 1;
   o.detailReqId = reqId;
   o.activeDetailTaskId = taskId;
@@ -521,8 +535,13 @@ export function loadTaskDetail(m: Model, o: Extract<Overlay, { kind: 'chat-tasks
   run(ctx, ctx.api.chatTaskDetail(o.agentId, o.chatId, taskId), (m, detail) => {
     if (o.detailReqId !== reqId || o.activeDetailTaskId !== taskId || !m.overlays.includes(o)) return;
     o.detailLoading = false;
-    o.detail = detail;
-    upsertChatTask(m, detail.task);
+    const current = m.chatTasks[o.threadId]?.find((t) => t.id === taskId);
+    if (current && (current !== before || current.updatedAt > detail.task.updatedAt)) {
+      o.detail = { ...detail, task: current };
+    } else {
+      o.detail = detail;
+      upsertChatTask(m, detail.task);
+    }
   }, (_m, e) => {
     if (o.detailReqId !== reqId || o.activeDetailTaskId !== taskId || !m.overlays.includes(o)) return;
     o.detailLoading = false;
@@ -530,12 +549,11 @@ export function loadTaskDetail(m: Model, o: Extract<Overlay, { kind: 'chat-tasks
   });
 }
 
-export function openChatTasksOverlay(m: Model, ctx: Ctx, initialTaskId?: string) {
+export function openChatTasksOverlay(m: Model, ctx: Ctx, initialTaskId?: string, agentId = focusedBotId(m)) {
   if (!m.features.parallelTasks) {
     toast(m, 'Parallel tasks need a newer Maestro.', 'info');
     return;
   }
-  const agentId = targetChatAgentId(m);
   if (!agentId) { toast(m, 'Open a bot first.', 'info'); return; }
   const chatId = selectedChatId(m, agentId);
   const threadId = threadForChat(agentId, chatId);

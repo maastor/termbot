@@ -1,7 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`render snapshots > approval overlay and inline approval bar 1`] = `
-"╭────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────╮
+"╭────────────────────────────────────────┬────────────────────────── ● i inspect full request · enter focus in chat   ─╮
 │                                        │    ▄▄▄██▄▄▄                                                                 │
 │ termBot                       2 unread │   ██▀▀███▀▀█                                                   ● connected  │
 │                                        │  ▀▀▀██▀▀█▀▀██  Shopping ★                                                   │
@@ -17,12 +17,12 @@ exports[`render snapshots > approval overlay and inline approval bar 1`] = `
 │  ▀▀▀▀  Dentist moved to 14:30          │                                    Find me an espresso machine under £400   │
 │                 ╭─ Pending approvals (1) ──────────────────────────────────────────────────────────╮                 │
 │                 │                                                                                  │ ✓ done · 1.2s   │
+│                 │ ▄▀██▀▄  Shopping  wants to use shell                             expires in 10m  │                 │
+│                 │  ▀▀▀▀   $ ls -la /                                                               │                 │
+│                 │         Command touches an absolute path                                         │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
-│                 ╰─────────────────────────────── y approve · n deny · enter open chat · esc close ─╯                 │
+│                 ╰─────────────────────────────────── y approve · n deny · enter focus · esc close ─╯                 │
 │                                        │                                                                             │
 │                                        │                                                                      bash   │
 │                                        │   echo clean                                                                │
@@ -34,8 +34,8 @@ exports[`render snapshots > approval overlay and inline approval bar 1`] = `
 │                                        │ ╭─ ⚠ Approval needed ─────────────────────────────────────────────────────╮ │
 │                                        │ │ shell: $ ls -la /                                                       │ │
 │                                        │ │ Command touches an absolute path                                        │ │
-│                                        │ ╰──────────────────────────────────────── y approve · n deny · esc later ─╯ │
-│ esc close                                                                                                            │
+│                                        │ ╰─────────────────────────────────────────── ^p review · type to compose ─╯ │
+│ i inspect approval · enter focus · esc close                                                                         │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
@@ -74,7 +74,7 @@ exports[`render snapshots > ascii + no colour keeps the layout and uses no box o
 |                                        | +-------------------------------------------------------------------------+ |
 |                                        | | Message Shopping                                                        | |
 |                                        | +---------------------------------------------- enter send · ^j new line -+ |
-| esc bots · ^r run code · ^o editor · ^x image · ^g attach pane · ^k commands                                         |
+| esc bots · F1 help · ^r run code · ^o editor · ^x image · ^g attach pane · ^k commands                               |
 +----------------------------------------------------------------------------------------------------------------------+"
 `;
 
@@ -113,7 +113,7 @@ exports[`render snapshots > bot list only (nothing open) 1`] = `
 │                                        │                                                                             │
 │                                        │                                                                             │
 │                                        │                                                                             │
-│ enter open · / filter · n new · p pin · s section · c chats · ^g attach pane · ^k commands · ? help                  │
+│ enter open · / filter · n new · p pin · s section · ^k commands · ? help                                             │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
@@ -152,7 +152,7 @@ exports[`render snapshots > bot-to-bot cards: outgoing, incoming and reply 1`] =
 │                                        │ ╭─────────────────────────────────────────────────────────────────────────╮ │
 │                                        │ │ Message Research                                                        │ │
 │                                        │ ╰────────────────────────────────────────────── enter send · ^j new line ─╯ │
-│ esc bots · ^r run code · ^o editor · ^x image · ^g attach pane · ^k commands                                         │
+│ esc bots · F1 help · ^r run code · ^o editor · ^x image · ^g attach pane · ^k commands                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
@@ -173,14 +173,14 @@ exports[`render snapshots > can't-reach and first-run screens 1`] = `
 │                                                      ▀██▀██▀██▀                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
-│                                     Can't reach Maestro at http://127.0.0.1:7777                                     │
-│                                                                                                                      │
+│                                                 Can't reach Maestro                                                  │
+│                                                http://127.0.0.1:7777                                                 │
 │                                                  connection refused                                                  │
 │                                                                                                                      │
-│                             Is the server running? Start it with \`npm start\` in Maestro.                             │
-│                                                                                                                      │
-│                                 Retrying in 4s   r retry now · s server URL · q quit                                 │
-│                                                                                                                      │
+│                                             Diagnostics: termbot doctor                                              │
+│                                         Bundled Maestro: termbot server logs                                         │
+│                                                    Retrying in 4s                                                    │
+│                                         r retry now · s server URL · q quit                                          │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -203,16 +203,16 @@ exports[`render snapshots > command palette 1`] = `
 │    ▄▄██▄▄       ▄▄██▄▄╭─ Commands ───────────────────────────────────────────────────────────╮                       │
 │   ██▀██▀▀█     ██▀██▀▀│ ❯ res                                                                │                       │
 │  ▀▀▀████▀▀▀   ▀▀▀████▀│──────────────────────────────────────────────────────────────────────│                       │
-│     ▀▀█▀         ▀▀█▀ │                                                                      │                       │
-│     ▀██▀         ▀██▀ │                                                                      │                       │
-│ ★  Shopping    Researc│                                                                      │                       │
+│     ▀▀█▀         ▀▀█▀ │  ◉ Research — Research bot                                     open  │                       │
+│     ▀██▀         ▀██▀ │  Backups & restore (schedule, download, restore)                     │                       │
+│ ★  Shopping    Researc│  Repository tasks for the selected bot                               │                       │
+│                       │  Remember something                                                  │                       │
+│ PERSONAL ORGANIZATION │  Run setup again (Maestro server)                                    │                       │
+│ ▀▄▄▄▄▀ Calendar       │  Go to Routines                                                   3  │                       │
+│  ▀▀▀▀  Dentist moved t│  MCP servers (add, edit, test, tool modes)                           │                       │
+│                       │  Computers (sandboxed machines)                                      │                       │
 │                       │                                                                      │                       │
-│ PERSONAL ORGANIZATION │                                                                      │                       │
-│ ▀▄▄▄▄▀ Calendar       │                                                                      │                       │
-│  ▀▀▀▀  Dentist moved t│                                                                      │                       │
 │                       ╰───────────────────────────────────────── ↑↓ · enter run · esc close ─╯                       │
-│                                        │                                 ▀██▀▀▀▀███                                  │
-│                                        │                                 ▀██▀██▀██▀                                  │
 │                                        │                                                                             │
 │                                        │                                                                             │
 │                                        │                        Pick a bot to start chatting                         │
@@ -236,40 +236,40 @@ exports[`render snapshots > command palette 1`] = `
 
 exports[`render snapshots > help overlay 1`] = `
 "╭────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────╮
-│              ╭─ Keyboard shortcuts ───────────────────────────────────────────────────────────────────╮              │
+│              ╭─ Keyboard shortcuts ────────────────────────────────────────────────────────── 29% ────╮              │
 │ termBot      │                                                                                        │ ● connected  │
-│              │ Everywhere                                                                             │              │
+│              │ Main screen                                                                            │              │
 │    ▄▄██▄▄    │   ^c          Stop the reply / clear input / quit (twice)                              │              │
 │   ██▀██▀▀█   │   ^k          Command palette (also : when not typing)                                 │              │
-│  ▀▀▀████▀▀▀  │   ^p          Pending approvals (all bots)                                             │              │
-│     ▀▀█▀     │   ^g          Attach pane: tool output and tasks of this bot                           │              │
+│  ▀▀▀████▀▀▀  │   ^p          Pending requests · i inspect approval · enter focus card                 │              │
+│     ▀▀█▀     │   ^g          Attach pane: tool output and tasks (70 chat columns)                     │              │
 │     ▀██▀     │   M-m         Model, context window and effort for this bot                            │le   7 Sett ──│
 │ ★  Shopping  │   ^t          Switch theme (navy / light / high contrast)                              │              │
 │              │   tab         Next pane                                                                │────────────  │
 │ PERSONAL ORGA│   S-tab       Previous pane                                                            │              │
-│ ▀▄▄▄▄▀ Calend│   :           Command palette                                                          │2:50 PM  You  │
-│  ▀▀▀▀  Dentis│   ?           This help                                                                │ under £400   │
-│              │   1–8         Chat, Tasks, Routines, Memory, Skills, Files, Settings, Identity         │              │
-│              │   S           Answer a bot that is asking for a secret                                 │done · 1.2s   │
-│              │   M           Group chats (rooms)                                                      │              │
-│              │   U           Usage and caps                                                           │              │
-│              │   P           Pause / resume this bot (usage screen: all bots)                         │              │
-│              │   C           Bot chains: who asked whom, cancel, work threads (when the server has t… │              │
+│ ▀▄▄▄▄▀ Calend│ Outside the message box and request cards                                              │2:50 PM  You  │
+│  ▀▀▀▀  Dentis│   :           Command palette                                                          │ under £400   │
+│              │   ?           This help                                                                │              │
+│              │   1–7         Chat, Tasks, Routines, Memory, Skills, Files, Settings                   │done · 1.2s   │
 │              │                                                                                        │              │
 │              │ Bots list                                                                              │              │
 │              │   ↑↓ jk       Move                                                                     │              │
-│              │   ←→ hl       Move in the pinned grid                                                  │       bash   │
+│              │   ←→ hl       Move in the pinned grid                                                  │              │
 │              │   enter       Open chat                                                                │              │
 │              │   /           Filter bots                                                              │              │
 │              │   g G         First / last bot                                                         │              │
-│              │   n           New bot                                                                  │2:58 PM  You  │
-│              │   e           Edit bot (name, title, emoji, colour, prompt)                            │o clean? 👋   │
+│              │   n           New bot                                                                  │       bash   │
+│              │   e           Edit bot (name, title, emoji, colour, prompt)                            │              │
 │              │   r           Rename bot                                                               │              │
 │              │   x           Delete bot                                                               │              │
-│              │   p           Pin / unpin                                                              │────────────╮ │
-│              │   *           Make primary (★)                                                         │            │ │
-│              │   s           Move to section                                                          │j new line ─╯ │
-│ esc close    ╰──────────────────────────────────────────────────────────────── ↑↓ scroll · esc close ─╯              │
+│              │   p           Pin / unpin                                                              │2:58 PM  You  │
+│              │   *           Make primary (★)                                                         │o clean? 👋   │
+│              │   s           Move to section                                                          │              │
+│              │                                                                                        │              │
+│              │ Chat transcript                                                                        │────────────╮ │
+│              │   esc         Back to bots                                                             │            │ │
+│              │   ↑↓ jk       Scroll                                                                   │j new line ─╯ │
+│ esc close    ╰──────────────────────────────────────────────────── ↑↓ scroll · pgup/pgdn · esc close ─╯              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
@@ -308,7 +308,7 @@ exports[`render snapshots > main view with grid, sections, unread and an open ch
 │                                        │ ╭─────────────────────────────────────────────────────────────────────────╮ │
 │                                        │ │ Message Shopping                                                        │ │
 │                                        │ ╰────────────────────────────────────────────── enter send · ^j new line ─╯ │
-│ esc bots · ^r run code · ^o editor · ^x image · ^g attach pane · ^k commands                                         │
+│ esc bots · F1 help · ^r run code · ^o editor · ^x image · ^g attach pane · ^k commands                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
@@ -335,6 +335,6 @@ exports[`render snapshots > narrow terminal shows one pane 1`] = `
 │ ╭────────────────────────────────────────────────────────────────╮ │
 │ │ Message Shopping                                               │ │
 │ ╰───────────────────────────────────── enter send · ^j new line ─╯ │
-│ esc bots · ^r run code · ^o editor · ^x image · ^g attach pane     │
+│ esc bots · F1 help · ^o editor · ^x image · ^k commands            │
 ╰────────────────────────────────────────────────────────────────────╯"
 `;

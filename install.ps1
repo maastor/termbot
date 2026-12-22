@@ -14,7 +14,7 @@ param(
   [string]$ServerFrom = $env:TERMBOT_SERVER_SOURCE,
   [string]$Version = $(if ($env:TERMBOT_VERSION) { $env:TERMBOT_VERSION } else { 'latest' }),
   [switch]$Source = [bool]$env:TERMBOT_FROM_SOURCE,
-  [switch]$NoServer = [bool]$env:TERMBOT_NO_SERVER,
+  [switch]$NoServer = ($env:TERMBOT_NO_SERVER -eq '1'),
   [switch]$AllowUnsigned = ($env:TERMBOT_ALLOW_UNSIGNED -eq '1'),
   [switch]$RequireAuthenticode = ($env:TERMBOT_REQUIRE_AUTHENTICODE -eq '1')
 )
@@ -34,7 +34,7 @@ $Bin = Join-Path $Root 'bin'
 
 function Say($m) { Write-Host "==> $m" }
 function Warn($m) { Write-Host "warning: $m" -ForegroundColor Yellow }
-function Die($m) { Write-Host "error: $m" -ForegroundColor Red; exit 1 }
+function Die($m) { throw "termbot installer: $m" }
 
 function Stop-TermbotServer {
   $shim = Join-Path $Bin 'termbot.cmd'
@@ -54,6 +54,32 @@ function Set-UserPath([bool]$add) {
   if ($add -and -not ($env:Path.Split(';') -contains $Bin)) { $env:Path = "$Bin;$env:Path" }
 }
 
+function Get-UpdateLock($path) {
+  try {
+    $stream = [IO.File]::Open($path, 'CreateNew', 'Write', 'None')
+  } catch [IO.IOException] {
+    $owner = (Get-Content -LiteralPath $path -Raw | ConvertFrom-Json).pid
+    if (-not $owner -or (Get-Process -Id $owner -ErrorAction SilentlyContinue)) {
+      Die "Another install or update is in progress ($path)."
+    }
+    Remove-Item -LiteralPath $path -Force
+    $stream = [IO.File]::Open($path, 'CreateNew', 'Write', 'None')
+  }
+  try {
+    $payload = @{ pid = $PID; startedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() } | ConvertTo-Json -Compress
+    $bytes = [Text.Encoding]::UTF8.GetBytes($payload)
+    $stream.Write($bytes, 0, $bytes.Length)
+  } finally { $stream.Dispose() }
+}
+
+New-Item -ItemType Directory -Force -Path $Root | Out-Null
+$Lock = Join-Path $Root 'update.lock'
+$Tmp = $null
+$KeepWork = $false
+$oldPort = $env:TERMBOT_SERVER_PORT
+$oldData = $env:TERMBOT_SERVER_DATA
+Get-UpdateLock $Lock
+try {
 if ($Uninstall) {
   Say "Uninstalling termBot from $Root"
   Stop-TermbotServer
@@ -65,13 +91,23 @@ if ($Uninstall) {
     } else { Remove-Item $Root -Recurse -Force }
   }
   Say 'termBot is uninstalled.'
-  exit 0
+  return
 }
 
 $arch = if ([Environment]::Is64BitOperatingSystem) { if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' } } else { Die '32-bit Windows is not supported.' }
 foreach ($d in 'bin', 'logs', 'run', 'data') { New-Item -ItemType Directory -Force -Path (Join-Path $Root $d) | Out-Null }
-$Tmp = Join-Path ([IO.Path]::GetTempPath()) ("termbot-install-" + [Guid]::NewGuid().ToString('N'))
+$Tmp = Join-Path $Root (".install-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $Tmp | Out-Null
+$record = Join-Path $Root 'install.json'
+$old = $null
+if (Test-Path -LiteralPath $record) {
+  $old = Get-Content -Raw -LiteralPath $record | ConvertFrom-Json
+  if (-not $PSBoundParameters.ContainsKey('NoServer') -and -not $env:TERMBOT_NO_SERVER) {
+    $NoServer = $old.noServer -eq $true -or ($null -eq $old.noServer -and $old.server.version -eq '' -and -not (Test-Path (Join-Path $Root 'server')))
+  }
+}
+$AppRel = if (Test-Path (Join-Path $Root 'app')) { 'app-' + [Guid]::NewGuid().ToString('N') } else { 'app' }
+$AppPath = Join-Path $Root $AppRel
 
 # Explicit env token only upfront; `gh auth token` is only consulted if public download fails (e.g., private fork).
 $Token = @($env:TERMBOT_GITHUB_TOKEN, $env:GITHUB_TOKEN, $env:GH_TOKEN) | Where-Object { $_ } | Select-Object -First 1
@@ -276,7 +312,7 @@ process.stdout.write(sig.keyId);
       Warn "Verified SHA-256 checksum for $assetName, but neither node nor bun is available to verify manifest.json.sig (-AllowUnsigned)."
       return
     }
-    Die "Cannot verify Ed25519 release signature for $assetName: neither node nor bun is installed. Install Node.js, or re-run with -AllowUnsigned (TERMBOT_ALLOW_UNSIGNED=1) for SHA-256-only verification."
+    Die "Cannot verify Ed25519 release signature for ${assetName}: neither node nor bun is installed. Install Node.js, or re-run with -AllowUnsigned (TERMBOT_ALLOW_UNSIGNED=1) for SHA-256-only verification."
   }
 }
 
@@ -334,7 +370,7 @@ function Swap-In($new, $target) {
 }
 function Write-Shim($cmdline) {
   $c = "@echo off`r`nrem termBot launcher (installer)`r`nset `"TERMBOT_ROOT=$Root`"`r`n$cmdline %*`r`n"
-  Set-Content -Path (Join-Path $Bin 'termbot.cmd') -Value $c -Encoding ASCII -NoNewline
+  Set-Content -Path (Join-Path $Tmp 'termbot.cmd') -Value $c -Encoding ASCII -NoNewline
 }
 function Resolve-Src($s, $repo, $ref, $name) {
   if (-not $s) { $f = Join-Path $Tmp "$name.tar.gz"; Enable-GhToken | Out-Null; try { Get-GH "https://api.github.com/repos/$repo/tarball/$ref" $f } catch { Die "Couldn't download $repo@$ref. If it is private, set GITHUB_TOKEN or run 'gh auth login'." }; return $f }
@@ -344,7 +380,6 @@ function Resolve-Src($s, $repo, $ref, $name) {
 }
 
 $Kind = ''; $Installed = ''
-Stop-TermbotServer
 $asset = "termbot-windows-$arch.zip"
 $FromBinary = ''
 $MetaDir = ''
@@ -434,11 +469,17 @@ if (-not $Source) {
   $legacyMaestroExe = Join-Path $new 'server\maestro.exe'
   if (Test-Path $legacyMaestroExe) { Verify-AuthenticodeFile $legacyMaestroExe 'maestro.exe' }
   $server = Join-Path $new 'server'
-  if ((Test-Path $server) -and -not $NoServer) { $s2 = Join-Path $Tmp 'server-new'; Move-Item $server $s2; Swap-In $s2 (Join-Path $Root 'server') }
+  if ((Test-Path $server) -and -not $NoServer) { Move-Item $server (Join-Path $Tmp 'server-new') }
   elseif (Test-Path $server) { Remove-Item $server -Recurse -Force }
-  Swap-In $new (Join-Path $Root 'app')
-  Write-Shim "`"$Root\app\bin\termbot.exe`""
-  $Installed = (& (Join-Path $Root 'app\bin\termbot.exe') --version).Trim()
+  $app = $new
+  Write-Shim "`"$AppPath\bin\termbot.exe`""
+  $Installed = (& (Join-Path $app 'bin\termbot.exe') --version).Trim()
+  if ($LASTEXITCODE) { Die 'Staged termBot --version failed.' }
+  $expectedVersion = $Version -replace '^v', ''
+  if ($Version -eq 'latest' -and $MetaDir -and (Test-Path (Join-Path $MetaDir 'manifest.json'))) {
+    $expectedVersion = (Get-Content -Raw (Join-Path $MetaDir 'manifest.json') | ConvertFrom-Json).version
+  }
+  if ($expectedVersion -ne 'latest' -and $Installed -cne $expectedVersion) { Die "Staged version $Installed does not match $expectedVersion." }
   $Kind = 'binary'
 }
 
@@ -474,30 +515,122 @@ if (-not $Installed) {
   else {
     Say 'Building termBot from source'
     $ts = Join-Path $Tmp 'termbot-src'; Expand-Any $src $ts
-    Push-Location $ts; npm ci --no-audit --no-fund --loglevel=error | Out-Null; npm pack --silent --pack-destination $Tmp | Out-Null; Pop-Location
+    Push-Location $ts
+    try {
+      npm ci --no-audit --no-fund --loglevel=error | Out-Null
+      if ($LASTEXITCODE) { Die 'npm ci failed for termBot.' }
+      npm pack --silent --pack-destination $Tmp | Out-Null
+      if ($LASTEXITCODE) { Die 'npm pack failed for termBot.' }
+    } finally { Pop-Location }
     $tgz = (Get-ChildItem $Tmp -Filter 'termbot-*.tgz' | Select-Object -First 1).FullName
   }
   Say 'Installing termBot'
   $app = Join-Path $Tmp 'app-new'
   npm install -g --prefix $app --no-audit --no-fund --loglevel=error $tgz | Out-Null
   if ($LASTEXITCODE) { Die 'npm install failed.' }
-  Swap-In $app (Join-Path $Root 'app')
-  Write-Shim "`"$nodeExe`" `"$Root\app\node_modules\termbot\bin\termbot.js`""
-  $Installed = (& (Join-Path $Bin 'termbot.cmd') --version).Trim()
+  Write-Shim "`"$nodeExe`" `"$AppPath\node_modules\termbot\bin\termbot.js`""
+  $Installed = (& $nodeExe (Join-Path $app 'node_modules\termbot\bin\termbot.js') --version).Trim()
+  if ($LASTEXITCODE) { Die 'Staged termBot --version failed.' }
   $Kind = 'source'
   if (-not $NoServer) {
     $ss = Resolve-Src $ServerFrom $ServerRepo $ServerRef 'server'
     Say 'Building the Maestro server (a minute or two)'
     $sn = Join-Path $Tmp 'server-new'; Expand-Any $ss $sn
-    Push-Location $sn; npm ci --no-audit --no-fund --loglevel=error | Out-Null; npm run build --silent | Out-Null; $code = $LASTEXITCODE; Pop-Location
-    if ($code) { Die 'The server build failed. Re-run with -NoServer to install only the client.' }
-    Swap-In $sn (Join-Path $Root 'server')
+    Push-Location $sn
+    try {
+      npm ci --no-audit --no-fund --loglevel=error | Out-Null
+      if ($LASTEXITCODE) { Die 'npm ci failed for Maestro.' }
+      npm run build --silent | Out-Null
+      if ($LASTEXITCODE -or -not (Test-Path 'dist\server\index.js')) { Die 'The server build failed. Re-run with -NoServer to install only the client.' }
+    } finally { Pop-Location }
   }
 }
 
+if ($Installed -notmatch '^\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]+)?$') { Die "Invalid staged version $Installed." }
+$sv = ''; $ref = ''
+if (-not $NoServer) {
+  $pkg = Get-Content -Raw -LiteralPath (Join-Path $Tmp 'server-new\package.json') | ConvertFrom-Json
+  if ($pkg.name -notin @('maestro', 'local-grokbot') -or -not $pkg.version) { Die 'Invalid staged Maestro server package.' }
+  $sv = $pkg.version
+  $ref = if ($Kind -eq 'binary') { "release $asset" } else { "$ServerRepo@$ServerRef" }
+}
+$metadata = @{
+  version = $Installed; kind = $Kind; installedAt = (Get-Date).ToUniversalTime().ToString('o')
+  os = 'windows'; arch = $arch; appDir = $AppRel; noServer = [bool]$NoServer
+  server = @{ version = $sv; ref = $ref }
+}
+[IO.File]::WriteAllText((Join-Path $Tmp 'install.json'), ($metadata | ConvertTo-Json))
+$backup = Join-Path $Tmp 'backup'
+New-Item -ItemType Directory -Path $backup | Out-Null
+$shim = Join-Path $Bin 'termbot.cmd'
+$run = Join-Path $Root 'run\server.json'
+$stopped = $false
+$starting = $false
+$moves = [Collections.Stack]::new()
+function Move-InstallFile($fromPath, $toPath) {
+  Move-Item -LiteralPath $fromPath -Destination $toPath
+  $moves.Push(@{ original = $fromPath; moved = $toPath })
+}
+function Start-CheckedServer {
+  & $shim server start
+  if ($LASTEXITCODE) { throw 'Server failed to start.' }
+  & $shim server status
+  if ($LASTEXITCODE) { throw 'Server failed its health check.' }
+}
+try {
+  if (Test-Path -LiteralPath $run) {
+    $running = Get-Content -LiteralPath $run -Raw | ConvertFrom-Json
+    $statusText = & $shim server status
+    if ($statusText -match '^running at ') {
+      if ($running.port) { $env:TERMBOT_SERVER_PORT = [string]$running.port }
+      if ($running.dataDir) { $env:TERMBOT_SERVER_DATA = $running.dataDir }
+      & $shim server stop
+      if ($LASTEXITCODE) { throw 'Could not stop the running server.' }
+      $stopped = $true
+    } elseif (-not ($statusText -match '^stopped')) { throw "Could not determine server status: $statusText" }
+  }
+  foreach ($name in 'server', 'install.json') {
+    $file = Join-Path $Root $name
+    if (Test-Path -LiteralPath $file) { Move-InstallFile $file (Join-Path $backup $name) }
+  }
+  if (Test-Path -LiteralPath $shim) { Move-InstallFile $shim (Join-Path $Tmp 'old.cmd') }
+  Move-InstallFile $app $AppPath
+  if (-not $NoServer) { Move-InstallFile (Join-Path $Tmp 'server-new') (Join-Path $Root 'server') }
+  Move-InstallFile (Join-Path $Tmp 'install.json') $record
+  Move-InstallFile (Join-Path $Tmp 'termbot.cmd') $shim
+  if ($stopped -and -not $NoServer) {
+    $starting = $true
+    Start-CheckedServer
+  }
+  foreach ($name in 'staging', 'update-state.json', 'previous') {
+    $file = Join-Path $Root $name
+    if (Test-Path -LiteralPath $file) { Move-InstallFile $file (Join-Path $Tmp "old-$name") }
+  }
+  if ($old) { Move-InstallFile $backup (Join-Path $Root 'previous') }
+} catch {
+  $failure = $_
+  try {
+    if ($starting) {
+      & $shim server stop
+      if ($LASTEXITCODE) { throw 'Could not stop the replacement server.' }
+    }
+    while ($moves.Count) {
+      $entry = $moves.Pop()
+      Move-Item -LiteralPath $entry.moved -Destination $entry.original
+    }
+    if ($stopped) { Start-CheckedServer }
+  } catch {
+    $KeepWork = $true
+    Warn "Recovery failed. Kept files in $Tmp. $($_.Exception.Message)"
+  }
+  throw $failure
+}
 if (-not $env:TERMBOT_NO_MODIFY_PATH) { Set-UserPath $true }
-$sv = ''; try { $sv = (Get-Content (Join-Path $Root 'server\package.json') -Raw | ConvertFrom-Json).version } catch {}
-@{ version = $Installed; kind = $Kind; installedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); os = 'windows'; arch = $arch; server = @{ version = $sv; ref = $(if ($Kind -eq 'binary') { "release $asset" } else { "$ServerRepo@$ServerRef" }) } } | ConvertTo-Json | Set-Content (Join-Path $Root 'install.json') -Encoding UTF8
-Remove-Item $Tmp -Recurse -Force -ErrorAction SilentlyContinue
 Say "termBot $Installed installed ($Kind) in $Root"
 Write-Host 'Open a new terminal and run: termbot (update later with: termbot update)'
+} finally {
+  $env:TERMBOT_SERVER_PORT = $oldPort
+  $env:TERMBOT_SERVER_DATA = $oldData
+  if ($Tmp -and -not $KeepWork) { Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue }
+  Remove-Item -LiteralPath $Lock -Force -ErrorAction SilentlyContinue
+}

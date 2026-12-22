@@ -16,7 +16,7 @@
 #   --server-from <...>      TERMBOT_SERVER_SOURCE: Maestro source zip/tarball/checkout
 #   --version <tag>          TERMBOT_VERSION: release tag (default: latest)
 #   --source                 TERMBOT_FROM_SOURCE=1: skip the prebuilt binaries
-#   --no-server              TERMBOT_NO_SERVER=1: client only
+#   --no-server              TERMBOT_NO_SERVER=1: client only (set 0 to restore the bundled server)
 #   --allow-unsigned         TERMBOT_ALLOW_UNSIGNED=1: allow SHA-256-only / unsigned archives
 #                            when manifest.json.sig or an Ed25519 verifier is unavailable
 #   TERMBOT_ROOT             install folder (default ~/.termbot)
@@ -69,6 +69,21 @@ have() { command -v "$1" >/dev/null 2>&1; }
 MARK="# added by the termBot installer"
 PROFILES="$HOME/.profile $HOME/.bashrc $HOME/.bash_profile $HOME/.zshrc $HOME/.zprofile"
 
+mkdir -p "$ROOT"
+ROOT=$(cd "$ROOT" && pwd)
+LOCK="$ROOT/update.lock"
+claim_lock() {
+  (set -C; printf '{"pid":%s,"startedAt":%s000}\n' "$$" "$(date +%s)" > "$LOCK") 2>/dev/null
+}
+if ! claim_lock; then
+  owner=$(sed -n 's/.*"pid":[ ]*\([0-9][0-9]*\).*/\1/p' "$LOCK" 2>/dev/null || true)
+  if [ -z "$owner" ] || kill -0 "$owner" 2>/dev/null; then die "Another install or update is in progress ($LOCK)."; fi
+  rm -f "$LOCK"
+  claim_lock || die "Could not acquire $LOCK."
+fi
+trap 'rm -f "$LOCK"' EXIT
+trap 'exit 1' HUP INT TERM
+
 stop_server() {
   if [ -x "$ROOT/bin/termbot" ]; then "$ROOT/bin/termbot" server stop >/dev/null 2>&1 || true; fi
   if [ -f "$ROOT/run/server.json" ]; then
@@ -114,9 +129,41 @@ esac
 have tar || die "tar is required."
 
 mkdir -p "$ROOT/bin" "$ROOT/logs" "$ROOT/run" "$ROOT/data"
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/termbot-install.XXXXXX")
-cleanup() { rm -rf "$TMP"; }
-trap cleanup EXIT INT TERM
+TMP=$(mktemp -d "$ROOT/.install.XXXXXX")
+BACKUP="$TMP/backup"
+PROMOTED=""
+STOPPED=""
+STARTING=""
+COMMITTED=""
+cleanup() {
+  set +e
+  recovery_failed=""
+  if [ -z "$COMMITTED" ]; then
+    if [ -n "$STARTING" ]; then "$ROOT/bin/termbot" server stop >/dev/null 2>&1 || warn "Could not stop the replacement server."; fi
+    for name in $PROMOTED; do mv "$ROOT/$name" "$TMP/failed/$name" || recovery_failed=1; done
+    for name in app server install.json bin/termbot; do
+      if [ -e "$BACKUP/$name" ]; then mv "$BACKUP/$name" "$ROOT/$name" || recovery_failed=1; fi
+    done
+    for name in previous staging update-state.json; do
+      if [ -e "$TMP/old-$name" ]; then mv "$TMP/old-$name" "$ROOT/$name" || recovery_failed=1; fi
+    done
+    if [ -n "$STOPPED" ] && [ -z "$recovery_failed" ]; then
+      "$ROOT/bin/termbot" server start && "$ROOT/bin/termbot" server status || warn "Previous files restored, but the server failed to restart. Check termbot server logs."
+    fi
+  fi
+  if [ -n "$recovery_failed" ]; then warn "Restore incomplete. Kept recovery files in $TMP."
+  else rm -rf "$TMP"; fi
+  rm -f "$LOCK"
+}
+trap cleanup EXIT
+
+if [ -z "$NO_SERVER" ] && [ -f "$ROOT/install.json" ]; then
+  if grep -Eq '"noServer"[[:space:]]*:[[:space:]]*true' "$ROOT/install.json" ||
+    { [ ! -d "$ROOT/server" ] && grep -Eq '"version"[[:space:]]*:[[:space:]]*""' "$ROOT/install.json"; }; then
+    NO_SERVER=1
+  fi
+fi
+if [ "$NO_SERVER" = 0 ]; then NO_SERVER=""; fi
 
 # ---- GitHub auth (never printed, only in 0600 temp files) ----
 # Explicit env token only upfront; `gh auth token` is only consulted if public download fails (e.g., private fork).
@@ -467,7 +514,7 @@ find_openssl_ed25519() {
   old_ifs=$IFS; IFS=':'
   for p in $HOMEBREW_PREFIXES; do
     [ -n "$p" ] || continue
-    for cand in "$p/opt/openssl@3/bin/openssl" "$p/bin/openssl"; do
+    for cand in "$p/opt/openssl@3/bin/openssl" "$p/opt/openssl@4/bin/openssl" "$p/bin/openssl"; do
       if [ -x "$cand" ] && "$cand" pkeyutl -help 2>&1 | grep -q -- '-rawin'; then
         IFS=$old_ifs
         printf '%s' "$cand"
@@ -601,7 +648,10 @@ local_or_download() { # source repo ref name -> path to a file or dir
   s="$1"
   case "$s" in
     http://*|https://*)
-      f="$TMP/$4.$(echo "$s" | sed 's/.*\.\(zip\|tgz\|tar\.gz\)$/\1/;t;s/.*/tar.gz/')"
+      case "$s" in
+        *.zip|*.tgz) f="$TMP/$4.${s##*.}" ;;
+        *) f="$TMP/$4.tar.gz" ;;
+      esac
       case "$s" in
         https://api.github.com/*|https://github.com/*)
           fetch_public "$s" "$f" || { enable_gh_token || true; fetch "$s" "$f" application/octet-stream; } || die "Couldn't download $s."
@@ -636,8 +686,8 @@ write_shim() { # cmd [arg...]
       printf ' %s' "$(sh_quote "$arg")"
     done
     printf ' "$@"\n'
-  } > "$ROOT/bin/termbot.new"
-  chmod 755 "$ROOT/bin/termbot.new"; mv "$ROOT/bin/termbot.new" "$ROOT/bin/termbot"
+  } > "$TMP/launcher"
+  chmod 755 "$TMP/launcher"
 }
 
 macos_sign_dir() { # app_dir [server_dir]
@@ -659,7 +709,6 @@ macos_sign_dir() { # app_dir [server_dir]
 
 INSTALLED=""
 KIND=""
-stop_server
 
 if [ -n "$FROM_SOURCE" ] && [ "${TERMBOT_REQUIRE_SIGNATURE:-}" = "1" ]; then
   die "Refusing --source install when TERMBOT_REQUIRE_SIGNATURE=1 (source builds are not Ed25519-signed)."
@@ -741,16 +790,22 @@ if [ -z "$FROM_SOURCE" ]; then
   fi
   [ -n "$arch_file" ] || die "Failed to obtain prebuilt $asset. Re-run with --source to explicitly build from unsigned source."
   verify_binary_archive "$arch_file" "$asset" "$META_DIR"
-  extract "$arch_file" "$TMP/bin-new"
-  [ -x "$TMP/bin-new/bin/termbot" ] || die "$arch_file is not a termBot release archive."
-  mkdir -p "$TMP/app-new"; cp -R "$TMP/bin-new/." "$TMP/app-new/"; rm -rf "$TMP/app-new/server"
+  extract "$arch_file" "$TMP/app-new"
+  [ -x "$TMP/app-new/bin/termbot" ] || die "$arch_file is not a termBot release archive."
   srv_stage=""
-  if [ -d "$TMP/bin-new/server" ] && [ -z "$NO_SERVER" ]; then srv_stage="$TMP/bin-new/server"; fi
+  if [ -z "$NO_SERVER" ]; then
+    [ -f "$TMP/app-new/server/package.json" ] || die "Missing Maestro server package in $asset."
+    srv_stage="$TMP/server-new"
+    mv "$TMP/app-new/server" "$srv_stage"
+  else rm -rf "$TMP/app-new/server"; fi
   macos_sign_dir "$TMP/app-new" "$srv_stage"
-  swap_in "$TMP/app-new" "$ROOT/app"
-  if [ -n "$srv_stage" ]; then swap_in "$srv_stage" "$ROOT/server"; fi
   write_shim "$ROOT/app/bin/termbot"
-  INSTALLED=$("$ROOT/app/bin/termbot" --version)
+  INSTALLED=$("$TMP/app-new/bin/termbot" --version) || die "Staged termBot --version failed."
+  expected_version="${VERSION#v}"
+  if [ "$expected_version" = latest ] && [ -n "$META_DIR" ] && [ -f "$META_DIR/manifest.json" ]; then
+    expected_version=$(sed -n 's/.*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$META_DIR/manifest.json" | head -1)
+  fi
+  [ "$expected_version" = latest ] || [ "$INSTALLED" = "$expected_version" ] || die "Staged version $INSTALLED does not match $expected_version."
   KIND=binary
 fi
 
@@ -798,9 +853,8 @@ if [ -z "$INSTALLED" ]; then
   say "Installing termBot"
   rm -rf "$TMP/app-new"
   "$NPM" install -g --prefix "$TMP/app-new" --no-audit --no-fund --loglevel=error "$tgz" >/dev/null
-  swap_in "$TMP/app-new" "$ROOT/app"
   write_shim "$NODE" "$ROOT/app/lib/node_modules/termbot/bin/termbot.js"
-  INSTALLED=$("$ROOT/bin/termbot" --version)
+  INSTALLED=$("$NODE" "$TMP/app-new/lib/node_modules/termbot/bin/termbot.js" --version) || die "Staged termBot --version failed."
   KIND=source
 
   if [ -z "$NO_SERVER" ]; then
@@ -809,9 +863,68 @@ if [ -z "$INSTALLED" ]; then
     extract "$ssrc" "$TMP/server-new"
     (cd "$TMP/server-new" && "$NPM" ci --no-audit --no-fund --loglevel=error >/dev/null && "$NPM" run build --silent >/dev/null) || die "The server build failed. Re-run with --no-server to install only the client."
     rm -rf "$TMP/server-new/.git"
-    swap_in "$TMP/server-new" "$ROOT/server"
+    [ -f "$TMP/server-new/dist/server/index.js" ] || die "Missing built Maestro server entry point."
   fi
 fi
+
+printf '%s\n' "$INSTALLED" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$' || die "Invalid staged version: $INSTALLED."
+server_ref=""
+server_ver=""
+client_only=true
+if [ -z "$NO_SERVER" ]; then
+  client_only=false
+  server_ref="${SERVER_SOURCE:-$SERVER_REPO@$SERVER_REF}"
+  if [ "$KIND" = binary ]; then server_ref="release $asset"; fi
+  server_ref=$(printf '%s' "$server_ref" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  pkg="$TMP/server-new/package.json"
+  grep -Eq '"name"[[:space:]]*:[[:space:]]*"(maestro|local-grokbot)"' "$pkg" || die "Invalid Maestro server package."
+  server_ver=$(sed -n 's/.*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$pkg" | head -1)
+  [ -n "$server_ver" ] || die "Missing staged server version."
+fi
+cat > "$TMP/install.json" <<JSON
+{ "version": "$INSTALLED", "kind": "$KIND", "installedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)", "os": "$OS", "arch": "$ARCH", "noServer": $client_only, "server": { "version": "$server_ver", "ref": "$server_ref" } }
+JSON
+
+mkdir -p "$BACKUP/bin" "$TMP/failed/bin"
+if [ -f "$ROOT/run/server.json" ]; then
+  [ -x "$ROOT/bin/termbot" ] || die "Cannot check the running server without its launcher."
+  result=0
+  status=$("$ROOT/bin/termbot" server status) || result=$?
+  case "$status" in
+    "running at "*)
+      port=$(sed -n 's/.*"port":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$ROOT/run/server.json")
+      data_dir=$(sed -n 's/.*"dataDir":[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/run/server.json")
+      if [ -n "$port" ]; then export TERMBOT_SERVER_PORT="$port"; fi
+      if [ -n "$data_dir" ]; then export TERMBOT_SERVER_DATA="$data_dir"; fi
+      "$ROOT/bin/termbot" server stop || die "Could not stop the running server."
+      STOPPED=1 ;;
+    stopped*) ;;
+    *) die "Could not determine server status (exit $result): $status" ;;
+  esac
+fi
+for name in app server install.json bin/termbot; do
+  if [ -e "$ROOT/$name" ]; then mv "$ROOT/$name" "$BACKUP/$name"; fi
+done
+promote() {
+  mv "$TMP/$1" "$ROOT/$2"
+  PROMOTED="$2 $PROMOTED"
+}
+promote app-new app
+if [ -z "$NO_SERVER" ]; then promote server-new server; fi
+promote install.json install.json
+promote launcher bin/termbot
+if [ -n "$STOPPED" ] && [ -z "$NO_SERVER" ]; then
+  STARTING=1
+  "$ROOT/bin/termbot" server start && "$ROOT/bin/termbot" server status || die "Replacement server failed. Restoring the previous installation."
+fi
+for name in staging update-state.json; do
+  if [ -e "$ROOT/$name" ]; then mv "$ROOT/$name" "$TMP/old-$name"; fi
+done
+if [ -f "$BACKUP/install.json" ] && [ -d "$BACKUP/app" ]; then
+  if [ -d "$ROOT/previous" ]; then mv "$ROOT/previous" "$TMP/old-previous"; fi
+  mv "$BACKUP" "$ROOT/previous"
+fi
+COMMITTED=1
 
 # ---- PATH ----
 case ":$PATH:" in *":$ROOT/bin:"*) ON_PATH=1 ;; *) ON_PATH="" ;; esac
@@ -831,13 +944,6 @@ if [ -z "${TERMBOT_NO_MODIFY_PATH:-}" ]; then
   done
   if [ -d "$HOME/.config/fish" ]; then mkdir -p "$HOME/.config/fish/conf.d"; echo "fish_add_path \"$ROOT/bin\" $MARK" > "$HOME/.config/fish/conf.d/termbot.fish"; fi
 fi
-
-server_ref="${SERVER_SOURCE:-$SERVER_REPO@$SERVER_REF}"
-[ "$KIND" = binary ] && server_ref="release $(basename "${FROM_BINARY:-$asset}")"
-server_ver=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$ROOT/server/package.json" 2>/dev/null | head -1)
-cat > "$ROOT/install.json" <<JSON
-{ "version": "$INSTALLED", "kind": "$KIND", "installedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)", "os": "$OS", "arch": "$ARCH", "server": { "version": "${server_ver:-}", "ref": "$server_ref" } }
-JSON
 
 say "termBot $INSTALLED installed ($KIND) in $ROOT"
 if [ -n "$ON_PATH" ]; then echo "Run: termbot"

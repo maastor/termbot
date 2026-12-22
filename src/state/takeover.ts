@@ -9,7 +9,7 @@ import { ESCAPE_KEY_ID, keyEvents, normaliseUrl, toPage, type ClientMsg } from '
 import { wsUrl } from '../browser/session.js';
 import type { InputEvent, Key } from '../term/input.js';
 import { viewerGeom } from '../ui/browser.js';
-import { ed, editKey } from './editor.js';
+import { ed, editKey, insert } from './editor.js';
 import type { BrowserView, Model } from './model.js';
 import { agentById, errText, run, toast, type Ctx } from './update.js';
 
@@ -78,7 +78,7 @@ export function onTakeoverEvent(m: Model, e: { type: string; [k: string]: any },
     m.takeovers = m.takeovers.filter((x) => x.id !== e.id);
     m.dismissedTakeovers.delete(e.id);
     const b = m.browser;
-    if (b && b.takeoverId === e.id) { b.takeoverId = null; b.mode = 'watch'; b.input = 'termbot'; toast(m, `Takeover ${e.status ?? 'finished'}: the bot has the browser again.`, 'info'); }
+    if (b && b.takeoverId === e.id) { b.takeoverId = null; watchBrowser(b); toast(m, `Takeover ${e.status ?? 'finished'}: the bot has the browser again.`, 'info'); }
     return true;
   }
   if (e.type === 'browser_session') {
@@ -128,7 +128,7 @@ export function takeoverAction(m: Model, t: Takeover, a: TakeoverAction, ctx: Ct
       run(ctx, ctx.api.takeoverHeaded(t.id), (m) => toast(m, 'Opened a browser window on this machine. Press d here when you\'re done.', 'ok'), (m, e) => toast(m, e instanceof ApiError && (e.status === 409 || e.status === 501) ? `No window: ${e.message}` : `Couldn't open a window: ${errText(e)}`, 'error'));
       return;
     }
-    case 'copy': withLink(m, t, ctx, (m, l) => { ctx.copy(l.url); qr(m, t, l); }); return;
+    case 'copy': withLink(m, t, ctx, (m, l) => { ctx.copy(l.url); qr(m, t, l, true); }); return;
     case 'view': openViewer(m, ctx, t.agentId, t); return;
     case 'later': m.dismissedTakeovers.add(t.id); toast(m, 'Left waiting. ^p shows it with the approvals.', 'info'); return;
     case 'done': case 'cancel': {
@@ -139,6 +139,10 @@ export function takeoverAction(m: Model, t: Takeover, a: TakeoverAction, ctx: Ct
         else { toast(m, `Couldn't tell the server: ${errText(e)}`, 'error'); loadTakeovers(m, ctx); }
       });
       return;
+    }
+    default: {
+      const unknown: never = a;
+      return unknown;
     }
   }
 }
@@ -158,9 +162,10 @@ function withLink(m: Model, t: Takeover, ctx: Ctx, then: (m: Model, l: TakeoverL
   });
 }
 
-function qr(m: Model, t: Takeover, l: TakeoverLink) {
+function qr(m: Model, t: Takeover, l: TakeoverLink, copyRequested = false) {
   const here = l.loopbackOnly || isLoopback(l.url);
-  const note = (l.singleUse ? 'Copied. One use, 15 minutes: open it once. ' : 'Copied. ') + (here ? 'It points at the server\'s machine (127.0.0.1): a phone can only open it if the server is reachable from it (Settings → Browser → live view from other devices, a tunnel or Tailscale).' : 'Scan it with your phone\'s camera.');
+  const note = (copyRequested ? 'Copy requested. ' : '') + (l.singleUse ? 'One use, 15 minutes. ' : '')
+    + (here ? 'This link points at the server itself. A phone needs a reachable share link instead.' : 'Scan it with your phone if it can reach the server.');
   m.overlays.push({ kind: 'qr', title: `Take over ${agentById(m, t.agentId)?.name ?? 'the browser'}`, url: l.url, note });
 }
 
@@ -168,6 +173,13 @@ function qr(m: Model, t: Takeover, l: TakeoverLink) {
 export const CARD_KEYS: Record<string, TakeoverAction> = { o: 'open', h: 'headed', c: 'copy', d: 'done', x: 'cancel', v: 'view', escape: 'later' };
 
 // ---- live viewer ---------------------------------------------------------------------------------------------
+export function watchBrowser(v: BrowserView) {
+  v.mode = 'watch';
+  v.input = 'termbot';
+  v.urlBar = null;
+  v.press = null;
+}
+
 export function openViewer(m: Model, ctx: Ctx, agentId: string, t?: Takeover | null) {
   if (!m.features.takeover) { toast(m, 'This server has no live browser view. Update Maestro.', 'info'); return; }
   const take = t ?? m.takeovers.find((x) => x.agentId === agentId) ?? null;
@@ -181,7 +193,7 @@ export function openViewer(m: Model, ctx: Ctx, agentId: string, t?: Takeover | n
   };
   m.browser = v;
   ctx.browser.open({ agentId, takeoverId: v.takeoverId, mode: v.mode, url: wsUrl(serverUrl(m), path) });
-  toast(m, take ? 'You have the page. ^] gives the keys back to termBot.' : 'Watching (read-only). i takes over.', 'info');
+  toast(m, take ? 'Connecting. ^] gives the keys back to termBot.' : 'Watching (read-only). i requests control.', 'info');
 }
 
 export function closeViewer(m: Model, ctx: Ctx) {
@@ -193,6 +205,10 @@ export function closeViewer(m: Model, ctx: Ctx) {
 /** Keys while the viewer is open. */
 export function viewerKey(m: Model, k: Key, ctx: Ctx) {
   const v = m.browser!;
+  if (v.state === 'closed') {
+    if (['q', 'escape', 'ctrl+c'].includes(k.id)) closeViewer(m, ctx);
+    return;
+  }
   if (v.urlBar) {
     if (k.id === 'escape') { v.urlBar = null; return; }
     if (k.id === 'enter') {
@@ -212,10 +228,11 @@ export function viewerKey(m: Model, k: Key, ctx: Ctx) {
   }
   const t = v.takeoverId ? m.takeovers.find((x) => x.id === v.takeoverId) : undefined;
   const control = v.mode === 'control';
-  const needControl = () => { toast(m, 'Read-only: press i to take over first.', 'info'); };
+  const needControl = () => { toast(m, v.error ?? 'Read-only: press i to request control.', 'info'); };
   switch (k.id) {
     case 'q': case 'escape': case 'ctrl+c': return closeViewer(m, ctx);
     case 'i': case 'enter':
+      if (!control && v.error) return needControl();
       if (!control) { v.mode = 'control'; ctx.browser.send({ type: 'control', mode: 'control' }); }
       v.input = 'page';
       toast(m, 'You have the page. ^] gives the keys back to termBot.', 'info');
@@ -225,7 +242,7 @@ export function viewerKey(m: Model, k: Key, ctx: Ctx) {
     case ']': case 'alt+right': if (!control) return needControl(); ctx.browser.send({ type: 'forward' }); return;
     case 'r': case 'f5': if (!control) return needControl(); ctx.browser.send({ type: 'reload' }); return;
     case 'w':
-      if (control && !t) { v.mode = 'watch'; v.input = 'termbot'; ctx.browser.send({ type: 'control', mode: 'watch' }); toast(m, 'Watching again: the bot has the page.', 'info'); }
+      if (control && !t) { watchBrowser(v); ctx.browser.send({ type: 'control', mode: 'watch' }); toast(m, 'Watching again: the bot has the page.', 'info'); }
       return;
     case 'd': if (t) takeoverAction(m, t, 'done', ctx); return;
     case 'x': if (t) takeoverAction(m, t, 'cancel', ctx); return;
@@ -236,7 +253,7 @@ export function viewerKey(m: Model, k: Key, ctx: Ctx) {
 
 export function viewerPaste(m: Model, text: string, ctx: Ctx) {
   const v = m.browser!;
-  if (v.urlBar) { v.urlBar = ed(v.urlBar.text + text.replace(/\s+/g, ' ')); return; }
+  if (v.urlBar) { v.urlBar = insert(v.urlBar, text.replace(/\s+/g, ' ')); return; }
   if (v.input === 'page') ctx.browser.send({ type: 'text', text });
 }
 

@@ -10,7 +10,9 @@ export interface ServerLocal {
   sectionOrder: string[];
   /** agentId → ms of the newest reply the user has seen. */
   lastRead: Record<string, number>;
+  /** Legacy history lacks an owner. Keep it on disk but never recall it into an arbitrary chat. */
   history: string[];
+  threadHistory?: { threadId: string; text: string }[];
   lastOpen: string | null;
   /** agentId → selected chatId ('main' or 12-char chat id). */
   selectedChat: Record<string, string>;
@@ -26,7 +28,9 @@ export const HISTORY_MAX = 200;
 
 export const emptyLocal = (): ServerLocal => ({ pins: [], primary: null, sections: {}, sectionOrder: [], lastRead: {}, history: [], lastOpen: null, selectedChat: {} });
 
-export function serverKey(url: string) { return url.replace(/\/+$/, '').toLowerCase(); }
+export function serverKey(url: string) {
+  return url.replace(/\/+$/, '').replace(/^https?:\/\/[^/]+/i, (origin) => origin.toLowerCase());
+}
 
 export class LocalStore {
   data: LocalFile = { version: 1, servers: {} };
@@ -38,6 +42,11 @@ export class LocalStore {
         this.data = { ...raw, version: 1 };
         for (const [k, v] of Object.entries(this.data.servers)) {
           const merged = { ...emptyLocal(), ...(v as object) };
+          if (merged.threadHistory !== undefined) {
+            merged.threadHistory = Array.isArray(merged.threadHistory)
+              ? merged.threadHistory.filter((r) => typeof r?.threadId === 'string' && typeof r.text === 'string').slice(-HISTORY_MAX)
+              : [];
+          }
           if (!merged.selectedChat || typeof merged.selectedChat !== 'object' || Array.isArray(merged.selectedChat)) {
             merged.selectedChat = {};
           } else {

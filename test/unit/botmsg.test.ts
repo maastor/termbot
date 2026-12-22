@@ -3,10 +3,13 @@ import { ApiError } from '../../src/api/client.js';
 import type { AgentMessage } from '../../src/api/types.js';
 import { key, printable } from '../../src/term/input.js';
 import { loadAll, onEvent, update } from '../../src/state/update.js';
+import { switchChat } from '../../src/state/chats.js';
+import { ed } from '../../src/state/editor.js';
+import { activeThread } from '../../src/state/model.js';
 import { advertisesMessaging, buildTree, chainsOverlay, messagingOverride, peerLabel, badges } from '../../src/state/botmsg.js';
 import { commands } from '../../src/state/commands.js';
 import { view } from '../../src/ui/view.js';
-import { agent, fakeCtx, onlineModel, settle } from '../helpers/fixtures.js';
+import { agent, fakeCtx, msg, onlineModel, settle } from '../helpers/fixtures.js';
 
 const A = agent('Ana'), B = agent('Bo'), C = agent('Cy');
 let n = 0;
@@ -15,7 +18,7 @@ function rec(o: Partial<AgentMessage> = {}): AgentMessage {
   return { id: `am${n}`, chainId: 'ch1', hop: 1, path: [A.id], parentId: null, replyTo: null, fromAgentId: A.id, toAgentId: B.id, fromThreadId: `agent:${A.id}`, workThreadId: `agentmsg:ch1:${B.id}`, senderMessageId: null, targetMessageId: null, replyMessageId: null,
     intent: 'request', priority: 'normal', address: null, message: `msg ${n}`, reply: null, error: null, note: null, status: 'running', delivery: 'async', attempts: 1, createdAt: 1000 + n, updatedAt: 1000 + n, finishedAt: null, readAt: null, replyReadAt: null, ...o } as AgentMessage;
 }
-const CHAIN_ROWS = [rec({ id: 'r1', status: 'replied', reply: 'done' }), rec({ id: 'r2', parentId: 'r1', fromAgentId: B.id, toAgentId: C.id, priority: 'urgent' }), rec({ id: 'r3', parentId: 'r2', fromAgentId: C.id, toAgentId: B.id, intent: 'question', status: 'queued', workThreadId: `agent:${B.id}` })];
+const CHAIN_ROWS = [rec({ id: 'r1', status: 'replied', reply: 'done' }), rec({ id: 'r2', parentId: 'r1', fromAgentId: B.id, fromThreadId: `agent:${B.id}`, toAgentId: C.id, priority: 'urgent' }), rec({ id: 'r3', parentId: 'r2', replyTo: 'r2', fromAgentId: C.id, toAgentId: B.id, intent: 'question', status: 'queued', workThreadId: `agent:${B.id}` })];
 
 function setup(o: { feature?: boolean; responses?: Record<string, unknown> } = {}) {
   const m = onlineModel([A, B, C], { open: A.id, cols: 130, rows: 36 });
@@ -60,6 +63,21 @@ describe('messaging feature detection', () => {
     onEvent(s.m, { type: 'agent_message.created', agentMessage: rec() }, s.ctx); await settle(s.ctx);
     expect(s.m.features.messagingV2).toBe(true);
   });
+  it('does not enable controls after a non-JSON fallback or re-enable them via events when forced off', async () => {
+    const s = setup({ feature: false, responses: { chains: '<html>not found</html>' } });
+    loadAll(s.m, s.ctx); await settle(s.ctx);
+    expect(s.m.features.messagingV2).toBe(false);
+    const previous = process.env.TERMBOT_MESSAGING;
+    try {
+      process.env.TERMBOT_MESSAGING = '0';
+      onEvent(s.m, { type: 'agent_message.created', agentMessage: rec() }, s.ctx);
+      expect(s.m.features.messagingV2).toBe(false);
+      expect(commands(s.m).some(c => c.id === 'peer-groups')).toBe(false);
+    } finally {
+      if (previous === undefined) delete process.env.TERMBOT_MESSAGING;
+      else process.env.TERMBOT_MESSAGING = previous;
+    }
+  });
 });
 
 describe('chain tree and badges', () => {
@@ -97,7 +115,9 @@ describe('chains overlay', () => {
     // answer the clarifying question (r3 asked by Cy to Bo)
     s.press('down', 'a');
     expect(s.m.openId).toBe(B.id);
-    expect(s.m.input.text).toBe('Answer for Cy: ');
+    expect(s.m.input.text).toBe('answer r3: ');
+    expect(s.m.toast?.text).toContain('Cy');
+    expect(s.ctx.calls.some(c => c.name === 'send')).toBe(false);
     expect(chainsOverlay(s.m)).toBeNull();
   });
   it('esc in the tree steps back to the list; esc in the list closes', async () => {
@@ -128,6 +148,16 @@ describe('chains overlay', () => {
     onEvent(s.m, { type: 'agent_message.created', agentMessage: rec({ id: 'r9', parentId: 'r1' }) }, s.ctx);
     expect(chainsOverlay(s.m)?.chain?.messages).toHaveLength(4);
   });
+  it('a late read cannot open the previous question in a new chains overlay', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    const s = setup({ responses: { chain: pending.promise } });
+    s.m.focus = 'bots'; s.press('C'); await settle(s.ctx);
+    s.press('enter', 'escape', 'C');
+    pending.resolve({ chainId: 'ch1', messages: CHAIN_ROWS });
+    await settle(s.ctx);
+    expect(chainsOverlay(s.m)?.chain).toBeNull();
+    expect(s.m.openId).toBe(A.id);
+  });
 });
 
 describe('peer status and cards', () => {
@@ -136,11 +166,92 @@ describe('peer status and cards', () => {
     s.m.peers[A.id] = { status: 'busy', queued: 0 };
     expect(s.screen()).toContain('busy with you');
   });
-  it('Q on a question card opens the asked bot with the answer lead-in', () => {
+  it('Q opens the asked bot with an editable, question-specific answer lead-in', () => {
     const s = setup();
     s.m.focus = 'chat';
-    s.m.agentMessages = [rec({ id: 'q1', fromAgentId: B.id, toAgentId: A.id, intent: 'question', status: 'queued' })];
+    s.m.agentMessages = [rec({ id: 'q1', replyTo: 'root', fromAgentId: B.id, toAgentId: A.id, workThreadId: `agent:${A.id}`, intent: 'question', status: 'queued' })];
     s.press('Q');
-    expect(s.m.input.text).toBe('Answer for Bo: ');
+    expect(s.m.input.text).toBe('answer q1: ');
+    expect(s.m.toast?.text).toContain('Bo');
+    expect(s.ctx.calls.some(c => c.name === 'send')).toBe(false);
+  });
+});
+
+describe('clarification ownership', () => {
+  const q = rec({ id: 'q2', replyTo: 'parent', intent: 'question', fromAgentId: B.id, toAgentId: A.id,
+    fromThreadId: `agentmsg:ch1:${B.id}`, workThreadId: 'chat:side', message: 'What date?' });
+  const side = { id: 'side', threadId: 'chat:side', agentId: A.id, archived: false, main: false, title: 'Side', createdAt: 1, updatedAt: 1, messageCount: 0, lastMessageAt: null, preview: '', running: false };
+  const image = { name: 'private.png', dataUrl: 'data:image/png;base64,AAAA', size: 3 };
+
+  it('Q respects the selected incoming card and never substitutes another pending question', () => {
+    const s = setup();
+    s.m.focus = 'chat';
+    const owner = `agent:${A.id}`;
+    const card = msg(A, 'user', 'What date?', { meta: { kind: 'agent_message', agentMessageId: q.id, fromAgentId: B.id, text: q.message } });
+    s.m.threads[owner] = { loaded: true, messages: [card, msg(A, 'assistant', 'Unrelated')], loading: false, loadingOlder: false, hasMore: false, oldestId: card.id };
+    s.m.agentMessages = [{ ...q, workThreadId: owner, targetMessageId: card.id }, { ...q, id: 'other', workThreadId: owner }];
+    s.press('[', 'Q');
+    expect(s.m.input.text).toBe('');
+    expect(s.m.overlays).toEqual([]);
+    s.press('[', 'Q');
+    expect(s.m.input.text).toBe('answer q2: ');
+    expect(s.ctx.calls.some(c => c.name === 'send')).toBe(false);
+  });
+
+  it('prepares a named chat, then sends only on Enter with no attachments from Main', async () => {
+    const s = setup();
+    s.m.features.multipleChats = true;
+    s.m.chats[A.id] = [side];
+    s.m.focus = 'chat'; s.m.input = ed('private'); s.m.attachments = [image];
+    s.m.agentMessages = [q];
+    s.press('Q');
+    expect(activeThread(s.m)).toBe('chat:side');
+    expect(s.m.input.text).toBe('answer q2: ');
+    expect(s.m.attachments).toEqual([]);
+    expect(s.ctx.calls.some(c => c.name === 'send')).toBe(false);
+    s.press(...'Monday', 'enter');
+    expect(s.ctx.calls.filter(c => c.name === 'send').map(c => c.args)).toEqual([[A.id, 'answer q2: Monday', [], 'side']]);
+    switchChat(s.m, A.id, 'main', s.ctx);
+    expect(s.m.input.text).toBe('private');
+    expect(s.m.attachments).toEqual([image]);
+    await settle(s.ctx);
+  });
+
+  it('requires a live clarification and an owned, unarchived chat, never guesses Main', () => {
+    for (const [question, chat] of [
+      [{ ...q, replyTo: null }, side], [{ ...q, status: 'replied' }, side], [{ ...q, workThreadId: null }, side],
+      [{ ...q, workThreadId: `agent:${B.id}` }, side], [{ ...q, workThreadId: `agentmsg:ch1:${A.id}` }, side],
+      [q, { ...side, archived: true }], [q, { ...side, agentId: B.id }],
+    ] as const) {
+      const s = setup();
+      s.m.features.multipleChats = true;
+      s.m.chats[A.id] = [chat];
+      s.m.focus = 'chat';
+      s.m.agentMessages = [question];
+      s.press('Q');
+      expect(s.m.input.text).toBe('');
+      expect(activeThread(s.m)).toBe(`agent:${A.id}`);
+      expect(s.m.toast?.text).toBeTruthy();
+      expect(s.ctx.calls.some(c => c.name === 'send')).toBe(false);
+    }
+  });
+
+  it('asks which live question, rechecks it on selection, and respects an attachment-only draft', () => {
+    const s = setup();
+    s.m.features.multipleChats = true;
+    s.m.chats[A.id] = [side];
+    s.m.focus = 'chat'; s.m.draftAttachments['chat:side'] = [image];
+    s.m.agentMessages = [q, { ...q, id: 'q3', message: 'Which month?' }];
+    s.press('Q');
+    expect(s.screen()).toContain('Which month?');
+    onEvent(s.m, { type: 'agent_message.updated', agentMessage: { ...q, status: 'expired' } }, s.ctx);
+    s.press('enter');
+    expect(activeThread(s.m)).toBe(`agent:${A.id}`);
+    expect(s.m.input.text).toBe('');
+    s.press('Q');
+    expect(activeThread(s.m)).toBe('chat:side');
+    expect(s.m.input.text).toBe('');
+    expect(s.m.attachments).toEqual([image]);
+    expect(s.m.toast?.text).toContain('draft');
   });
 });

@@ -46,6 +46,8 @@ run('e2e: browser takeover against the real server', () => {
       await p.waitFor('Needs you in the browser', 30_000);
       expect(p.screen()).toContain('Log in to the test site');
       expect(p.raw).toContain('\x07');
+      await p.keys(KEYS.ctrl('p'), KEYS.enter);
+      await p.waitFor('v view here');
       // c: a fresh single-use link from POST …/link (the live URL itself carries no credential)
       await p.keys('c');
       await p.waitFor('One use, 15 minutes');

@@ -17,6 +17,8 @@ export interface Key {
   ctrl: boolean;
   alt: boolean;
   shift: boolean;
+  /** Alt+Tab came from the ambiguous ESC + TAB bytes, not an explicit CSI modifier. */
+  escPrefixed?: true;
   /** The printable text this key inserts, if any. */
   text?: string;
 }
@@ -79,12 +81,18 @@ export class InputParser {
    */
   feed(data: string, now = Date.now()): InputEvent[] {
     const out: InputEvent[] = [];
-    if (this.buf && this.pasting === null && now - this.pendingSince >= ESC_TIMEOUT_MS) out.push(...this.flush());
+    if (this.pending && now - this.pendingSince >= ESC_TIMEOUT_MS) out.push(...this.flush());
     this.buf += data;
     while (this.buf.length) {
       if (this.pasting !== null) {
         const end = this.buf.indexOf(PASTE_END);
-        if (end < 0) { this.pasting += this.buf; this.buf = ''; break; }
+        if (end < 0) {
+          // Only a suffix beginning at the last ESC can still become the closing delimiter.
+          const esc = this.buf.lastIndexOf('\x1b');
+          const partial = esc >= 0 && PASTE_END.startsWith(this.buf.slice(esc));
+          this.pasting += this.take(partial ? esc : this.buf.length);
+          break;
+        }
         this.pasting += this.buf.slice(0, end);
         this.buf = this.buf.slice(end + PASTE_END.length);
         out.push({ type: 'paste', text: this.pasting.replace(/\r\n?/g, '\n') });
@@ -100,7 +108,7 @@ export class InputParser {
 
   /** Emit a pending lone ESC (or a partial sequence) as keys. */
   flush(): InputEvent[] {
-    if (!this.buf) return [];
+    if (!this.pending) return [];
     const b = this.buf;
     this.buf = '';
     if (b === '\x1b') return [{ type: 'key', key: key('escape') }];
@@ -108,7 +116,7 @@ export class InputParser {
     return [...b].map((c) => ({ type: 'key' as const, key: ctrlChar(c.charCodeAt(0)) ?? printable(c) }));
   }
 
-  get pending(): boolean { return this.buf.length > 0; }
+  get pending(): boolean { return this.pasting === null && this.buf.length > 0; }
 
   private take(n: number) { const s = this.buf.slice(0, n); this.buf = this.buf.slice(n); return s; }
 
@@ -135,6 +143,7 @@ export class InputParser {
     const cp = b.codePointAt(1)!;
     const ch = String.fromCodePoint(cp);
     this.take(1 + ch.length);
+    if (cp === 9) return [{ type: 'key', key: { ...key('tab', { alt: true }), escPrefixed: true } }];
     if (cp === 13) return [{ type: 'key', key: key('enter', { alt: true }) }];
     if (cp === 127 || cp === 8) return [{ type: 'key', key: key('backspace', { alt: true }) }];
     if (cp < 32) { const k = ctrlChar(cp); return k ? [{ type: 'key', key: { ...key(k.name, { ctrl: k.ctrl, alt: true }) } }] : []; }

@@ -9,6 +9,7 @@ import { viewerGeom } from '../ui/browser.js';
 import type { ClientMsg } from './protocol.js';
 import { decodeJpeg, detectGfx, isImageGfx, itermImage, kittyDelete, kittyImage, scale, sixelImage } from './render.js';
 import { BrowserSession, type IncomingFrame, type WsFactory } from './session.js';
+import { watchBrowser } from '../state/takeover.js';
 
 const KITTY_ID = 7331;
 const ENDED = new Set(['done', 'cancelled', 'canceled', 'expired', 'closed', 'ended', 'error']);
@@ -57,14 +58,21 @@ export class BrowserHost {
       status: (st) => this.io.dispatch((m) => {
         const b = m.browser;
         if (!b) return;
-        if (ENDED.has(st.status)) { b.state = 'closed'; b.error = st.reason ?? `the takeover ${st.status === 'canceled' ? 'cancelled' : st.status}`; b.input = 'termbot'; }
-        else if (st.status === 'watch') { b.mode = 'watch'; b.input = 'termbot'; }
-        else if (st.status === 'control') b.mode = 'control';
+        if (ENDED.has(st.status)) { watchBrowser(b); b.state = 'closed'; b.error = st.reason ?? `the takeover ${st.status === 'canceled' ? 'cancelled' : st.status}`; }
+        else if (st.status === 'watch') watchBrowser(b);
+        else if (st.status === 'control') { b.mode = 'control'; b.error = undefined; }
       }),
-      notice: (n) => this.io.dispatch((m) => { m.toast = { text: n.message, kind: n.reason === 'watch_only' ? 'info' : 'error', at: m.now }; }),
+      notice: (n) => this.io.dispatch((m) => {
+        const denied = n.reason === 'watch_only';
+        if (denied && m.browser) {
+          watchBrowser(m.browser);
+          m.browser.error = n.message || 'Watch only';
+        }
+        m.toast = { text: n.message, kind: denied ? 'info' : 'error', at: m.now };
+      }),
       closed: (reason) => {
         this.io.log.info('browser view closed', { reason });
-        this.io.dispatch((m) => { if (m.browser) { m.browser.state = 'closed'; m.browser.error = reason; m.browser.input = 'termbot'; } });
+        this.io.dispatch((m) => { if (m.browser) { watchBrowser(m.browser); m.browser.state = 'closed'; m.browser.error = reason; } });
       },
     }, { ws: this.io.ws, hello: { type: 'hello', mode: o.mode, maxWidth, maxHeight, quality: 60, format: 'jpeg' } });
     this.session = s;
@@ -127,6 +135,6 @@ export class BrowserHost {
     this.shown = null; this.jpeg = null; this.waitingFlush = false;
     this.io.write(`\x1b[?1016l${this.io.appMouse ? '' : '\x1b[?1000l\x1b[?1002l\x1b[?1006l'}`);
     this.io.setPixelMouse(false);
-    if (!reopening) this.io.resetOutput();
+    if (!reopening || this.gfx === 'iterm' || this.gfx === 'sixel') this.io.resetOutput();
   }
 }

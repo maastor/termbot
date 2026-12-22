@@ -1,5 +1,9 @@
-import type { Agent, AgentMessage, Approval, Chain, ChatSummary, ChatTask, ChatTaskDetail, ContextUsageSnapshot, Health, IdentityView, McpServerView, Memory, MemoryBudget, MemorySettings, MemoryType, Message, Providers, RouteSummary, Routine, Settings, Skill, Task, Template, WorkspaceView, SecretRequest, Room, RoomView, Usage, Pause } from '../api/types.js';
+import type { Agent, AgentMessage, Approval, Chain, ChatSummary, ChatTask, ChatTaskDetail, ContextUsageSnapshot, Health, IdentityView, McpServerView, Memory, MemoryBudget, MemorySettings, MemoryType, Message, Providers, RouteSummary, Routine, Settings, Skill, Task, Template, WorkspaceView, SecretRequest, Room, RoomView, Usage, Pause, Takeover } from '../api/types.js';
+import type { Gfx, Pixels } from '../browser/render.js';
+import type { Channel } from '../update/core.js';
+import type { RunInfo } from './runsettings.js';
 import type { TriggerKind } from './composer.js';
+import type { LocalDrafts } from './local-drafts.js';
 import type { Config } from '../config.js';
 import type { ServerLocal } from '../localstate.js';
 import type { Caps } from '../term/caps.js';
@@ -21,23 +25,24 @@ export interface ChatState {
   /** Total transcript lines at the last layout (keeps the view still while scrolled up). */
   lastTotal: number;
 }
-export interface Preview { text: string; at: number; role: string }
+export interface Preview { id?: string; text: string; at: number; role: string }
 
+export interface RequestRef { kind: 'approval' | 'takeover' | 'secret'; id: string }
 export interface FormField { key: string; label: string; value: Editor; mask?: boolean; multiline?: boolean; hint?: string; placeholder?: string }
 export type Overlay =
   | { kind: 'help'; scroll: number }
   | { kind: 'palette'; query: Editor; idx: number }
-  | { kind: 'approvals'; idx: number }
-  | { kind: 'form'; title: string; fields: FormField[]; idx: number; submit: (values: Record<string, string>) => void; error?: string; submitLabel?: string; /** lets an event close this exact form (e.g. a secret request answered elsewhere) */ tag?: string }
-  | { kind: 'confirm'; title: string; body: string; yes: () => void; danger?: boolean }
-  | { kind: 'picker'; id?: string; title: string; items: { label: string; hint?: string; value: string; disabled?: string }[]; idx: number; pick: (v: string) => void; note?: string; sticky?: boolean; refresh?: () => void }
+  | { kind: 'approvals'; idx: number; selected: RequestRef | null }
+  | { kind: 'form'; title: string; fields: FormField[]; idx: number; submit: (values: Record<string, string>) => void; error?: string; saving?: boolean; submitLabel?: string; /** lets an event close this exact form (e.g. a secret request answered elsewhere) */ tag?: string }
+  | { kind: 'confirm'; title: string; body: string; yes: () => void; danger?: boolean; inspect?: () => void; quitWithDraft?: boolean }
+  | { kind: 'picker'; id?: string; title: string; items: { label: string; hint?: string; value: string; disabled?: string }[]; idx: number; pick: (v: string) => void; note?: string; sticky?: boolean; refresh?: () => void; cancel?: () => void }
   | { kind: 'detail'; title: string; text: string; markdown?: boolean; scroll: number }
   /** A link as text plus a QR code (for a phone, e.g. over SSH). */
   | { kind: 'qr'; title: string; url: string; note?: string }
   /** Bot chains (docs/BOT-MESSAGING.md): the list, then one chain as a tree. */
   | { kind: 'admin'; a: AdminState }
-  | { kind: 'rooms'; idx: number; rooms: Room[] | null; room: { view: RoomView; tasks?: ChatTask[]; input: Editor; scroll: number; popup?: { idx: number; dismissed: { start: number; kind: TriggerKind } | null } } | null; error?: string }
-  | { kind: 'usage'; data: Usage | null; error?: string; idx: number; metric?: 'usd' | 'tokens'; days?: number }
+  | { kind: 'rooms'; idx: number; rooms: Room[] | null; loadingId?: string; room: { view: RoomView; tasks?: ChatTask[]; input: Editor; scroll: number; popup?: { idx: number; dismissed: { start: number; kind: TriggerKind } | null } } | null; error?: string }
+  | { kind: 'usage'; data: Usage | null; error?: string; idx: number; selectedId?: string; metric?: 'usd' | 'tokens'; days?: number }
   | { kind: 'chains'; idx: number; chains: Chain[] | null; chain: { id: string; messages: AgentMessage[] } | null; nodeIdx: number; error?: string }
   | { kind: 'chats'; agentId: string; idx: number; showArchived: boolean; items: ChatSummary[] | null; loading: boolean; error?: string; reqId?: number }
   | { kind: 'chat-tasks'; agentId: string; threadId: string; chatId: string; idx: number; detail: ChatTaskDetail | null; detailLoading: boolean; detailScroll: number; error?: string; detailReqId?: number; activeDetailTaskId?: string | null };
@@ -56,10 +61,10 @@ export interface BrowserView {
   state: 'connecting' | 'live' | 'closed';
   error?: string;
   urlBar: Editor | null;
-  gfx: import('../browser/render.js').Gfx;
+  gfx: Gfx;
   /** Page viewport in CSS pixels (from frame metadata, else the frame size). */
   page: { width: number; height: number } | null;
-  frame: import('../browser/render.js').Pixels | null;
+  frame: Pixels | null;
   frameSeq: number;
   /** Mouse reports are in pixels (SGR-pixel 1016). */
   pixelMouse: boolean;
@@ -74,6 +79,7 @@ export type ConnState = 'discovering' | 'starting' | 'connecting' | 'online' | '
 export interface Conn { state: ConnState; attempt: number; error?: string; health?: Health; everOnline: boolean; nextRetryAt?: number; url: string }
 
 export interface Panels {
+  snapshot?: { readonly view: View; readonly agentId: string | null; readonly path: string; readonly url: string; readonly visit: symbol };
   idx: number;
   loading: boolean;
   error?: string;
@@ -92,10 +98,12 @@ export interface Panels {
 }
 
 export interface Toast { text: string; kind: 'info' | 'ok' | 'error'; at: number }
+export interface Draft { text: string; attachments: { name: string; dataUrl: string; size: number }[] }
+export interface SendOperation extends Draft { id: number; uncertain: boolean }
 
 export interface Model {
   /** Per-bot model / context window / effort, loaded when a chat opens (see runsettings.ts). */
-  runSettings: Record<string, import('./runsettings.js').RunInfo>;
+  runSettings: Record<string, RunInfo>;
   /** Live per-thread context usage & compaction status from GET /api/context and SSE. */
   contextUsage: Record<string, ContextUsageSnapshot>;
   cfg: Config;
@@ -107,11 +115,14 @@ export interface Model {
   frame: number; // animation tick
   conn: Conn;
   agents: Agent[];
+  agentsStale?: boolean;
   running: Set<string>;
   approvals: Approval[];
+  /** Explicitly selected card only. The presence or order of requests never assigns focus. */
+  requestFocus: (RequestRef & { threadId: string }) | null;
   dismissedApprovals: Set<string>;
   /** Browser takeovers waiting for you (feature-detected: features.takeover). */
-  takeovers: import('../api/types.js').Takeover[];
+  takeovers: Takeover[];
   dismissedTakeovers: Set<string>;
   /** Bots with an open browser (watchable with b), when the server lists them. */
   browserSessions: Record<string, { url?: string; title?: string }>;
@@ -124,16 +135,26 @@ export interface Model {
   focus: Focus;
   botCursor: string | null;
   botScroll: number;
+  /** A wheel gesture may leave this cursor offscreen until focus or selection moves. */
+  scrolledPastBot?: string | null;
   filter: { active: boolean; text: Editor };
+  /** One-shot startup preview or exact composer to resume after a server restart. */
+  initialChat?: 'lastOpen' | { agentId: string; chatId: string; agentReady: boolean };
   openId: string | null;
   view: View;
   threads: Record<string, Thread>;
   chat: Record<string, ChatState>;
   input: Editor;
+  localDrafts?: LocalDrafts;
   drafts: Record<string, string>;
+  draftAttachments: Record<string, Draft['attachments']>;
+  sending: Map<string, Set<SendOperation>>;
+  failedSends: Record<string, SendOperation[]>;
+  clearing: Set<string>;
+  mutations: Set<string>;
   histIdx: number | null;
   histDraft: string;
-  attachments: { name: string; dataUrl: string; size: number }[];
+  attachments: Draft['attachments'];
   panels: Panels;
   attachPane: boolean;
   overlays: Overlay[];
@@ -160,6 +181,8 @@ export interface Model {
   /** Last seen server bootId for restart resync detection. */
   lastBootId: string | null;
   templates: Template[];
+  identityPending?: boolean;
+  identityError?: string;
   agentMessages: AgentMessage[];
   /** Peer status per bot (GET /api/agents/:id/mailbox). */
   peers: Record<string, { status: string; queued: number }>;
@@ -170,9 +193,10 @@ export interface Model {
   digest: { count: number; byAgent: Record<string, number>; byTool: Record<string, number> } | null;
   /** Server-side unread pings from bot-to-bot messages (incoming + unseen async replies). */
   agentUnread: Record<string, number>;
-  update: { latest?: string; status?: 'available' | 'staged' | 'rolled-back'; channel?: import('../update/core.js').Channel; failedVersion?: string; reason?: string } | null;
+  update: { latest?: string; status?: 'available' | 'staged' | 'rolled-back'; channel?: Channel; failedVersion?: string; reason?: string } | null;
   /** True when this is the first run (no config file): show onboarding on connection failure. */
   firstRun: boolean;
+  welcome?: () => void;
 }
 
 export const DEFAULT_CHAT = (): ChatState => ({ scroll: 0, sel: null, expanded: {}, lastTotal: 0 });
@@ -180,6 +204,8 @@ export const MAIN_CHAT_ID = 'main';
 export const thread = (id: string) => `agent:${id}`;
 export const threadForChat = (agentId: string, chatId?: string | null) => (!chatId || chatId === MAIN_CHAT_ID ? `agent:${agentId}` : `chat:${chatId}`);
 export const chatIdFromThread = (threadId: string) => (threadId.startsWith('chat:') ? threadId.slice(5) : MAIN_CHAT_ID);
+export const focusedBotId = (m: Model) => m.focus === 'bots' ? m.botCursor : m.openId;
+export const pendingComposer = (m: Model) => m.initialChat === 'lastOpen' ? undefined : m.initialChat;
 export const selectedChatId = (m: Model, agentId: string) => (m.features.multipleChats ? m.local.selectedChat[agentId] || MAIN_CHAT_ID : MAIN_CHAT_ID);
 export const activeThread = (m: Model, agentId: string | null = m.openId): string | null => (agentId ? threadForChat(agentId, selectedChatId(m, agentId)) : null);
 

@@ -20,7 +20,8 @@ function setup(o: { feature?: boolean; responses?: Record<string, unknown>; url?
   const ctx = fakeCtx(() => m, o.responses ?? {});
   const press = (...ids: string[]) => { for (const id of ids) update(m, { type: 'key', key: id.length === 1 ? printable(id) : key(id) }, ctx); };
   const request = (t: Partial<Takeover> = {}) => onEvent(m, { type: 'takeover_request', takeover: { ...TK, ...t } }, ctx);
-  return { m, ctx, press, request, screen: () => view(m).toText() };
+  const focusRequest = (t?: Partial<Takeover>) => { request(t); press('ctrl+p', 'enter'); };
+  return { m, ctx, press, request, focusRequest, screen: () => view(m).toText() };
 }
 
 describe('feature detection', () => {
@@ -60,7 +61,12 @@ describe('takeover card', () => {
     expect(s).toContain('Needs you in the browser');
     expect(s).toContain(TK.reason);
     expect(s).toContain('🔒 https://www.tesco.com/account/login');
-    expect(s).toContain('o open · h window · v view here · c link/QR · d done · x cancel · esc later');
+    expect(s).toContain('^p review');
+    t.press('x');
+    expect(t.m.input.text).toBe('x');
+    expect(t.ctx.calls).toHaveLength(0);
+    t.press('ctrl+p', 'enter');
+    expect(t.screen()).toContain('o open · h window · v view here · c link/QR · d done · x cancel · esc later');
     expect(s).toContain('⏸ waiting for you in the browser');
     // an update changes the URL in place, without ringing again
     onEvent(t.m, { type: 'takeover_update', takeover: { ...TK, url: 'https://www.tesco.com/account/2fa' } }, t.ctx);
@@ -71,24 +77,24 @@ describe('takeover card', () => {
   });
   it('o opens the live page in the system browser (absolute link)', async () => {
     const t = setup();
-    t.request(); t.press('o');
+    t.focusRequest(); t.press('o');
     await new Promise((r) => setTimeout(r, 0));
     expect(t.ctx.opened).toEqual(['http://127.0.0.1:7777/takeover/tk1?t=secret']);
   });
   it('o asks the server for a fresh single-use link (the live URL carries no credential) and opens that', async () => {
     const link = 'http://127.0.0.1:7777/takeover/tk1#tok-single-use';
     const t = setup({ responses: { takeoverLink: { path: '/takeover/tk1', url: link, expiresAt: NOW + 900_000, loopbackOnly: true } } });
-    t.request({ liveUrl: '/takeover/tk1' }); t.press('o');
+    t.focusRequest({ liveUrl: '/takeover/tk1' }); t.press('o');
     await settle(t.ctx); await new Promise((r) => setTimeout(r, 0));
     expect(t.ctx.calls.find((c) => c.name === 'takeoverLink')?.args).toEqual(['tk1']);
     expect(t.ctx.opened).toEqual([link]);
   });
   it('an older server without /link: the live URL itself is used; an ended takeover says so', async () => {
     const old = setup({ responses: { takeoverLink: new ApiError(404, 'http_404', 'Route POST:/api/browser/takeovers/tk1/link not found') } });
-    old.request(); old.press('o'); await settle(old.ctx); await new Promise((r) => setTimeout(r, 0));
+    old.focusRequest(); old.press('o'); await settle(old.ctx); await new Promise((r) => setTimeout(r, 0));
     expect(old.ctx.opened).toEqual(['http://127.0.0.1:7777/takeover/tk1?t=secret']);
     const gone = setup({ responses: { takeoverLink: new ApiError(404, 'not_found', 'Takeover not found') } });
-    gone.request(); gone.press('o'); await settle(gone.ctx);
+    gone.focusRequest(); gone.press('o'); await settle(gone.ctx);
     expect(gone.ctx.opened).toEqual([]);
     expect(gone.m.toast?.text).toMatch(/already ended/);
     expect(gone.m.takeovers).toEqual([]);
@@ -96,36 +102,36 @@ describe('takeover card', () => {
   it('o over SSH (no display) shows the QR code instead; a failed open falls back to it too', async () => {
     const t = setup();
     t.ctx.host = { display: false, ssh: true };
-    t.request(); t.press('o'); await settle(t.ctx);
+    t.focusRequest(); t.press('o'); await settle(t.ctx);
     expect(t.ctx.opened).toEqual([]);
     expect(t.m.overlays.at(-1)?.kind).toBe('qr');
     const u = setup();
     u.ctx.openFails = 'xdg-open not found';
-    u.request(); u.press('o');
+    u.focusRequest(); u.press('o');
     await settle(u.ctx); await new Promise((r) => setTimeout(r, 0));
     expect(u.m.overlays.at(-1)?.kind).toBe('qr');
     expect(u.m.toast?.text).toMatch(/xdg-open not found/);
   });
   it('h asks the server for a headed window only when it runs here and there is a display', async () => {
     const t = setup();
-    t.request(); t.press('h');
+    t.focusRequest(); t.press('h');
     await settle(t.ctx);
     expect(t.ctx.calls.find((c) => c.name === 'takeoverHeaded')?.args).toEqual(['tk1']);
     const remote = setup({ url: 'http://nas.local:7777' });
-    remote.request(); remote.press('h');
+    remote.focusRequest(); remote.press('h');
     expect(remote.ctx.calls.some((c) => c.name === 'takeoverHeaded')).toBe(false);
     expect(remote.m.toast?.text).toMatch(/another machine/);
     const headless = setup();
     headless.ctx.host = { display: false, ssh: true };
-    headless.request(); headless.press('h');
+    headless.focusRequest(); headless.press('h');
     expect(headless.m.toast?.text).toMatch(/No display here/);
     const noWindow = setup();
-    noWindow.request({ headed: false }); noWindow.press('h');
+    noWindow.focusRequest({ headed: false }); noWindow.press('h');
     expect(noWindow.m.toast?.text).toMatch(/can't open a window/);
   });
   it('c copies the share link and draws a QR code with a phone note', async () => {
     const t = setup();
-    t.request({ shareUrl: 'http://192.168.1.20:7777/takeover/tk1?t=secret' });
+    t.focusRequest({ shareUrl: 'http://192.168.1.20:7777/takeover/tk1?t=secret' });
     t.press('c'); await settle(t.ctx);
     expect(t.ctx.copied).toEqual(['http://192.168.1.20:7777/takeover/tk1?t=secret']);
     const s = t.screen();
@@ -134,24 +140,24 @@ describe('takeover card', () => {
     expect(s).toContain('Scan it with your phone');
     t.press('escape');
     // without a share link the loopback link warns that a phone can't reach it
-    const u = setup(); u.request(); u.press('c'); await settle(u.ctx);
+    const u = setup(); u.focusRequest(); u.press('c'); await settle(u.ctx);
     expect(u.screen()).toContain('points at the server');
     // a single-use link from the server says so
     const v = setup({ responses: { takeoverLink: { url: 'http://127.0.0.1:7777/takeover/tk1#abc', loopbackOnly: true } } });
-    v.request(); v.press('c'); await settle(v.ctx);
+    v.focusRequest(); v.press('c'); await settle(v.ctx);
     expect(v.ctx.copied).toEqual(['http://127.0.0.1:7777/takeover/tk1#abc']);
     expect(v.screen()).toContain('One use, 15 minutes');
   });
   it('d and x tell the server; a 404 means it already ended; esc leaves it for ^p', async () => {
     const t = setup();
-    t.request(); t.press('d'); await settle(t.ctx);
+    t.focusRequest(); t.press('d'); await settle(t.ctx);
     expect(t.ctx.calls.find((c) => c.name === 'takeoverDone')?.args).toEqual(['tk1']);
     expect(t.m.toast?.text).toMatch(/Done/);
     const x = setup({ responses: { takeoverCancel: new ApiError(404, 'not_found', 'gone') } });
-    x.request(); x.press('x'); await settle(x.ctx);
+    x.focusRequest(); x.press('x'); await settle(x.ctx);
     expect(x.m.toast?.text).toMatch(/already ended/);
     const later = setup();
-    later.request(); later.press('escape');
+    later.focusRequest(); later.press('escape');
     expect(later.screen()).not.toContain('Needs you in the browser');
     later.m.focus = 'bots';
     update(later.m, { type: 'key', key: key('p', { ctrl: true }) }, later.ctx);
@@ -172,7 +178,7 @@ describe('takeover card', () => {
   });
   it('v opens the live view; b on a bot with an open browser watches it', () => {
     const t = setup();
-    t.request(); t.press('v');
+    t.focusRequest(); t.press('v');
     expect(t.ctx.browserLog.opened).toEqual([{ agentId: A.id, takeoverId: 'tk1', mode: 'control', url: 'ws://127.0.0.1:7777/api/browser/takeovers/tk1/ws' }]);
     const w = setup();
     w.m.browserSessions = { [A.id]: { url: 'https://x.test/' } };
@@ -184,7 +190,7 @@ describe('takeover card', () => {
     none.press('b');
     expect(none.m.toast?.text).toMatch(/has no browser open/);
   });
-  it('the takeover card wins over typing but an approval bar comes first', () => {
+  it('an idle composer previews approvals before takeovers', () => {
     const t = setup();
     t.request();
     t.m.approvals = [{ id: 'ap1', agentId: A.id, threadId: `agent:${A.id}`, tool: 'shell', args: { command: 'ls' }, reason: '', createdAt: NOW, expiresAt: NOW + 60_000 }];

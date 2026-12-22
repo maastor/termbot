@@ -1,46 +1,156 @@
-"""Write TEST-REPORT.md from vitest JSON reports in .tmp/ (unit.json, int-main.json against the pinned server, optional int-legacy.json against an older server) and .tmp/perf.json."""
-import json, collections, os
-PIN = json.load(open('server.compat.json'))['sourceRef']
-LEGACY = 'd2cfd8e'
-def load(f):
-    p = f'.tmp/{f}.json'
-    return json.load(open(p)) if os.path.exists(p) else None
-u, m, c, perf = load('unit'), load('int-main'), load('int-legacy'), load('perf')
-out = []; w = out.append
-w("# termBot test report\n")
-w(f"Run on 2026-12-04 (Europe/London) on the Linux box (Node 24, Bun 1.4.4) against Maestro **{PIN}** (`sourceRef` in `server.compat.json`; mock provider, temporary `DATA_DIR`, random port). The same suites also ran against the older main **{LEGACY}** (no layered settings, CLI providers or identity) to check the feature detection. Regenerate: `npx vitest run --reporter=json --outputFile=.tmp/unit.json`, `TERMBOT_SERVER_DIR=<server> npx vitest run -c vitest.integration.config.ts --reporter=json --outputFile=.tmp/int-main.json`, then `python3 scripts/test-report.py`.\n")
-def counts(j):
-    d = collections.OrderedDict()
-    for r in j['testResults']:
-        n = r['name'].split('/test/')[-1]; s = d.setdefault(n, [0, 0, 0])
-        for a in r['assertionResults']: s[0 if a['status'] == 'passed' else 1 if a['status'] == 'failed' else 2] += 1
-    return d
-w("## Summary\n\n| Suite | File | Pass | Fail | Skip |\n|---|---|---|---|---|")
-tot = [0, 0, 0]
-for label, j in [('unit + snapshot', u), ('integration + e2e', m)]:
-    for n, s in counts(j).items():
-        w(f"| {label} | `test/{n}` | {s[0]} | {s[1]} | {s[2]} |"); tot = [a + b for a, b in zip(tot, s)]
-w(f"| **total** | | **{tot[0]}** | **{tot[1]}** | **{tot[2]}** |\n")
-w(f"Against {PIN} nothing is skipped except the identity suite's \"server without identity\" case (it runs on the older server instead). The layered run-settings test passes.\n")
-if c:
-    cc = counts(c); t2 = [sum(x[i] for x in cc.values()) for i in range(3)]
-    w(f"Against the older main {LEGACY}: **{t2[0]} pass, {t2[1]} fail, {t2[2]} skip**. The skips are the tests for features that server doesn't have (layered settings, identity, onboarding through `/api/cli`), which check for them and skip.\n")
-w("The installer suite (`test/e2e/installer.test.ts`) builds the linux-x64 release archive with Bun, runs `install.sh` in a clean temporary HOME from it and from an `npm pack` tarball plus the server source, launches the installed `termbot` in a pty, checks that it starts the bundled server and connects, that `termbot server status` and `doctor` see it, that the server keeps running after termBot quits, that re-running upgrades in place (one PATH line, old server stopped, data kept) and that `--uninstall` removes `~/.termbot`, the PATH line and the server process. The real one-line command (`curl … install.sh | sh` from GitHub with a token) was also run by hand in a clean HOME: it took the source path (no release yet) and installed in ~9 s.\n")
-if perf:
-    a, b = perf['agents120'], perf['messages10k']
-    w("## Performance\n\nMeasured by `test/e2e/scale.test.ts` with `--perf` (model → frame → diff → write, real binary in a pty, 140×40):\n")
-    w("| Scenario | Frames | Avg | p50 | p95 | Slowest | Load |\n|---|---|---|---|---|---|---|")
-    w(f"| 120 bots | {a['frames']} | {a['avgMs']} ms | {a['p50Ms']} ms | {a['p95Ms']} ms | {a['slowestMs']} ms | first paint {a['firstPaintMs']} ms |")
-    w(f"| 10,000 messages, all loaded | {b['frames']} | {b['avgMs']} ms | {b['p50Ms']} ms | {b['p95Ms']} ms | {b['slowestMs']} ms | open {b['openMs']} ms |\n")
-    w("In-process: building a 10k transcript once is ~370 ms, then ~3–5 ms a frame; streaming into a 10k chat is 15–45 ms a frame (before the memo: ~550 ms a frame). The suite asserts p95 < 50 ms and open < 5 s.\n")
-w("## Every scenario\n")
-for label, j in [('Unit and snapshot', u), (f'Integration and e2e (main {PIN})', m), (f'Older server (main {LEGACY})', c)]:
-    if not j: continue
-    w(f"### {label}\n")
-    for r in j['testResults']:
-        w(f"**`test/{r['name'].split('/test/')[-1]}`**\n")
-        for t in r['assertionResults']:
-            st = {'passed': '✅ pass', 'failed': '❌ fail'}.get(t['status'], '⏭ skip')
-            w(f"- {st}: {' › '.join(t['ancestorTitles'][1:] + [t['title']])}")
-        w("")
-open('TEST-REPORT.md', 'w').write('\n'.join(out))
+"""Summarize .tmp/{unit,int-main}.json and optional int-legacy.json and perf.json.
+
+Vitest startTime is milliseconds since the epoch. If recorded by the runner,
+appRevision and serverRevision are commit IDs, not branch or tag names.
+"""
+import json
+import math
+import re
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+def load(path, problems):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError()
+        return data
+    except OSError:
+        problems.append(f"{path}: missing or unreadable")
+    except ValueError:
+        problems.append(f"{path}: invalid JSON report")
+    return {}
+
+
+def revision(value):
+    if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{7,40}", value):
+        return f"`{value}`"
+    return "not recorded"
+
+
+def summarize(path, label, problems, details):
+    report = load(path, problems)
+    counts = Counter()
+    details.extend(["", f"## {label} (`{path}`)", ""])
+    start = report.get("startTime")
+    if type(start) in (int, float) and start > 0:
+        try:
+            details.append(f"- Started: {datetime.fromtimestamp(start / 1000, timezone.utc).isoformat()}")
+        except (OverflowError, ValueError, OSError):
+            problems.append(f"{path}: invalid startTime")
+    details.append(f"- termBot revision: {revision(report.get('appRevision'))}")
+    if label != "Unit":
+        details.append(f"- Maestro revision: {revision(report.get('serverRevision'))}")
+
+    if report.get("success") is not True:
+        problems.append(f"{path}: runner did not report success")
+    for field in ("numFailedTestSuites", "numRuntimeErrorTestSuites", "errors", "unhandledErrors", "error", "wasInterrupted"):
+        if report.get(field):
+            problems.append(f"{path}: runner reported {field}")
+    snapshot = report.get("snapshot")
+    if isinstance(snapshot, dict) and snapshot.get("failure"):
+        problems.append(f"{path}: snapshot failure")
+
+    files = report.get("testResults")
+    if not isinstance(files, list):
+        problems.append(f"{path}: invalid testResults")
+        files = []
+    for file in files:
+        if (not isinstance(file, dict) or not isinstance(file.get("name"), str)
+                or not file["name"].strip() or not isinstance(file.get("assertionResults"), list)):
+            problems.append(f"{path}: invalid file result")
+            continue
+        name = file["name"].replace("\\", "/")
+        name = "test/" + name.rsplit("/test/", 1)[1] if "/test/" in name else name
+        details.extend(["", f"### `{name}`", ""])
+        cases = file["assertionResults"]
+        if (not cases or file.get("status") not in (None, "passed", "pending", "skipped")
+                or file.get("testExecError") or file.get("message") or file.get("errors") or file.get("error")):
+            problems.append(f"{path}: file error or no cases in `{name}`")
+        per_file = Counter()
+        for case in cases:
+            if not isinstance(case, dict):
+                case = {}
+            status = case.get("status")
+            if status in ("pending", "skipped", "todo", "disabled"):
+                result = "skip"
+            elif status in ("passed", "failed"):
+                result = status
+            else:
+                result = "error"
+            per_file[result] += 1
+            parents = case.get("ancestorTitles")
+            titles = parents if isinstance(parents, list) else []
+            title = case.get("fullName") or " › ".join(map(str, [*titles, case.get("title", "(unnamed)")]))
+            details.append(f"- {result}: {title}")
+        if file.get("status") in ("pending", "skipped") and per_file["passed"]:
+            problems.append(f"{path}: skipped file reports passing cases in `{name}`")
+        counts.update(per_file)
+        details.append(f"\n{per_file['passed']} passed, {per_file['failed']} failed, {per_file['skip']} skipped, {per_file['error']} unknown.")
+
+    if counts["passed"] + counts["failed"] == 0:
+        problems.append(f"{path}: no executed tests")
+    if counts["failed"] or counts["error"]:
+        problems.append(f"{path}: failed or unrecognized test outcomes")
+    for key, expected in (("numTotalTests", sum(counts.values())), ("numPassedTests", counts["passed"]),
+                          ("numFailedTests", counts["failed"])):
+        if key in report and (type(report[key]) is not int or report[key] != expected):
+            problems.append(f"{path}: {key} disagrees with recorded cases")
+    return counts
+
+
+def main():
+    tmp = Path(".tmp")
+    problems, details = [], []
+    ref = load(Path("server.compat.json"), problems).get("sourceRef")
+    summary = ["| Suite | Pass | Fail | Skip | Unknown |", "|---|---:|---:|---:|---:|"]
+    total = Counter()
+    for label, filename in (("Unit", "unit.json"), ("Integration", "int-main.json"), ("Legacy", "int-legacy.json")):
+        path = tmp / filename
+        if label == "Legacy" and not path.exists():
+            continue
+        counts = summarize(path, label, problems, details)
+        summary.append(f"| {label} | {counts['passed']} | {counts['failed']} | {counts['skip']} | {counts['error']} |")
+        if label != "Legacy":
+            total.update(counts)
+    summary.append(f"| **Primary total** | **{total['passed']}** | **{total['failed']}** | **{total['skip']}** | **{total['error']}** |")
+
+    perf = tmp / "perf.json"
+    if perf.exists():
+        samples = load(perf, problems)
+        if not samples:
+            problems.append(f"{perf}: no measurements")
+        metrics = ("frames", "avgMs", "p50Ms", "p95Ms", "slowestMs", "firstPaintMs", "openMs")
+        details.extend(["", f"## Performance (`{perf}`, collected separately)", ""])
+        for scenario, sample in samples.items():
+            values = []
+            if isinstance(sample, dict):
+                for key in metrics:
+                    value = sample.get(key)
+                    if (type(value) is int or type(value) is float and math.isfinite(value)) and value >= 0:
+                        values.append(f"{key}: {value}")
+            if values:
+                details.append(f"- {scenario}: {', '.join(values)}")
+            else:
+                problems.append(f"{perf}: no measurements for {scenario}")
+
+    output = Path("TEST-REPORT.md")
+    if output.exists() and "> Historical snapshot" in output.read_text(encoding="utf-8"):
+        tmp.mkdir(exist_ok=True)
+        output = tmp / output.name
+    lines = [
+        "# termBot test report", "",
+        "**Failed or incomplete**" if problems else "No failures reported in the supplied results.",
+        "", *[f"- {issue}" for issue in problems], "",
+        f"Configured Maestro source ref: `{ref or 'not recorded'}`. This does not identify the tested revision.",
+        "", *summary, *details, "",
+    ]
+    output.write_text("\n".join(lines), encoding="utf-8")
+    print(f"Wrote {output}")
+    return int(bool(problems))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

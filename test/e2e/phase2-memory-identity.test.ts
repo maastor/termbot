@@ -116,6 +116,7 @@ printf '\\nUser prefers metric units.\\n' >> "$1"
     // Edit SOUL.md twice via API to ensure history exists, then browse history with h
     await api('PUT', `/api/agents/${id}/identity/SOUL.md`, { content: 'Version one soul' });
     await api('PUT', `/api/agents/${id}/identity/SOUL.md`, { content: 'Version two soul' });
+    await p.waitFor('Version two soul');
     await p.keys('h');
     await p.waitFor('History · SOUL.md');
     await p.waitFor(' B · v');

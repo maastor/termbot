@@ -91,6 +91,7 @@ printf '\\nAlways answer in one line.\\n' >> "$1"
 
   it('skills: the bot\'s own vs shared, and space switches a shared one off for this bot only', async (t) => {
     if (!has) return t.skip();
+    await open();
     await api('PUT', `/api/agents/${id}/skills/price-check`, { description: 'Compare prices', body: '# Price check' });
     await p.keys('5');
     await p.waitFor(/price-check\s+this bot/);
@@ -106,6 +107,9 @@ printf '\\nAlways answer in one line.\\n' >> "$1"
     await p.waitFor(new RegExp(`${shared[0].name}\\s+shared · off`));
     const after = await api<{ name: string; enabled: boolean }[]>('GET', `/api/agents/${id}/skills`);
     expect(after.find((s) => s.name === shared[0].name)?.enabled).toBe(false);
+    const other = (await api<{ id: string }[]>('GET', '/api/agents')).find((a) => a.id !== id)!;
+    const unaffected = await api<{ name: string; enabled: boolean }[]>('GET', `/api/agents/${other.id}/skills`);
+    expect(unaffected.find((s) => s.name === shared[0].name)?.enabled).toBe(true);
   });
 
   it('n on the bot list starts from a template', async (t) => {

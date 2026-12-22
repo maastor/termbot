@@ -9,9 +9,11 @@ import { saveConfig, type Config } from './config.js';
 import { DEFAULT_URL, discover } from './discover.js';
 import { LocalStore } from './localstate.js';
 import type { Logger } from './log.js';
-import { activeThread, type Model } from './state/model.js';
+import { activeThread, selectedChatId, type Model } from './state/model.js';
 import { anyActiveChatTasks } from './state/chats.js';
-import { act, createModel, onEvent, onHealth, onHello, onReset, onStreamStatus, reconcile, tick, update, type Ctx } from './state/update.js';
+import { recoverSend, switchDraft } from './state/drafts.js';
+import { LocalDrafts } from './state/local-drafts.js';
+import { createModel, onEvent, onHealth, onHello, onReset, onStreamStatus, reconcile, tick, update, type Ctx } from './state/update.js';
 import type { Caps } from './term/caps.js';
 import { ESC_TIMEOUT_MS, InputParser } from "./term/input.js";
 import { Output } from './term/output.js';
@@ -113,7 +115,8 @@ export async function runApp(o: AppOpts): Promise<number> {
   const store = new LocalStore(o.stateFile);
   const log = o.log;
   let url = o.url ?? '';
-  let api = new Api({ baseUrl: url || DEFAULT_URL, userAgent: `termbot/${VERSION}` });
+  let stopped = false;
+  let checking: Ctx | null = null;
   let stream: EventStream | null = null;
   let healthTimer: NodeJS.Timeout | null = null;
   let healthAttempt = 0;
@@ -122,7 +125,7 @@ export async function runApp(o: AppOpts): Promise<number> {
   let finished: (code: number) => void = () => {};
   const done = new Promise<number>((r) => { finished = r; });
 
-  const m: Model = createModel({ cfg: o.cfg, caps: o.caps, ...term.size, local: store.forServer(url || DEFAULT_URL), url: url || '', firstRun: o.firstRun });
+  let m = createModel({ cfg: o.cfg, caps: o.caps, ...term.size, local: store.forServer(url || DEFAULT_URL), url, firstRun: o.firstRun });
 
   // ---- rendering ----
   let renderQueued = false;
@@ -135,6 +138,7 @@ export async function runApp(o: AppOpts): Promise<number> {
     return { frames, avgMs: +(totalMs / Math.max(1, frames)).toFixed(2), p50Ms: q(0.5), p95Ms: q(0.95), slowestMs: +slowest.toFixed(2), threadMessages: activeThread(m) ? m.threads[activeThread(m)!]?.messages.length ?? 0 : 0, agents: m.agents.length };
   };
   const render = () => {
+    if (stopped) return;
     renderQueued = false;
     lastRender = Date.now();
     const t0 = performance.now();
@@ -157,9 +161,7 @@ export async function runApp(o: AppOpts): Promise<number> {
   const expandHome = (p: string) => (p === '~' || p.startsWith('~/') ? path.join(os.homedir(), p.slice(1)) : p);
   const quit = (code = 0) => { exitCode = code; finished(code); };
 
-  const ctx: Ctx = {
-    get api() { return api; },
-    dispatch(fn) { try { fn(m); } catch (e) { log.error('dispatch failed', { err: e as Error }); } requestRender(); },
+  const effects: Omit<Ctx, 'api' | 'dispatch' | 'browser'> = {
     persist() { store.save(); },
     saveConfig(c) { try { saveConfig(o.configFile, c); } catch (e) { log.warn('config save failed', { err: e as Error }); } },
     copy(text) {
@@ -193,8 +195,8 @@ export async function runApp(o: AppOpts): Promise<number> {
     quit,
     connect(next) { connectTo(next); },
     reconnectNow() {
-      if (stream && m.conn.everOnline) stream.kick();
-      else { if (healthTimer) clearTimeout(healthTimer); healthAttempt = 0; void checkHealth(); }
+      if (stream) stream.kick();
+      else if (!checking) { if (healthTimer) clearTimeout(healthTimer); healthAttempt = 0; void checkHealth(ctx); }
     },
     readImage,
     readText: async (p, maxBytes = 10 * 1024 * 1024) => (await safeReadBytes(expandHome(p), maxBytes)).toString('utf8'),
@@ -208,20 +210,32 @@ export async function runApp(o: AppOpts): Promise<number> {
     log,
     openUrl,
     host: hostEnv(),
-    browser: {
-      open: (v) => host.open(v),
-      send: (msg) => host.send(msg),
-      close: () => host.close(),
-    },
   };
-  const host = new BrowserHost({
-    write: (s, flushed) => { if (s || flushed) stdout.write(s, flushed ? () => flushed() : undefined); },
-    dispatch: (fn) => ctx.dispatch(fn),
-    model: () => m,
-    resetOutput: () => { out.reset(); requestRender(); },
-    setPixelMouse: (on) => { parser.pixelMouse = on; },
-    caps: o.caps, env: process.env, log, appMouse: o.cfg.mouse,
-  });
+
+  // A fresh model is the connection epoch, even when reconnecting to the same URL.
+  function bindConnection(owner: Model) {
+    if (owner.conn.url) owner.localDrafts ??= new LocalDrafts(o.stateFile, owner.conn.url);
+    const dispatch: Ctx['dispatch'] = (fn) => {
+      if (stopped || owner !== m) return;
+      try { fn(owner); } catch (e) { log.error('dispatch failed', { err: e as Error }); }
+      if (owner === m) owner.localDrafts?.sync(owner);
+      requestRender();
+    };
+    const host = new BrowserHost({
+      write: (s, flushed) => { if (s || flushed) stdout.write(s, flushed ? () => flushed() : undefined); },
+      dispatch, model: () => owner,
+      resetOutput: () => { out.reset(); requestRender(); },
+      setPixelMouse: (on) => { parser.pixelMouse = on; },
+      caps: o.caps, env: process.env, log, appMouse: o.cfg.mouse,
+    });
+    const ctx: Ctx = {
+      ...effects, dispatch, browser: host,
+      api: new Api({ baseUrl: owner.conn.url || DEFAULT_URL, userAgent: `termbot/${VERSION}` }),
+      current: () => !stopped && owner === m,
+    };
+    return { ctx, host };
+  }
+  let { ctx, host } = bindConnection(m);
 
   async function suspendFor<T>(fn: () => T): Promise<T> {
     term.restore();
@@ -230,27 +244,55 @@ export async function runApp(o: AppOpts): Promise<number> {
   }
 
   // ---- connection ----
-  function connectTo(next: string) {
+  function connectTo(next: string, restarted = false) {
+    m.localDrafts?.sync(m);
     stream?.close(); stream = null;
+    host.close(true);
     if (healthTimer) clearTimeout(healthTimer);
     url = next;
-    api = new Api({ baseUrl: url, userAgent: `termbot/${VERSION}` });
-    m.local = store.forServer(url);
-    m.conn = { state: 'connecting', attempt: 0, everOnline: false, url };
-    m.agents = []; m.threads = {}; m.chats = {}; m.chatTasks = {}; m.routes = {}; m.lastBootId = null; m.openId = null; m.focus = 'bots'; m.previews = {}; m.unread = {}; m.roomUnread = {}; m.roomSeeded = new Set(); m.approvals = [];
+    const fresh = createModel({ cfg: m.cfg, caps: o.caps, ...term.size, local: store.forServer(url), url, firstRun: m.firstRun });
+    fresh.termInfo = m.termInfo;
+    fresh.termFocused = m.termFocused;
+    fresh.update = m.update;
+    if (restarted && next === m.conn.url) {
+      if (m.openId && m.focus === 'input' && m.view === 'chat'
+        && !m.requestFocus && !m.overlays.length && !m.browser && !m.filter.active) {
+        fresh.initialChat = { agentId: m.openId, chatId: selectedChatId(m, m.openId), agentReady: false };
+      }
+      switchDraft(m, null);
+      fresh.localDrafts = m.localDrafts;
+      fresh.drafts = m.drafts;
+      fresh.draftAttachments = m.draftAttachments;
+      fresh.failedSends = m.failedSends;
+      for (const [th, drafts] of m.sending) {
+        for (const draft of drafts) recoverSend(fresh, th, draft, true);
+      }
+    }
+    m = fresh;
+    ({ ctx, host } = bindConnection(m));
     healthAttempt = 0;
     log.info('connect', { url });
-    void checkHealth();
+    void checkHealth(ctx);
     requestRender();
   }
 
-  async function checkHealth() {
+  async function checkHealth(owner: Ctx) {
+    if (stopped || owner !== ctx || checking === owner) return;
+    checking = owner;
+    try { await startConnection(owner); }
+    catch (e) { if (!stopped && owner === ctx) scheduleHealth(e); }
+    finally { if (checking === owner) checking = null; }
+  }
+
+  async function startConnection(owner: Ctx) {
     if (!url) {
       m.conn = { ...m.conn, state: 'discovering' };
       requestRender();
       const running = await o.bundled?.().catch(() => null);
+      if (stopped || owner !== ctx) return;
       if (running) { log.info('bundled server running', { url: running }); connectTo(running); return; }
       const found = await discover();
+      if (stopped || owner !== ctx) return;
       if (found) { log.info('discovered', { url: found }); connectTo(found); return; }
       if (o.autostart && !autostartTried) {
         autostartTried = true;
@@ -258,10 +300,12 @@ export async function runApp(o: AppOpts): Promise<number> {
         requestRender();
         try {
           const started = await o.autostart();
+          if (stopped || owner !== ctx) return;
           log.info('autostarted server', { url: started });
           connectTo(started);
           return;
         } catch (e) {
+          if (stopped || owner !== ctx) return;
           log.error('autostart failed', { err: e as Error });
           m.conn = { ...m.conn, url: DEFAULT_URL };
           return scheduleHealth(new ApiError(0, 'offline', `Couldn't start the bundled server: ${(e as Error).message}`));
@@ -270,20 +314,22 @@ export async function runApp(o: AppOpts): Promise<number> {
       m.conn = { ...m.conn, url: DEFAULT_URL };
       return scheduleHealth(new ApiError(0, 'offline', `No server found on 127.0.0.1:7777–7787.`));
     }
-    try {
-      const h = await api.health();
-      if (!onHealth(m, h, ctx)) { requestRender(); return; }
-      healthAttempt = 0;
-      stream = new EventStream(url, {
-        hello: (h, reconnect) => ctx.dispatch((m) => onHello(m, h, reconnect, ctx)),
-        event: (e) => ctx.dispatch((m) => onEvent(m, e, ctx)),
-        reset: () => ctx.dispatch((m) => onReset(m, ctx)),
-        status: (s) => ctx.dispatch((m) => { onStreamStatus(m, s); if (s.state === 'retrying') log.warn('stream retry', { attempt: s.attempt, error: s.error }); }),
-      });
-      stream.start();
-    } catch (e) {
-      scheduleHealth(e);
-    }
+    const h = await owner.api.health();
+    if (stopped || owner !== ctx) return;
+    if (!onHealth(m, h, owner)) { requestRender(); return; }
+    healthAttempt = 0;
+    let resetCovered = false;
+    stream = new EventStream(url, {
+      hello: (h, reconnect) => owner.dispatch((m) => {
+        if (m.lastBootId && h.bootId && m.lastBootId !== h.bootId) return connectTo(url, true);
+        resetCovered = h.replay === 'catchup';
+        onHello(m, h, reconnect, owner);
+      }),
+      event: (e) => owner.dispatch((m) => { resetCovered = false; onEvent(m, e, owner); }),
+      reset: () => owner.dispatch((m) => { if (!resetCovered) onReset(m, owner); resetCovered = false; }),
+      status: (s) => owner.dispatch((m) => { onStreamStatus(m, s); if (s.state === 'retrying') log.warn('stream retry', { attempt: s.attempt, error: s.error }); }),
+    });
+    stream.start();
   }
 
   function scheduleHealth(e: unknown) {
@@ -293,7 +339,8 @@ export async function runApp(o: AppOpts): Promise<number> {
     m.conn = { ...m.conn, state: 'offline', attempt: healthAttempt, error: msg, nextRetryAt: Date.now() + delay };
     log.warn('health failed', { attempt: healthAttempt, error: msg });
     requestRender();
-    healthTimer = setTimeout(() => { healthTimer = null; void checkHealth(); }, delay);
+    const owner = ctx;
+    healthTimer = setTimeout(() => { healthTimer = null; void checkHealth(owner); }, delay);
   }
 
   // ---- input ----
@@ -305,6 +352,7 @@ export async function runApp(o: AppOpts): Promise<number> {
       if (ev.type === 'key' && ev.key.id === 'ctrl+l') { out.reset(); }
       try { update(m, ev, ctx); } catch (e) { log.error('update failed', { err: e as Error }); m.toast = { text: `Internal error: ${(e as Error).message}`, kind: 'error', at: Date.now() }; }
     }
+    m.localDrafts?.sync(m);
     requestRender();
   };
   const onData = (d: string) => {
@@ -350,22 +398,23 @@ export async function runApp(o: AppOpts): Promise<number> {
     }
     requestRender();
   }
-  if (url) void checkHealth(); else void checkHealth();
+  void checkHealth(ctx);
   void runBackgroundUpdate(o, (info) => ctx.dispatch((m) => { m.update = info; }), log);
 
   const code = await done;
+  stopped = true;
   host.close(true);
   clearInterval(ticker);
   if (healthTimer) clearTimeout(healthTimer);
   (stream as EventStream | null)?.close();
   stdin.off('data', onData);
   stdout.off('resize', onResize);
+  m.localDrafts?.sync(m);
   store.save(true);
   term.restore();
   stdin.pause();
   process.off('SIGTERM', onSignal); process.off('SIGHUP', onSignal); process.off('SIGINT', onSignal);
   log.info('exit', { code, frames, avgMs: frames ? +(totalMs / frames).toFixed(2) : 0, slowestMs: +slowest.toFixed(2) });
-  void act;
   return exitCode || code;
 }
 

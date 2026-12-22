@@ -3,6 +3,19 @@
 All notable changes to termBot. The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-22
+
+### Added
+- Open `/operator` to review requests and recent work across bots. Use `/search` to return to a message or copy a task link to open in Web.
+- Steer active tasks, queue follow-ups, and ask side questions with `/btw`. Use `/repo` to review local changes, save notes, and check a linked pull request.
+- Enable **Recover text drafts** in Settings to keep unsent text across restarts. Recovery is off by default. Images require reattachment.
+- Transfer binary files, preview JPEGs, and save original images. Downloads never replace existing local files.
+- Track parallel tasks in group chats, work with shared tables, and inspect recalled memories and the context budget.
+
+### Fixed
+- Typing in a chat no longer answers an approval. Pause and approval actions stay with the intended bot when selection or layout changes.
+- Bundled installs include the starter templates and their skills. Updates check server health and compatibility before accepting the new version.
+
 ## [0.4.0] - 2026-12-21
 
 ### Added

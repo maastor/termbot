@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { view } from '../../src/ui/view.js';
 import { botsLayout, TILE_H, TILE_W } from '../../src/ui/layout.js';
+import { openRequests } from '../../src/state/pending.js';
 import type { Model } from '../../src/state/model.js';
 import { agent, msg, onlineModel, NOW } from '../helpers/fixtures.js';
 import { lineWidth } from '../../src/ui/wrap.js';
@@ -43,13 +44,22 @@ describe('render snapshots', () => {
   });
   it('bot list only (nothing open)', () => expect(snap(base())).toMatchSnapshot());
   it('help overlay', () => { const m = base({ open: shop.id }); m.overlays.push({ kind: 'help', scroll: 0 } as never); expect(snap(m)).toMatchSnapshot(); });
-  it('command palette', () => { const m = base(); m.overlays.push({ kind: 'palette', query: { text: 'res', cursor: 3 }, sel: 0 } as never); expect(snap(m)).toMatchSnapshot(); });
+  it('command palette', () => {
+    const m = base();
+    m.overlays.push({ kind: 'palette', query: { text: 'res', cursor: 3 }, idx: 0 });
+    const text = snap(m);
+    expect(text).toContain('Research — Research bot');
+    expect(text).toMatchSnapshot();
+  });
   it('approval overlay and inline approval bar', () => {
     const m = base({ open: shop.id });
     m.approvals = [{ id: 'a1', agentId: shop.id, threadId: `agent:${shop.id}`, tool: 'shell', args: { command: 'ls -la /' }, reason: 'Command touches an absolute path', createdAt: NOW - 5000, expiresAt: NOW + 595_000 }];
     expect(snap(m)).toContain('Approval needed');
-    m.overlays.push({ kind: 'approvals', sel: 0 } as never);
-    expect(snap(m)).toMatchSnapshot();
+    openRequests(m);
+    const requests = snap(m);
+    expect(requests).toContain('Shopping  wants to use shell');
+    expect(requests).toContain('i inspect approval');
+    expect(requests).toMatchSnapshot();
   });
   it('bot-to-bot cards: outgoing, incoming and reply', () => {
     const tool = msg(res, 'tool', 'Sent to Shopping', { name: 'send_to_agent', meta: { status: 'ok', args: { target_id: 'Shopping', message: 'cheapest Bambino?' } } });

@@ -115,9 +115,13 @@ describe('Property-based backfill for historical fix(...) commits', () => {
           m.focus = 'input';
           m.approvals = [{ id: 'ap1', agentId: a.id, threadId: `agent:${a.id}`, tool: 'shell', args: { command: 'ls' }, reason: 'check', createdAt: 1, expiresAt: 9e12 }];
           const ctx = fakeCtx(() => m);
+          update(m, { type: 'key', key: key('p', { ctrl: true }) }, ctx);
+          update(m, { type: 'key', key: key('enter') }, ctx);
+          const before = ctx.calls.length;
 
           // Check footer hits never register 'approve' or 'panel-cancel'
           const f = view(m);
+          expect(f.toText()).toContain('y approve');
           for (const hr of f.hits.regions) {
             if (hr.action.kind === 'footer-hint') {
               expect(hr.action.action).not.toBe('approve');
@@ -128,7 +132,9 @@ describe('Property-based backfill for historical fix(...) commits', () => {
           // Non-left mouse button down never dispatches actions or changes openId
           update(m, { type: 'mouse', action: 'down', button, x, y }, ctx);
           expect(m.openId).toBe(a.id);
-          expect(ctx.calls.length).toBe(0);
+          expect(m.requestFocus?.id).toBe('ap1');
+          expect(ctx.calls.length).toBe(before);
+          expect(ctx.calls.some(c => c.name.startsWith('decide'))).toBe(false);
         },
       ),
       { numRuns: 80 },

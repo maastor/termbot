@@ -6,7 +6,10 @@
 import { ApiError } from '../api/client.js';
 import type { AgentMessage, Message } from '../api/types.js';
 import { ed } from './editor.js';
-import type { Model } from './model.js';
+import { claim, invalidate, whileCurrent } from './ownership.js';
+import { switchChat } from './chats.js';
+import { attachmentsReading } from './drafts.js';
+import { activeThread, MAIN_CHAT_ID, pendingComposer, thread, type Model } from './model.js';
 import type { Key } from '../term/input.js';
 import { agentById, errText, openAgent, run, toast, type Ctx } from './update.js';
 
@@ -28,23 +31,25 @@ export function messagingOverride(env: NodeJS.ProcessEnv = process.env): boolean
 
 /** After connecting: flag in /api/health, else in /api/capabilities, else ask the chains endpoint (404 = no). */
 export function detectMessaging(m: Model, ctx: Ctx, env: NodeJS.ProcessEnv = process.env) {
+  ctx = whileCurrent(ctx, claim(m, 'messaging'));
   const forced = messagingOverride(env);
   const enable = (m: Model) => { m.features.messagingV2 = true; loadPeers(m, ctx); };
   if (forced === false) { m.features.messagingV2 = false; return; }
   if (forced === true || advertisesMessaging(m.conn.health)) return enable(m);
-  run(ctx, ctx.api.capabilities().then((c) => { if (advertisesMessaging(c)) return true; throw new Error('not advertised'); }).catch(() => ctx.api.chains({ limit: 1 }).then(() => true)),
-    (m) => enable(m), (m) => { m.features.messagingV2 = false; });
+  const probe = () => run(ctx, ctx.api.chains({ limit: 1 }), (m, r) => {
+    if (Array.isArray(r?.chains)) enable(m);
+    else m.features.messagingV2 = false;
+  }, (m) => { m.features.messagingV2 = false; });
+  run(ctx, ctx.api.capabilities(), (m, c) => advertisesMessaging(c) ? enable(m) : probe(), probe);
 }
 
 // ---- peers ------------------------------------------------------------------------------------------------
 export function loadPeers(m: Model, ctx: Ctx) {
   for (const a of m.agents.slice(0, 40)) refreshPeer(m, ctx, a.id);
 }
-const inflight = new Set<string>();
 export function refreshPeer(m: Model, ctx: Ctx, agentId: string) {
-  if (!m.features.messagingV2 || inflight.has(agentId)) return;
-  inflight.add(agentId);
-  run(ctx, ctx.api.mailbox(agentId).finally(() => inflight.delete(agentId)), (m, b) => { m.peers[agentId] = { status: String(b?.status ?? 'available'), queued: Array.isArray(b?.messages) ? b.messages.filter((x) => x.status === 'queued').length : 0 }; }, () => {});
+  if (!m.features.messagingV2) return;
+  run(whileCurrent(ctx, claim(m.peers, agentId)), ctx.api.mailbox(agentId), (m, b) => { m.peers[agentId] = { status: String(b?.status ?? 'available'), queued: Array.isArray(b?.messages) ? b.messages.filter((x) => x.status === 'queued').length : 0 }; }, () => {});
 }
 
 /** Called for every SSE event before the generic handler; never swallows. */
@@ -52,11 +57,20 @@ export function onBotMsgEvent(m: Model, e: { type: string; [k: string]: any }, c
   if (e.type === 'agent_message.created' || e.type === 'agent_message.updated') {
     const r = e.agentMessage as AgentMessage | undefined;
     if (!r) return;
-    if (!m.features.messagingV2 && (r.intent || r.priority || r.parentId !== undefined)) { m.features.messagingV2 = true; loadPeers(m, ctx); }
+    if (!m.features.messagingV2 && messagingOverride() !== false && (r.intent || r.priority || r.parentId !== undefined)) {
+      invalidate(m, 'messaging');
+      m.features.messagingV2 = true;
+      loadPeers(m, ctx);
+    }
     if (m.features.messagingV2) { refreshPeer(m, ctx, r.toAgentId); refreshPeer(m, ctx, r.fromAgentId); }
     const o = chainsOverlay(m);
     if (o) {
-      if (o.chain && o.chain.id === r.chainId) { const i = o.chain.messages.findIndex((x) => x.id === r.id); if (i >= 0) o.chain.messages[i] = r; else o.chain.messages.push(r); }
+      if (o.chain && o.chain.id === r.chainId) {
+        invalidate(o, 'chain');
+        const i = o.chain.messages.findIndex(x => x.id === r.id);
+        if (i >= 0) o.chain.messages[i] = r;
+        else o.chain.messages.push(r);
+      }
       else if (!o.chain) refreshChains(m, ctx);
     }
   } else if (e.type === 'agents_changed' && m.features.messagingV2) loadPeers(m, ctx);
@@ -100,13 +114,28 @@ export function openChains(m: Model, ctx: Ctx) {
 export function refreshChains(m: Model, ctx: Ctx) {
   const o = chainsOverlay(m);
   if (!o) return;
-  const p: Promise<any> = o.chain ? ctx.api.chain(o.chain.id).then((r) => ({ chain: r })) : ctx.api.chains({ limit: 30 }).then((r) => ({ list: r }));
-  run(ctx, p, (m, r: any) => {
-    const o = chainsOverlay(m); if (!o) return;
-    if (r.chain && o.chain) { o.chain.messages = r.chain.messages; o.nodeIdx = Math.min(o.nodeIdx, Math.max(0, r.chain.messages.length - 1)); }
-    if (r.list) { o.chains = r.list.chains ?? []; o.idx = Math.min(o.idx, Math.max(0, o.chains!.length - 1)); }
+  if (o.chain) return loadChain(m, ctx, o, o.chain.id);
+  const current = claim(o, 'list');
+  run(whileCurrent(ctx, () => current() && chainsOverlay(m) === o && !o.chain), ctx.api.chains({ limit: 30 }), (_m, r) => {
+    o.chains = Array.isArray(r?.chains) ? r.chains : [];
+    o.idx = Math.min(o.idx, Math.max(0, o.chains.length - 1));
     o.error = undefined;
-  }, (m, e) => { const o = chainsOverlay(m); if (o) o.error = errText(e); });
+  }, (_m, e) => { o.error = errText(e); });
+}
+
+function loadChain(m: Model, ctx: Ctx, o: ChainsOverlay, id: string) {
+  const previous = o.chain;
+  const current = claim(o, 'chain');
+  const owned = whileCurrent(ctx, () => current() && chainsOverlay(m) === o && o.chain === previous);
+  run(owned, ctx.api.chain(id), (_m, r) => {
+    if (r?.chainId !== id || !Array.isArray(r.messages) || r.messages.some(row => row?.chainId !== id)) {
+      o.error = 'Maestro did not return the selected chain.';
+      return;
+    }
+    o.chain = { id, messages: r.messages.slice() };
+    o.nodeIdx = previous ? Math.min(o.nodeIdx, Math.max(0, r.messages.length - 1)) : 0;
+    o.error = undefined;
+  }, (_m, e) => { o.error = errText(e); });
 }
 
 export function cancelMessage(m: Model, id: string, ctx: Ctx) {
@@ -140,16 +169,51 @@ export function openWorkThread(m: Model, r: AgentMessage, ctx: Ctx) {
   }, (m, e) => { const o = m.overlays.find((x) => x.kind === 'detail' && x.title === title) as any; if (o) o.text = `Couldn't read it: ${errText(e)}`; });
 }
 
-/**
- * A clarifying question for a bot: the bot that is asking (`fromAgentId`) needs the sender's answer, and the question
- * lands in the sender's main chat. The sender answers as a normal turn; open that chat with a lead-in so you can steer it.
- */
-export function answerQuestion(m: Model, r: AgentMessage, ctx: Ctx) {
-  const asker = agentById(m, r.fromAgentId)?.name ?? 'the other bot';
-  openAgent(m, r.toAgentId, ctx);
-  m.input = ed(`Answer for ${asker}: `);
+/** Group sends and answer_agent are model tools, not HTTP actions. Prepare a normal, editable chat turn. */
+export function peerDraft(m: Model, prefix: string, hint: string) {
+  const id = activeThread(m);
+  if (!id || pendingComposer(m)) return toast(m, 'Open the destination chat first.');
+  if (m.input.text || m.attachments.length || attachmentsReading.get(m.attachments) || m.localDrafts?.requiredImages.get(id)) {
+    return toast(m, 'Finish your existing draft first. Nothing was sent.');
+  }
+  m.input = ed(prefix);
+  m.requestFocus = null;
+  m.view = 'chat';
   m.focus = 'input';
-  toast(m, `Type the answer: ${agentById(m, r.toAgentId)?.name ?? 'the bot'} passes it to ${asker}.`, 'info');
+  toast(m, hint, 'info');
+}
+
+function answerQuestion(m: Model, r: AgentMessage, ctx: Ctx) {
+  const latest = m.agentMessages.find(x => x.id === r.id);
+  if (!m.features.messagingV2 || !isLive(r) || (latest && !isLive(latest)) || r.intent !== 'question' || !r.replyTo || !/^[\w-]+$/.test(r.id)) {
+    return toast(m, 'This is not a live clarifying question.');
+  }
+  const bot = agentById(m, r.toAgentId);
+  const asker = agentById(m, r.fromAgentId);
+  if (!bot || !asker || pendingComposer(m)) return toast(m, 'Cannot verify the bots. Refresh and try again.');
+  // ask_sender stores the original sender's thread here. fromThreadId is the asking bot's work thread.
+  const chat = r.workThreadId === thread(bot.id) ? MAIN_CHAT_ID : m.features.multipleChats && m.chats[bot.id]?.find(c =>
+    !c.archived && c.agentId === bot.id && c.id !== MAIN_CHAT_ID && c.threadId === `chat:${c.id}` && c.threadId === r.workThreadId)?.id;
+  if (!chat) return toast(m, 'No verified chat for this question. Check Chats or the work thread.');
+  if (m.openId !== bot.id || activeThread(m) !== r.workThreadId) switchChat(m, bot.id, chat, ctx);
+  peerDraft(m, `answer ${r.id}: `, `Draft to ${bot.name} for ${asker.name}. Add your answer before sending.`);
+}
+
+export function answerInChat(m: Model, ctx: Ctx, messageId?: string) {
+  const botId = m.openId;
+  const questions = m.agentMessages.filter(r => r.toAgentId === botId && r.intent === 'question' && r.replyTo && isLive(r)
+    && (!messageId || r.targetMessageId === messageId || r.replyMessageId === messageId || r.senderMessageId === messageId));
+  if (!m.features.messagingV2 || !questions.length) return toast(m, 'No bot is waiting on an answer here.', 'info');
+  if (questions.length === 1) return answerQuestion(m, questions[0], ctx);
+  m.overlays.push({
+    kind: 'picker', title: 'Which question?', idx: 0,
+    items: questions.map(r => ({ label: `${agentById(m, r.fromAgentId)?.name ?? r.fromAgentId}: ${r.message}`, hint: r.id, value: r.id })),
+    pick: id => {
+      const r = m.agentMessages.find(q => q.id === id && q.toAgentId === botId);
+      if (!r || m.openId !== botId) return toast(m, 'Question unavailable. Try again.');
+      answerQuestion(m, r, ctx);
+    },
+  });
 }
 
 export function chainsKey(m: Model, o: ChainsOverlay, k: Key, ctx: Ctx, close: () => void) {
@@ -163,13 +227,17 @@ export function chainsKey(m: Model, o: ChainsOverlay, k: Key, ctx: Ctx, close: (
   if (k.id === 'escape' || k.id === 'q') { if (o.chain) { o.chain = null; refreshChains(m, ctx); } else close(); return; }
   if (!o.chain) {
     const c = o.chains?.[sel()];
-    if (c && k.id === 'enter') run(ctx, ctx.api.chain(c.chainId), (m, r) => { const o = chainsOverlay(m); if (o) { o.chain = { id: r.chainId ?? c.chainId, messages: r.messages ?? [] }; o.nodeIdx = 0; } }, (m, e) => toast(m, `Couldn't open it: ${errText(e)}`, 'error'));
+    if (c && k.id === 'enter') loadChain(m, ctx, o, c.chainId);
     return;
   }
   const node = nodes[sel()]?.r;
   if (!node) return;
   if (k.id === 'x' || k.id === 'c') return cancelMessage(m, node.id, ctx);
   if (k.id === 't' || k.id === 'enter') return openWorkThread(m, node, ctx);
-  if (k.id === 'a' && node.intent === 'question' && isLive(node)) { close(); return answerQuestion(m, node, ctx); }
+  if (k.id === 'a') {
+    if (node.intent !== 'question' || !node.replyTo || !isLive(node)) return toast(m, 'Select a live clarifying question.');
+    close();
+    return answerQuestion(m, node, ctx);
+  }
   if (k.id === 'g') { close(); openAgent(m, node.toAgentId, ctx); }
 }

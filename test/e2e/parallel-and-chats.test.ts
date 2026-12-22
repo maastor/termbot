@@ -184,6 +184,8 @@ run('e2e (real Maestro): Multiple Chats + Smart Parallel Tasks', () => {
       // Task #1 triggers shell approval with explicit Chat + Task #1 context
       await t.say('/task run: ls -la /');
       await t.p.waitFor('Approval needed', 15_000);
+      await t.p.keys(KEYS.ctrl('p'), KEYS.enter);
+      await t.p.waitFor('n deny');
       const apScreen = t.p.screen();
       expect(apScreen).toContain('Main chat');
       expect(apScreen).toContain('Task #1');

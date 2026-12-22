@@ -214,6 +214,17 @@ function viewer(o: { takeover?: boolean; cols?: number; rows?: number } = {}) {
 }
 
 describe('live viewer', () => {
+  it('redraws the first frame on a new connection at the same sequence and size', () => {
+    const firstPixel = (red: number) => {
+      const { m } = viewer();
+      m.browser!.frame = { w: 1, h: 1, data: Uint8Array.from([red, 0, 0, 255]) };
+      const { x, y } = viewerGeom(m).image!;
+      return view(m).get(x, y)!.style.fg;
+    };
+    expect(firstPixel(255)).toBe('#ff0000');
+    expect(firstPixel(0)).toBe('#000000');
+  });
+
   it('opens the takeover websocket in control mode, keys go to the page', () => {
     const { m, ctx, press, sent } = viewer();
     expect(ctx.browserLog.opened).toEqual([{ agentId: A.id, takeoverId: 'tk1', mode: 'control', url: 'ws://127.0.0.1:7777/api/browser/takeovers/tk1/ws' }]);
@@ -335,6 +346,22 @@ describe('viewer host (graphics writes, terminal modes, no logging of content)',
     openViewer(m, ctx, A.id);
     return { m, h, ws, writes, logs, ctx, pixelOn: () => pixel };
   }
+  it('returns keys to termBot and drops the URL editor on watch_only', () => {
+    const { m, h, ws, ctx } = host();
+    try {
+      ws.open();
+      update(m, { type: 'key', key: key(']', { ctrl: true }) }, ctx);
+      update(m, { type: 'key', key: key('l', { ctrl: true }) }, ctx);
+      expect(view(m).toText()).toContain('Go to:');
+      const sent = [...ws.sent];
+      ws.onmessage?.({ data: JSON.stringify({ type: 'notice', reason: 'watch_only', message: 'Read only' }) });
+      expect(m.browser).toMatchObject({ mode: 'watch', input: 'termbot', urlBar: null });
+      expect(view(m).toText()).toContain('Read-only');
+      for (const k of [key('enter'), printable('i'), printable('r')]) update(m, { type: 'key', key: k }, ctx);
+      update(m, { type: 'paste', text: 'ignore' }, ctx);
+      expect(ws.sent).toEqual(sent);
+    } finally { h.close(); }
+  });
   it('turns on SGR mouse and SGR-pixel only when the terminal has it, and off again', () => {
     const a = host({ pixel: true });
     expect(a.writes[0]).toBe('\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?1016h');

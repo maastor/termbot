@@ -6,8 +6,9 @@
  */
 import { ApiError } from '../api/client.js';
 import type { Approval } from '../api/types.js';
-import type { Model } from './model.js';
-import { activeThread, thread } from './model.js';
+import { layout } from '../ui/layout.js';
+import { activeThread, thread, type Model } from './model.js';
+import { claim, LiveList } from './ownership.js';
 import { agentById, errText, run, toast, type Ctx } from './update.js';
 
 export const APPROVAL_FLAGS = ['approval-policy'];
@@ -29,23 +30,66 @@ export function detectApprovals(m: Model, ctx: Ctx, env: NodeJS.ProcessEnv = pro
   const enable = (m: Model) => { m.features.approvalPolicy = true; if (m.openId) loadPolicy(m, ctx, m.openId); };
   if (forced === false) { m.features.approvalPolicy = false; return; }
   if (forced === true || advertisesApprovals(m.conn.health)) return enable(m);
-  run(ctx, ctx.api.capabilities().then((c) => { if (advertisesApprovals(c)) return true; throw new Error('not advertised'); }).catch(() => ctx.api.approvalPolicy().then(() => true)),
-    (m) => enable(m), (m) => { m.features.approvalPolicy = false; });
+  const probe = () => run(ctx, ctx.api.approvalPolicy(), enable, (m) => { m.features.approvalPolicy = false; });
+  run(ctx, ctx.api.capabilities(), (m, c) => advertisesApprovals(c) ? enable(m) : probe(), probe);
 }
 
 /** The level in effect for a bot ("Balanced (set for this bot)", "Inherited from Claude Code: …"). */
 export function loadPolicy(m: Model, ctx: Ctx, agentId: string) {
   if (!m.features.approvalPolicy) return;
   const th = activeThread(m, agentId) ?? thread(agentId);
+  const current = claim(m.policy, agentId);
+  delete m.policy[agentId];
   run(ctx, ctx.api.approvalPolicy(agentId, th), (m, p) => {
-    if ((activeThread(m, agentId) ?? thread(agentId)) !== th) return;
+    if (!current() || activeThread(m, agentId) !== th) return;
     const l = p?.effective?.label;
     if (l) m.policy[agentId] = l;
   }, () => {});
 }
 export const policyLine = (m: Model, agentId: string | null | undefined): string | null => (m.features.approvalPolicy && agentId ? m.policy[agentId] ?? null : null);
 
+const pending = new LiveList<Approval>();
+
+export function replaceApprovals(m: Model, list: Approval[]) {
+  pending.invalidate(m);
+  m.approvals = list;
+  const ids = new Set(list.map((a) => a.id));
+  for (const id of m.dismissedApprovals) if (!ids.has(id)) m.dismissedApprovals.delete(id);
+}
+
+export function loadApprovals(m: Model, ctx: Ctx) {
+  const read = pending.begin(m);
+  run(ctx, ctx.api.approvals(), (m, list) => {
+    const rows = read.merge(Array.isArray(list) ? list : []);
+    if (rows) replaceApprovals(m, rows);
+  }, (m, e) => { if (read.finish()) toast(m, `Couldn't load approvals: ${errText(e)}`, 'error'); });
+}
+
+function removeRequests(m: Model, ids: Set<string>) {
+  for (const id of ids) {
+    pending.remove(m, id);
+    m.dismissedApprovals.delete(id);
+  }
+  m.approvals = m.approvals.filter((a) => !ids.has(a.id));
+  if (m.requestFocus?.kind === 'approval' && ids.has(m.requestFocus.id)) m.requestFocus = null;
+}
+
 export function onApprovalEvent(m: Model, e: { type: string; [k: string]: any }, ctx: Ctx): boolean {
+  if (e.type === 'approval_request') {
+    const request: Approval = e.approval;
+    pending.upsert(m, request);
+    if (m.approvals.some((x) => x.id === request.id)) return true;
+    m.approvals.push(request);
+    const target = request.parentThreadId ?? request.threadId;
+    if (!m.termFocused || m.openId !== request.agentId || activeThread(m) !== target) {
+      ctx.notify(`${agentById(m, request.agentId)?.name ?? 'A bot'} needs approval`, `${request.tool}: ${request.reason ?? ''}`);
+    }
+    return true;
+  }
+  if (e.type === 'approval_resolved') {
+    removeRequests(m, new Set([e.id]));
+    return true;
+  }
   if (e.type === 'approval_digest') {
     m.features.approvalPolicy = true;
     m.digest = { count: Number(e.count) || 0, byAgent: e.byAgent ?? {}, byTool: e.byTool ?? {} };
@@ -76,37 +120,98 @@ export const kindsText = (a: Approval) => (a.kinds ?? []).map((k) => KIND_NAMES[
 export const likeThis = (m: Model, a: Approval): Approval[] => m.approvals.filter((x) => x.agentId === a.agentId && x.tool === a.tool && !alwaysAsks(x));
 
 export type Remember = 'agent' | 'global';
+
+export function inspectApprovals(m: Model, group: Approval[]) {
+  const text = group.map((a) => `${agentById(m, a.agentId)?.name ?? a.agentId} · ${a.tool}\n${JSON.stringify(a, null, 2)}`).join('\n\n');
+  m.overlays.push({ kind: 'detail', title: group.length === 1 ? 'Full approval request' : `Full requests (${group.length})`, text, scroll: 0 });
+}
+
+function ready(m: Model, group: Approval[]) {
+  if (m.conn.state !== 'online' || layout(m).tooSmall) {
+    toast(m, 'Reconnect and review the request before deciding.', 'error');
+    return false;
+  }
+  const current = new Set(m.approvals);
+  if (group.some((a) => !current.has(a) || a.expiresAt <= m.now)) {
+    toast(m, 'The requests changed or expired. Review them again.', 'info');
+    return false;
+  }
+  return true;
+}
+
+function consume(m: Model, ids: string[]) {
+  removeRequests(m, new Set(ids));
+  // A second keypress must not decide the next row.
+  if (m.overlays.at(-1)?.kind === 'approvals') m.overlays.pop();
+}
+
+function confirmScope(m: Model, group: Approval[], title: string, body: string, send: () => void) {
+  if (!ready(m, group)) return;
+  m.overlays.push({
+    kind: 'confirm', title, danger: true, body: `i inspect full details · ${body}`,
+    inspect: () => inspectApprovals(m, group),
+    yes: () => { if (ready(m, group)) send(); },
+  });
+}
+
 export function decideApproval(m: Model, a: Approval, approved: boolean, ctx: Ctx, remember?: Remember) {
-  if (m.conn.state === 'offline') return;
+  if (!ready(m, [a])) return;
   if (remember && !m.features.approvalPolicy) { toast(m, 'This server can\'t remember decisions. Update Maestro.', 'info'); return; }
   if (remember && approved && alwaysAsks(a)) { toast(m, `"${kindsText(a)}" always asks. Allow it once, or change it in Settings → Approvals on the web.`, 'info'); return; }
-  m.approvals = m.approvals.filter((x) => x.id !== a.id);
+  if (remember) {
+    const who = remember === 'global' ? 'every bot' : `${agentById(m, a.agentId)?.name ?? 'this bot'} (${a.agentId})`;
+    const match = `${a.rememberTool || a.tool} · ${a.target || 'no target specified'}`;
+    return confirmScope(m, [a], `${approved ? 'Always allow' : 'Always deny'} for ${who}?`,
+      `Applies to ${who}, now and for future matching requests. ${match}.`, () => sendOne(m, a, approved, ctx, remember));
+  }
+  sendOne(m, a, approved, ctx);
+}
+
+function sendOne(m: Model, a: Approval, approved: boolean, ctx: Ctx, remember?: Remember) {
+  consume(m, [a.id]);
   const call = m.features.approvalPolicy ? ctx.api.decideWith(a.id, approved, remember) : ctx.api.decide(a.id, approved);
   const what = remember ? (approved ? `Allowed${remember === 'agent' ? ` for ${agentById(m, a.agentId)?.name ?? 'this bot'}` : ' for every bot'} from now on` : 'Denied for good') : approved ? 'Approved' : 'Denied';
   run(ctx, call, (m) => toast(m, `${what}.`, approved ? 'ok' : 'info'), (m, e) => {
     if (e instanceof ApiError && e.status === 404) toast(m, 'That approval was already answered, expired or interrupted.', 'info');
-    else if (e instanceof ApiError && e.status === 400) { toast(m, errText(e), 'error'); run(ctx, ctx.api.approvals(), (m, l) => { m.approvals = l; }); }
-    else { toast(m, `Couldn't send the decision: ${errText(e)}`, 'error'); run(ctx, ctx.api.approvals(), (m, l) => { m.approvals = l; }); }
+    else {
+      toast(m, e instanceof ApiError && e.status === 400 ? errText(e) : `Couldn't send the decision: ${errText(e)}`, 'error');
+      loadApprovals(m, ctx);
+    }
+  });
+}
+
+function decideGroup(m: Model, group: Approval[], approved: boolean, scope: string, ctx: Ctx) {
+  const ids = group.map((x) => x.id);
+  const count = `${ids.length} request${ids.length === 1 ? '' : 's'}`;
+  const title = `${approved ? 'Allow' : 'Deny'} ${count}?`;
+  confirmScope(m, group, title, `${count} · ${scope}. Only the listed requests, not future ones.`, () => {
+    if (!m.features.approvalPolicy) {
+      for (const a of group) sendOne(m, a, approved, ctx);
+      return;
+    }
+    consume(m, ids);
+    run(ctx, ctx.api.decideBulk(ids, approved), (m, r) => {
+      toast(m, `${approved ? 'Approved' : 'Denied'} ${r?.resolved?.length ?? ids.length}.`, approved ? 'ok' : 'info');
+      if (r?.resolved && r.resolved.length !== ids.length) loadApprovals(m, ctx);
+    }, (m, e) => {
+      toast(m, `Couldn't send the decisions: ${errText(e)}`, 'error');
+      loadApprovals(m, ctx);
+    });
   });
 }
 
 /** "Allow all like this" / "Deny all like this": one bulk call for the group. */
 export function decideLike(m: Model, a: Approval, approved: boolean, ctx: Ctx) {
+  if (approved && alwaysAsks(a)) return toast(m, `"${kindsText(a)}" always asks one at a time.`);
   const group = approved ? likeThis(m, a) : m.approvals.filter((x) => x.agentId === a.agentId && x.tool === a.tool);
-  if (!m.features.approvalPolicy) { for (const x of group) decideApproval(m, x, approved, ctx); return; }
   if (!group.length) { toast(m, alwaysAsks(a) ? `"${kindsText(a)}" always asks one at a time.` : 'Nothing like that is pending.', 'info'); return; }
-  const ids = group.map((x) => x.id);
-  m.approvals = m.approvals.filter((x) => !ids.includes(x.id));
-  run(ctx, ctx.api.decideBulk(ids, approved), (m, r) => toast(m, `${approved ? 'Approved' : 'Denied'} ${r?.resolved?.length ?? ids.length} × ${a.tool}.`, approved ? 'ok' : 'info'), (m, e) => { toast(m, `Couldn't send the decisions: ${errText(e)}`, 'error'); run(ctx, ctx.api.approvals(), (m, l) => { m.approvals = l; }); });
+  decideGroup(m, group, approved, `${agentById(m, a.agentId)?.name ?? a.agentId} · ${a.tool}, all chats and targets`, ctx);
 }
 
 /** B / D in the approvals list: every pending approval at once (always-ask kinds are never bulk-allowed). */
 export function decideAll(m: Model, approved: boolean, ctx: Ctx) {
   const group = approved ? m.approvals.filter((x) => !alwaysAsks(x)) : [...m.approvals];
   if (!group.length) { toast(m, approved ? 'Everything pending always asks. Allow those one at a time.' : 'Nothing is pending.', 'info'); return; }
-  if (!m.features.approvalPolicy) { for (const x of group) decideApproval(m, x, approved, ctx); return; }
-  const ids = group.map((x) => x.id);
-  const skipped = m.approvals.length - ids.length;
-  m.approvals = m.approvals.filter((x) => !ids.includes(x.id));
-  run(ctx, ctx.api.decideBulk(ids, approved), (m, r) => toast(m, `${approved ? 'Approved' : 'Denied'} ${r?.resolved?.length ?? ids.length}${skipped ? `; ${skipped} always-ask left for you` : ''}.`, approved ? 'ok' : 'info'), (m, e) => { toast(m, `Couldn't send the decisions: ${errText(e)}`, 'error'); run(ctx, ctx.api.approvals(), (m, l) => { m.approvals = l; }); });
+  const skipped = m.approvals.length - group.length;
+  decideGroup(m, group, approved, `all bots and tools${skipped ? ` (${skipped} always-ask excluded)` : ''}`, ctx);
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { key, type Key } from '../../src/term/input.js';
+import { ESC_TIMEOUT_MS, InputParser, key, type Key } from '../../src/term/input.js';
 import { update, onEvent, onHello, tick } from '../../src/state/update.js';
 import type { Model } from '../../src/state/model.js';
 import { view } from '../../src/ui/view.js';
@@ -246,6 +246,29 @@ describe('focus after overlays (regression: `/` ignored after denying from ^p wh
 
 
 describe('ESC glued to the next key (regression: "\\x1b/" in one read became alt+/ and the typed name ran list keys)', () => {
+  it.each([
+    { delivery: 'one read', first: '\x1b\t', rest: '', gap: 0 },
+    { delivery: 'split before timeout', first: '\x1b', rest: '\t', gap: 1 },
+    { delivery: 'split after timeout', first: '\x1b', rest: '\t', gap: ESC_TIMEOUT_MS + 1 },
+  ])('Esc then Tab in $delivery selects chat without editing the draft', ({ first, rest, gap }) => {
+    const user = msg(A, 'user', 'When?', { meta: { recalled: [{ id: 'n', content: 'Tuesday at nine' }] } });
+    const t = setup({ open: A.id, messages: { [A.id]: [user, msg(A, 'assistant', 'OK')] } });
+    t.type('keep this');
+    const parser = new InputParser();
+    const events = [...parser.feed(first, NOW), ...parser.feed(rest + '[[e', NOW + gap)];
+    for (const ev of events) update(t.m, ev, t.ctx);
+    expect(t.m.input.text).toBe('keep this');
+    expect(t.m.focus).toBe('chat');
+    expect(t.screen()).toContain('Tuesday at nine');
+    t.press('4');
+    expect(t.m.view).toBe('memory');
+  });
+  it('keeps explicitly encoded Alt+Tab distinct from Esc then Tab', () => {
+    const t = setup({ open: A.id });
+    for (const ev of new InputParser().feed('\x1b[9;3u')) update(t.m, ev, t.ctx);
+    expect(t.m.focus).toBe('input');
+    expect(t.m.input.text).toBe('');
+  });
   it('an unbound alt+char acts as escape then that char', () => {
     const t = setup({ open: A.id, messages: { [A.id]: [msg(A, 'user', 'hi')] } });
     t.m.focus = 'chat';
@@ -271,7 +294,7 @@ describe('first-run onboarding (pick a CLI provider)', () => {
     const open = async (keys: string[]) => {
       let m!: Model;
       m = onlineModel([A], {}); m.firstRun = true; m.conn.everOnline = false;
-      const ctx = fakeCtx(() => m, { providers: prov, get: () => clis2, putSettings: {} });
+      const ctx = fakeCtx(() => m, { providers: prov, get: () => clis2, putSettings: (settings: object) => settings });
       onHello(m, { bootId: 'b', running: [], approvals: [], replay: 'exact' } as never, false, ctx);
       await settle(ctx);
       for (const k of keys) update(m, { type: 'key', key: K(k) }, ctx);
@@ -307,6 +330,7 @@ describe('first-run onboarding (pick a CLI provider)', () => {
     update(m, { type: 'key', key: K('enter') }, ctx);
     await settle(ctx);
     expect(ctx.calls.find((c) => c.name === 'putSettings')?.args[0]).toEqual({ provider: 'claude-code', model: 'sonnet' });
+    expect(view(m).toText()).toContain('Default provider set to Claude Code.');
     expect(m.local.onboarded).toBe(true);
   });
   it('is skipped on servers without /api/cli, when a provider is ready, and when not a first run', async () => {

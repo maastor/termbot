@@ -8,6 +8,7 @@ import { activeThread, type AdminRow, type Model } from './model.js';
 import { agentById, confirm, errText, field, form, run, toast, type Ctx } from './update.js';
 import { loadPolicy } from './approvals.js';
 import { ago } from '../ui/format.js';
+import { overlayScrollMax } from '../ui/overlays.js';
 
 export { pickMemoryEmbeddings, editUpkeepHelperModel } from './memory-ops.js';
 
@@ -117,7 +118,15 @@ export function openMcp(m: Model, ctx: Ctx) {
       { keys: ['e'], label: 'e edit', needsRow: true, run: (m, ctx, row) => mcpForm(m, ctx, row!.data) },
       { keys: ['t', 'space'], label: 't on/off', needsRow: true, run: (m, ctx, row) => run(ctx, ctx.api.patchMcp(row!.data.id, { enabled: !row!.data.enabled }), (m) => toast(m, row!.data.enabled ? 'Switched off.' : 'Switched on.', 'ok'), (m, e) => toast(m, errText(e), 'error')) },
       { keys: ['R'], label: 'R test (restart)', needsRow: true, run: (m, ctx, row) => { toast(m, `Restarting ${row!.data.name}…`, 'info'); run(ctx, ctx.api.restartMcp(row!.data.id), (m, s) => { const st = s?.status ?? {}; toast(m, `${row!.data.name}: ${st.state ?? 'unknown'}${st.detail ? ` (${st.detail})` : ''}${s?.tools ? ` · ${s.tools.length} tools` : ''}`, st.state === 'ready' ? 'ok' : 'error'); }, (m, e) => toast(m, `Restart failed: ${errText(e)}`, 'error')); } },
-      { keys: ['l'], label: 'l logs', needsRow: true, run: (m, ctx, row) => run(ctx, ctx.api.mcpLogs(row!.data.id), (m, r) => m.overlays.push({ kind: 'detail', title: `${row!.data.name}: log`, text: r?.log || '(empty)', scroll: 1e9 }), (m, e) => toast(m, errText(e), 'error')) },
+      { keys: ['l'], label: 'l logs', needsRow: true, run(m, ctx, row) {
+        const log = { kind: 'detail' as const, title: `${row!.data.name}: log`, text: 'Loading…', scroll: 0 };
+        m.overlays.push(log);
+        run(ctx, ctx.api.mcpLogs(row!.id), (m, r) => {
+          if (m.overlays.at(-1) !== log) return;
+          log.text = r?.log || '(empty)';
+          log.scroll = overlayScrollMax(m, log);
+        }, (_, e) => { log.text = errText(e); });
+      } },
       { keys: ['o'], label: 'o sign in', needsRow: true, run: (m, ctx, row) => run(ctx, ctx.api.mcpOauthStart(row!.data.id), async (m, r) => { toast(m, 'Opening the sign-in page…', 'info'); try { await ctx.openUrl(r.authorizeUrl); } catch { m.overlays.push({ kind: 'detail', title: 'Sign in', text: `Open this link in a browser that can reach the server:\n\n${r.authorizeUrl}`, scroll: 0 }); } }, (m, e) => toast(m, errText(e), 'error')) },
       { keys: ['O'], label: '', needsRow: true, run: (m, ctx, row) => run(ctx, ctx.api.mcpOauthDisconnect(row!.data.id), (m) => toast(m, 'Signed out.', 'ok'), (m, e) => toast(m, errText(e), 'error')) },
       { keys: ['i'], label: 'i import', run: (m, ctx) => mcpImport(m, ctx) },

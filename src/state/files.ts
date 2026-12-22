@@ -46,12 +46,13 @@ export function splitDirAndName(relPath: string): ValidationResult<{ dir: string
   const nameRaw = slash < 0 ? checked.value : checked.value.slice(slash + 1);
   const nameChecked = validateFileName(nameRaw);
   if (!nameChecked.ok) return nameChecked;
+  if (relPath !== checked.value || nameRaw !== nameChecked.value) return { ok: false, error: 'Cannot target a normalized file name.' };
   return { ok: true, value: { dir, name: nameChecked.value } };
 }
 
 /** Check whether a previewed workspace file is safe to open in $EDITOR and save back. */
 export function canEditWorkspaceFile(v: Extract<WorkspaceView, { type: 'file' }>): { ok: true } | { ok: false; reason: string } {
-  if (v.binary) return { ok: false, reason: 'Binary files cannot be edited in termBot.' };
+  if (v.binary) return { ok: false, reason: 'Binary file. Press d to download it.' };
   if (v.truncated || v.size > MAX_EDIT_BYTES) return { ok: false, reason: `File is too large to edit safely (limit ${Math.round(MAX_EDIT_BYTES / 1000)} KB).` };
   if (v.content.includes('\0')) return { ok: false, reason: 'File contains null bytes and cannot be edited as text.' };
   return { ok: true };

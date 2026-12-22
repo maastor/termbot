@@ -214,6 +214,28 @@ function makeSignedReleaseDir(opts: {
   return { dir, assetName, archivePath };
 }
 
+const installSh = path.join(REPO_ROOT, 'install.sh');
+const installerAsset = `termbot-${process.platform === 'darwin' ? 'darwin' : 'linux'}-${process.arch === 'arm64' ? 'arm64' : 'x64'}.tar.gz`;
+
+function installerRelease(version: string) {
+  const key = makeKeyPair();
+  const signedRel = makeSignedReleaseDir({ version, assetName: installerAsset, key, useSignScript: true });
+  return { key, signedRel, assetName: installerAsset };
+}
+
+function installerOpenSSL() {
+  // macOS's first `openssl` is often LibreSSL, even with a compatible keg installed.
+  const candidates = spawnSync('which', ['-a', 'openssl'], { encoding: 'utf8' }).stdout.trim().split('\n');
+  for (const prefix of ['/opt/homebrew', '/usr/local']) {
+    for (const keg of ['openssl@3', 'openssl@4']) candidates.push(path.join(prefix, 'opt', keg, 'bin/openssl'));
+  }
+  return candidates.find(bin => {
+    if (!bin || !fs.existsSync(bin)) return false;
+    const help = spawnSync(bin, ['pkeyutl', '-help'], { encoding: 'utf8' });
+    return `${help.stdout}${help.stderr}`.includes('-rawin');
+  });
+}
+
 function makeInstalledRoot(opts: { version?: string; kind?: string; os?: string; arch?: string; withServer?: boolean } = {}): string {
   const root = mkTmp('termbot-root-');
   const version = opts.version ?? '0.1.0';
@@ -250,7 +272,7 @@ function mockServer(running: boolean): { lifecycle: ServerLifecycle; events: str
     lifecycle: {
       async status() {
         events.push('status');
-        return { running: isRunning };
+        return { running: isRunning, healthy: isRunning, compatible: true };
       },
       async stop() {
         events.push('stop');
@@ -343,7 +365,7 @@ describe('signed termbot update', () => {
     expect(res.from).toBe('0.1.0');
     expect(res.to).toBe('0.2.0');
     expect(res.restarted).toBe(true);
-    expect(srv.events).toEqual(['status', 'stop', 'start']);
+    expect(srv.events).toEqual(['status', 'stop', 'start', 'status']);
     expect(darwinCalls).toHaveLength(0);
 
     // Installed files & install.json updated; data untouched; previous saved
@@ -367,7 +389,7 @@ describe('signed termbot update', () => {
     expect(rb.from).toBe('0.2.0');
     expect(rb.to).toBe('0.1.0');
     expect(rb.restarted).toBe(true);
-    expect(srv.events).toEqual(['status', 'stop', 'start']);
+    expect(srv.events).toEqual(['status', 'stop', 'start', 'status']);
     expect(fs.readFileSync(path.join(root, 'app', 'bin', 'termbot'), 'utf8')).toContain('0.1.0');
     expect(fs.readFileSync(path.join(root, 'server', 'maestro'), 'utf8')).toContain('maestro-0.1.0');
     expect(readInstallRecord(root)?.version).toBe('0.1.0');
@@ -709,7 +731,7 @@ describe('security & reliability hardening (review fixes)', () => {
     await expect(extractArchive(bigGTar, path.join(tmp, 'out3'))).rejects.toMatchObject({ code: 'io' });
   });
 
-  it('extractArchive validates .zip entries (rejects traversal, symlinks, zip bombs) and Windows update uses versioned app dirs + safe rollback', async () => {
+  it('extractArchive validates .zip entries (rejects traversal, symlinks, zip bombs)', async () => {
     const tmp = mkTmp('zip-sec-');
 
     // 1. Path traversal in zip rejected BEFORE writing any file
@@ -733,7 +755,9 @@ describe('security & reliability hardening (review fixes)', () => {
     writeZip(bombZip, [{ name: 'termbot/big.bin', content: Buffer.alloc(64 * 1024, 0x41), deflate: true, declaredUncompSize: 16 }]);
     await expect(extractArchive(bombZip, path.join(tmp, 'bomb-out'), { maxBytes: 4096, maxEntries: 100 })).rejects.toMatchObject({ code: 'io' });
 
-    // 4. Full Windows versioned app-<version> update, stale sweep, and rollback without renaming running exe dir
+  });
+
+  it('Windows update uses versioned app dirs and rolls back without moving the running exe', async () => {
     const key = makeKeyPair();
     const root = mkTmp('termbot-win-');
     fs.mkdirSync(path.join(root, 'app', 'bin'), { recursive: true });
@@ -767,7 +791,8 @@ describe('security & reliability hardening (review fixes)', () => {
 
     const srv = mockServer(false);
     const r020 = makeWinRel('0.2.0');
-    const upd = await runUpdate({ root, from: r020, keys: [key.trusted], platform: 'win32', arch: 'x64', server: srv.lifecycle });
+    const probe = async (bin: string, version: string) => ({ ok: fs.readFileSync(bin, 'utf8') === `exe-${version}` });
+    const upd = await runUpdate({ root, from: r020, keys: [key.trusted], platform: 'win32', arch: 'x64', server: srv.lifecycle, probe });
     expect(upd.changed).toBe(true);
     expect(readInstallRecord(root)?.appDir).toBe('app-0.2.0');
     // Original running `app` directory was NOT renamed/moved, while stale `app-0.0.1` was swept
@@ -777,7 +802,7 @@ describe('security & reliability hardening (review fixes)', () => {
     expect(fs.readFileSync(path.join(root, 'bin', 'termbot.cmd'), 'utf8')).toContain('app-0.2.0\\bin\\termbot.exe');
 
     // Rollback repoints termbot.cmd back to `app` without renaming `app-0.2.0`
-    const rb = await runUpdate({ root, rollback: true, platform: 'win32', arch: 'x64', server: srv.lifecycle });
+    const rb = await runUpdate({ root, rollback: true, platform: 'win32', arch: 'x64', server: srv.lifecycle, probe });
     expect(rb.changed).toBe(true);
     expect(rb.to).toBe('0.1.0');
     expect(fs.existsSync(path.join(root, 'app-0.2.0', 'bin', 'termbot.exe'))).toBe(true);
@@ -818,7 +843,7 @@ describe('security & reliability hardening (review fixes)', () => {
     expect(readInstallRecord(path.join(root, 'previous'))?.version).toBe('0.1.0');
   });
 
-  it('wraps server.start() failures in UpdateError(io) with --rollback guidance and quotes special-char root in POSIX shim', async () => {
+  it('restores the original files after both starts fail and quotes a special-char root on retry', async () => {
     const key = makeKeyPair();
     const base = mkTmp('termbot-q-');
     const weirdRoot = path.join(base, "my 'bot' $HOME");
@@ -838,9 +863,14 @@ describe('security & reliability hardening (review fixes)', () => {
 
     await expect(
       runUpdate({ root: weirdRoot, from: rel.dir, keys: [key.trusted], platform: 'linux', arch: 'x64', server: failingServer }),
-    ).rejects.toMatchObject({ code: 'io', message: expect.stringContaining('--rollback') });
+    ).rejects.toMatchObject({ code: 'io', message: expect.stringContaining('Recovery failed: port busy') });
+    expect(readInstallRecord(weirdRoot)?.version).toBe('0.1.0');
+    expect(fs.readFileSync(path.join(weirdRoot, 'app/bin/termbot'), 'utf8')).toContain('0.1.0');
+    expect(fs.readFileSync(path.join(weirdRoot, 'server/maestro'), 'utf8')).toContain('0.1.0');
+    expect(fs.existsSync(path.join(weirdRoot, 'bin/termbot'))).toBe(false);
 
     // Verify POSIX shim uses single-quote escaping and runs cleanly without expanding $HOME
+    await runUpdate({ root: weirdRoot, from: rel.dir, keys: [key.trusted], platform: 'linux', arch: 'x64', server: mockServer(false).lifecycle });
     const shim = path.join(weirdRoot, 'bin', 'termbot');
     const shimText = fs.readFileSync(shim, 'utf8');
     expect(shimText).toContain(`'\\''bot'\\'' $HOME'`);
@@ -882,13 +912,8 @@ describe('security & reliability hardening (review fixes)', () => {
     expect(rSchema.status).not.toBe(0);
   });
 
-  it('install.sh enforces fail-closed signatures, OpenSSL/awk verification, --version binding, and never leaks tokens to non-GitHub hosts', async () => {
-    const key = makeKeyPair();
-    const osName = process.platform === 'darwin' ? 'darwin' : 'linux';
-    const archName = process.arch === 'arm64' ? 'arm64' : 'x64';
-    const assetName = `termbot-${osName}-${archName}.tar.gz`;
-    const signedRel = makeSignedReleaseDir({ version: '2.3.4', assetName, key, useSignScript: true });
-    const installSh = path.join(REPO_ROOT, 'install.sh');
+  it('install.sh enforces fail-closed signatures and --version binding', () => {
+    const { key, signedRel, assetName } = installerRelease('2.3.4');
 
     // 1. Fail-closed on unsigned dir (SHA256SUMS only, no manifest.json.sig)
     const unsignedDir = mkTmp('unsigned-rel-');
@@ -917,46 +942,67 @@ describe('security & reliability hardening (review fixes)', () => {
     });
     expect(rAllow.status, rAllow.stderr + rAllow.stdout).toBe(0);
 
-    // 4. Signed dir with --version binding (mismatch fails, match succeeds)
+    // 4. Signed dir with --version binding
     const home2 = mkTmp('home-signed-');
     const rWrongVer = spawnSync('sh', [installSh, '--from', signedRel.dir, '--version', 'v1.0.0', '--no-server'], {
       env: { HOME: home2, PATH: process.env.PATH, TERMBOT_NO_MODIFY_PATH: '1', TERMBOT_UPDATE_TRUSTED_KEYS: key.pubSpkiB64 },
       encoding: 'utf8',
     });
     expect(rWrongVer.status).not.toBe(0);
+    expect(rWrongVer.stderr).toContain('does not match requested version');
+  });
 
-    // 5. OpenSSL + pure awk path (strip node, bun, and python3 from a restricted PATH)
-    const noJsBin = mkTmp('no-js-bin-');
-    for (const tool of ['sh', 'tar', 'gzip', 'mkdir', 'rm', 'mv', 'cp', 'chmod', 'cat', 'sed', 'awk', 'grep', 'cut', 'tr', 'head', 'tail', 'wc', 'uname', 'dirname', 'basename', 'find', 'mktemp', 'date', 'fold', 'sha256sum', 'shasum', 'openssl', 'base64']) {
-      const found = spawnSync('which', [tool], { encoding: 'utf8' }).stdout.trim();
-      if (found && fs.existsSync(found)) fs.symlinkSync(found, path.join(noJsBin, tool));
-    }
-    const rOpenSslWrongVer = spawnSync('sh', [installSh, '--from', signedRel.dir, '--version', 'v1.0.0', '--no-server'], {
-      env: { HOME: home2, PATH: noJsBin, TERMBOT_NO_MODIFY_PATH: '1', TERMBOT_UPDATE_TRUSTED_KEYS: key.pubSpkiB64 },
-      encoding: 'utf8',
+  for (const variant of ['PATH', 'broken python3', 'openssl@3', 'openssl@4']) {
+    it(`install.sh verifies a signed release with OpenSSL and awk: ${variant}`, t => {
+      const openssl = installerOpenSSL();
+      if (!openssl) return t.skip('Requires an OpenSSL executable with pkeyutl -rawin');
+      const { key, signedRel, assetName } = installerRelease('2.3.4');
+      const bin = mkTmp('no-js-bin-');
+      const brew = mkTmp('fake-brew-');
+      for (const tool of ['sh', 'tar', 'gzip', 'mkdir', 'rm', 'mv', 'cp', 'chmod', 'cat', 'sed', 'awk', 'grep', 'cut', 'tr', 'head', 'tail', 'wc', 'uname', 'dirname', 'basename', 'find', 'mktemp', 'date', 'fold', 'sha256sum', 'shasum', 'base64']) {
+        const found = spawnSync('which', [tool], { encoding: 'utf8' }).stdout.trim();
+        if (found && fs.existsSync(found)) fs.symlinkSync(found, path.join(bin, tool));
+      }
+      if (variant.startsWith('openssl@')) {
+        fs.writeFileSync(path.join(bin, 'openssl'), '#!/bin/sh\necho "usage: pkeyutl -verify"\nexit 1\n', { mode: 0o755 });
+        const keg = path.join(brew, 'opt', variant, 'bin');
+        fs.mkdirSync(keg, { recursive: true });
+        fs.symlinkSync(openssl, path.join(keg, 'openssl'));
+      } else {
+        fs.symlinkSync(openssl, path.join(bin, 'openssl'));
+      }
+      if (variant === 'broken python3') {
+        fs.writeFileSync(path.join(bin, 'python3'), '#!/bin/sh\necho "xcode-select: note: No developer tools were found." >&2\nexit 1\n', { mode: 0o755 });
+      }
+      // A restricted PATH alone still lets install.sh discover the host's Homebrew Node.
+      const env = { HOME: mkTmp('home-ossl-'), PATH: bin, TERMBOT_HOMEBREW_PREFIX: brew, TERMBOT_NO_MODIFY_PATH: '1', TERMBOT_UPDATE_TRUSTED_KEYS: key.pubSpkiB64 };
+      const install = (version: string) => spawnSync('sh', [installSh, '--from', signedRel.dir, '--version', version, '--no-server'], { env, encoding: 'utf8' });
+      const mismatch = install('v1.0.0');
+      expect(mismatch.status).toBe(1);
+      expect(mismatch.stderr).toContain('manifest version (2.3.4) does not match requested version (1.0.0)');
+      const ok = install('v2.3.4');
+      expect(ok.status, ok.stderr + ok.stdout).toBe(0);
+      expect(ok.stdout).toContain(`Verified ${assetName} Ed25519 signature (key ${key.keyId})`);
     });
-    expect(rOpenSslWrongVer.status).not.toBe(0);
-    const rOpenSsl = spawnSync('sh', [installSh, '--from', signedRel.dir, '--version', 'v2.3.4', '--no-server'], {
-      env: { HOME: home2, PATH: noJsBin, TERMBOT_NO_MODIFY_PATH: '1', TERMBOT_UPDATE_TRUSTED_KEYS: key.pubSpkiB64 },
-      encoding: 'utf8',
-    });
-    expect(rOpenSsl.status, rOpenSsl.stderr + rOpenSsl.stdout).toBe(0);
-    expect(rOpenSsl.stdout).toContain(`Verified ${assetName} Ed25519 signature (key ${key.keyId})`);
+  }
 
-    // 6. Non-GitHub --from URL never receives Authorization header even when GITHUB_TOKEN is set
+  it.each(['anonymous', 'configured'])('install.sh requests the --from archive without GitHub authorization on loopback (%s)', async mode => {
     const receivedAuth: Array<string | undefined> = [];
+    const urls: Array<string | undefined> = [];
     const srv = http.createServer((req, res) => {
       receivedAuth.push(req.headers.authorization);
+      urls.push(req.url);
       res.writeHead(401);
       res.end('nope');
     });
     await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
     try {
       const { port } = srv.address() as { port: number };
-      const home3 = mkTmp('home-noleak-');
+      const env: NodeJS.ProcessEnv = { HOME: mkTmp('home-url-'), PATH: process.env.PATH, TERMBOT_NO_MODIFY_PATH: '1' };
+      if (mode === 'configured') env.GITHUB_TOKEN = 'ghp_must_not_leak';
       const rNoLeak = await new Promise<{ status: number | null; stderr: string }>((resolve, reject) => {
-        const child = spawn('sh', [installSh, '--from', `http://127.0.0.1:${port}/${assetName}`, '--no-server'], {
-          env: { HOME: home3, PATH: process.env.PATH, TERMBOT_NO_MODIFY_PATH: '1', GITHUB_TOKEN: 'ghp_must_not_leak' },
+        const child = spawn('sh', [installSh, '--from', `http://127.0.0.1:${port}/${installerAsset}`, '--no-server'], {
+          env,
           stdio: ['ignore', 'pipe', 'pipe'],
         });
         let stderr = '';
@@ -965,7 +1011,7 @@ describe('security & reliability hardening (review fixes)', () => {
         child.on('close', (status) => resolve({ status, stderr }));
       });
       expect(rNoLeak.status).not.toBe(0);
-      expect(receivedAuth.length).toBeGreaterThanOrEqual(1);
+      expect(urls, rNoLeak.stderr).toContain(`/${installerAsset}`);
       expect(receivedAuth.every((h) => h === undefined)).toBe(true);
     } finally {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
@@ -998,30 +1044,8 @@ describe('security & reliability hardening (review fixes)', () => {
     expect(badVer.stderr).toContain('does not match requested version');
   });
 
-  it('install.sh falls back to awk when python3 is a broken CLT stub and fails closed instead of falling back to unsigned source builds', () => {
-    const key = makeKeyPair();
-    const osName = process.platform === 'darwin' ? 'darwin' : 'linux';
-    const archName = process.arch === 'arm64' ? 'arm64' : 'x64';
-    const assetName = `termbot-${osName}-${archName}.tar.gz`;
-    const signedRel = makeSignedReleaseDir({ version: '2.3.4', assetName, key, useSignScript: true });
-    const installSh = path.join(REPO_ROOT, 'install.sh');
-
-    // 1. Failing python3 stub (simulating stock macOS /usr/bin/python3 without Xcode CLT) falls through to awk and succeeds
-    const stubPyBin = mkTmp('stub-py-bin-');
-    for (const tool of ['sh', 'tar', 'gzip', 'mkdir', 'rm', 'mv', 'cp', 'chmod', 'cat', 'sed', 'awk', 'grep', 'cut', 'tr', 'head', 'tail', 'wc', 'uname', 'dirname', 'basename', 'find', 'mktemp', 'date', 'fold', 'sha256sum', 'shasum', 'openssl', 'base64']) {
-      const found = spawnSync('which', [tool], { encoding: 'utf8' }).stdout.trim();
-      if (found && fs.existsSync(found)) fs.symlinkSync(found, path.join(stubPyBin, tool));
-    }
-    fs.writeFileSync(path.join(stubPyBin, 'python3'), '#!/bin/sh\necho "xcode-select: note: No developer tools were found." >&2\nexit 1\n', { mode: 0o755 });
-    const homePy = mkTmp('home-stub-py-');
-    const rStubPy = spawnSync('sh', [installSh, '--from', signedRel.dir, '--version', 'v2.3.4', '--no-server'], {
-      env: { HOME: homePy, PATH: stubPyBin, TERMBOT_NO_MODIFY_PATH: '1', TERMBOT_UPDATE_TRUSTED_KEYS: key.pubSpkiB64 },
-      encoding: 'utf8',
-    });
-    expect(rStubPy.status, rStubPy.stderr + rStubPy.stdout).toBe(0);
-    expect(rStubPy.stdout).toContain(`Verified ${assetName} Ed25519 signature (key ${key.keyId})`);
-
-    // 2. TERMBOT_REQUIRE_SIGNATURE=1 rejects --from <empty-dir> without falling back to source
+  it('install.sh fails closed instead of falling back to unsigned source builds', () => {
+    // TERMBOT_REQUIRE_SIGNATURE=1 rejects --from <empty-dir> without falling back to source
     const emptyDir = mkTmp('empty-rel-');
     const homeFail = mkTmp('home-fail-');
     const rEmptyReq = spawnSync('sh', [installSh, '--from', emptyDir, '--no-server'], {
@@ -1032,7 +1056,7 @@ describe('security & reliability hardening (review fixes)', () => {
     expect(rEmptyReq.stdout).not.toContain('Building termBot from source');
     expect(rEmptyReq.stderr).toContain('TERMBOT_REQUIRE_SIGNATURE=1');
 
-    // 3. TERMBOT_REQUIRE_SIGNATURE=1 rejects --source explicitly
+    // TERMBOT_REQUIRE_SIGNATURE=1 rejects --source explicitly
     const rSrcReq = spawnSync('sh', [installSh, '--source', '--no-server'], {
       env: { HOME: homeFail, PATH: process.env.PATH, TERMBOT_NO_MODIFY_PATH: '1', TERMBOT_REQUIRE_SIGNATURE: '1' },
       encoding: 'utf8',
@@ -1041,7 +1065,7 @@ describe('security & reliability hardening (review fixes)', () => {
     expect(rSrcReq.stdout).not.toContain('Building termBot from source');
     expect(rSrcReq.stderr).toContain('TERMBOT_REQUIRE_SIGNATURE=1');
 
-    // 4. Missing prebuilt asset (--from <empty-dir> without --source) fails closed with --source guidance
+    // Missing prebuilt asset (--from <empty-dir> without --source) fails closed with --source guidance
     const rMissingAsset = spawnSync('sh', [installSh, '--from', emptyDir, '--no-server'], {
       env: { HOME: homeFail, PATH: process.env.PATH, TERMBOT_NO_MODIFY_PATH: '1' },
       encoding: 'utf8',
@@ -1097,15 +1121,8 @@ describe('security & reliability hardening (review fixes)', () => {
     await expect(rateLimitedFeed.list()).rejects.toMatchObject({ code: 'feed', message: expect.stringContaining('rate limit') });
   });
 
-  it('install.sh auto-creates missing ~/.zshrc on zsh, discovers Homebrew keg-only OpenSSL 3, and installs via public redirect without gh or tokens', async () => {
-    const key = makeKeyPair();
-    const osName = process.platform === 'darwin' ? 'darwin' : 'linux';
-    const archName = process.arch === 'arm64' ? 'arm64' : 'x64';
-    const assetName = `termbot-${osName}-${archName}.tar.gz`;
-    const signedRel = makeSignedReleaseDir({ version: '0.1.1', assetName, key, useSignScript: true });
-    const installSh = path.join(REPO_ROOT, 'install.sh');
-
-    // 1. Auto-creates ~/.zshrc when SHELL=/bin/zsh and ~/.zshrc does not yet exist
+  it('install.sh auto-creates missing ~/.zshrc on zsh', () => {
+    const { key, signedRel } = installerRelease('0.1.1');
     const zshHome = mkTmp('home-zshrc-');
     expect(fs.existsSync(path.join(zshHome, '.zshrc'))).toBe(false);
     const rZsh = spawnSync('sh', [installSh, '--from', signedRel.dir, '--no-server'], {
@@ -1115,35 +1132,10 @@ describe('security & reliability hardening (review fixes)', () => {
     expect(rZsh.status, rZsh.stderr + rZsh.stdout).toBe(0);
     expect(fs.existsSync(path.join(zshHome, '.zshrc'))).toBe(true);
     expect(fs.readFileSync(path.join(zshHome, '.zshrc'), 'utf8')).toContain(`${zshHome}/.termbot/bin`);
+  });
 
-    // 2. Homebrew keg-only OpenSSL 3 discovery when `openssl` on PATH is a LibreSSL-like stub lacking -rawin
-    const librePath = mkTmp('libressl-path-');
-    for (const tool of ['sh', 'tar', 'gzip', 'mkdir', 'rm', 'mv', 'cp', 'chmod', 'cat', 'sed', 'awk', 'grep', 'cut', 'tr', 'head', 'tail', 'wc', 'uname', 'dirname', 'basename', 'find', 'mktemp', 'date', 'fold', 'sha256sum', 'shasum', 'base64']) {
-      const found = spawnSync('which', [tool], { encoding: 'utf8' }).stdout.trim();
-      if (found && fs.existsSync(found)) fs.symlinkSync(found, path.join(librePath, tool));
-    }
-    // LibreSSL-like stub on PATH: pkeyutl -help does NOT advertise -rawin
-    fs.writeFileSync(path.join(librePath, 'openssl'), '#!/bin/sh\nif [ "$1" = "pkeyutl" ]; then echo "usage: pkeyutl -verify"; exit 1; fi\nexit 1\n', { mode: 0o755 });
-    const realOpenssl = spawnSync('which', ['openssl'], { encoding: 'utf8' }).stdout.trim();
-    const fakeBrew = mkTmp('fake-brew-');
-    fs.mkdirSync(path.join(fakeBrew, 'opt', 'openssl@3', 'bin'), { recursive: true });
-    fs.symlinkSync(realOpenssl, path.join(fakeBrew, 'opt', 'openssl@3', 'bin', 'openssl'));
-
-    const brewHome = mkTmp('home-brew-ossl-');
-    const rBrew = spawnSync('sh', [installSh, '--from', signedRel.dir, '--no-server'], {
-      env: {
-        HOME: brewHome,
-        PATH: librePath,
-        TERMBOT_HOMEBREW_PREFIX: fakeBrew,
-        TERMBOT_NO_MODIFY_PATH: '1',
-        TERMBOT_UPDATE_TRUSTED_KEYS: key.pubSpkiB64,
-      },
-      encoding: 'utf8',
-    });
-    expect(rBrew.status, rBrew.stderr + rBrew.stdout).toBe(0);
-    expect(rBrew.stdout).toContain(`Verified ${assetName} Ed25519 signature (key ${key.keyId})`);
-
-    // 3. Public direct-download tag resolution + download with NO token and NO gh invocation
+  it('install.sh installs via the public release redirect without gh or tokens', async () => {
+    const { key, signedRel, assetName } = installerRelease('0.1.1');
     const requests: Array<{ method?: string; url?: string; auth?: string }> = [];
     const pubSrv = http.createServer((req, res) => {
       requests.push({ method: req.method, url: req.url, auth: req.headers.authorization });
@@ -1171,7 +1163,7 @@ describe('security & reliability hardening (review fixes)', () => {
       const pubHome = mkTmp('home-public-');
       const ghTrapDir = mkTmp('gh-trap-');
       const ghCalledFile = path.join(ghTrapDir, 'gh-was-called');
-      fs.writeFileSync(path.join(ghTrapDir, 'gh'), `#!/bin/sh\ntouch "${ghCalledFile}"\necho "expired-bad-token"\n`, { mode: 0o755 });
+      fs.writeFileSync(path.join(ghTrapDir, 'gh'), `#!/bin/sh\ntouch "${ghCalledFile}"\nexit 1\n`, { mode: 0o755 });
 
       const rPub = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
         const child = spawn('sh', [installSh, '--no-server'], {

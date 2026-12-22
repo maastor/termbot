@@ -1,8 +1,11 @@
 import type { Agent, AgentMessage, Message, RecalledNoteMeta, ReplyToMeta, RouteSummary } from '../api/types.js';
+import { drawAscii, drawHalfBlocks } from '../browser/render.js';
+import { imagePreview, messageImages } from '../state/received-images.js';
+import { Frame } from '../term/frame.js';
 import { badges } from './badges.js';
 import { isHiddenMessage, routeChipLabel } from '../state/chats.js';
 import type { Line, Span, Style } from '../term/style.js';
-import { sanitize, width } from '../term/width.js';
+import { sanitize, sanitizeInline, width } from '../term/width.js';
 import { avatarLines } from './avatar.js';
 import { clock, dayLabel, sameDay, SPINNER, SPINNER_ASCII, toolSummary } from './format.js';
 import { renderMarkdown, type CodeBlock } from './markdown.js';
@@ -32,7 +35,27 @@ export interface TranscriptOpts {
 }
 
 interface Piece { lines: Line[]; blocks: Block[] }
-const cache = new Map<string, Piece>();
+interface Revision {
+  id: string; content: string; role: Message['role']; createdAt: number; name?: string; details: string;
+  preview?: ReturnType<typeof imagePreview>;
+}
+const revisions = new WeakMap<Message, Revision>();
+const cache = new WeakMap<Revision, { key: string; piece: Piece }>();
+
+/** Both caches need the same snapshot: messages and nested metadata can change in place.
+ * Compare the original strings directly, without scanning long replies or attachment data. */
+export function messageRevision(m: Message, route?: RouteSummary): Revision {
+  const { id, content, role, createdAt, name } = m;
+  const preview = imagePreview(m);
+  const details = m.meta || m.attachments || m.toolCalls || route
+    ? JSON.stringify([m.meta, m.attachments?.map(a => a.name), m.toolCalls?.length, route]) : '';
+  const prev = revisions.get(m);
+  if (prev && prev.content === content && prev.id === id && prev.role === role
+    && prev.createdAt === createdAt && prev.name === name && prev.details === details && prev.preview === preview) return prev;
+  const rev = { id, content, role, createdAt, name, details, preview };
+  revisions.set(m, rev);
+  return rev;
+}
 
 const TOOL_ICON: Record<string, string> = {
   shell: '❯', read_file: '◧', write_file: '✎', list_files: '▤', web_search: '⌕', web_fetch: '⇣', remember: '✦', recall: '✦', forget: '✧',
@@ -78,18 +101,16 @@ function renderVisible(vis: Message[], o: TranscriptOpts): { lines: Line[]; bloc
     if (m.role === 'user' || isAgentMessage(m)) sawAssistant = false; else if (m.role === 'assistant' && (m.content || m.meta?.streaming)) sawAssistant = true;
     const rec = m.role === 'tool' && m.name === 'send_to_agent' ? o.sentBy?.get(m.id) : undefined;
     const live = (m.role === 'assistant' && !!m.meta?.streaming && o.running) || (m.role === 'tool' && toolStatus(m) === 'running' && !rec) || (!!rec && (rec.status === 'queued' || rec.status === 'running'));
-    const route = (m.meta?.route as RouteSummary | undefined) ?? o.routes?.[m.id];
-    const replyTo = m.meta?.replyTo as ReplyToMeta | undefined;
-    const rKey = route ? `${route.action}:${route.taskNumber ?? ''}:${(route.taskNumbers ?? []).join(',')}:${route.mode ?? ''}` : '';
-    const repKey = replyTo ? `${replyTo.messageId ?? ''}:${replyTo.taskNumber ?? ''}:${replyTo.status ?? ''}` : '';
-    const recalled = Array.isArray(m.meta?.recalled) ? (m.meta!.recalled as RecalledNoteMeta[]) : [];
-    const recKey = recalled.length ? `${recalled.length}:${recalled.map((x) => `${x.id}:${x.matchKind ?? ''}:${x.type ?? ''}:${x.shared ? 1 : 0}`).join(',')}` : '';
-    const key = `${rec ? `${rec.status}|${rec.reply?.length ?? 0}|${rec.updatedAt}|` : ''}${m.id}|${m.content.length}|${m.meta?.status ?? ''}|${m.meta?.streaming ? 1 : 0}|${o.width}|${o.expanded[m.id] ? 1 : 0}|${t.name}|${header ? 1 : 0}|${o.ascii ? 1 : 0}|${m.meta?.reply?.length ?? ''}|${rKey}|${repKey}|${recKey}`;
     if (live) anyLive = true;
-    let piece = live ? undefined : cache.get(key);
+    // Bot-to-bot cards also depend on the sender, recipient and a separate delivery record.
+    const revision = live || rec || isAgentMessage(m) ? null : messageRevision(m, o.routes?.[m.id]);
+    const key = `${o.width}|${!!o.expanded[m.id]}|${t.name}|${header}|${o.ascii}|${o.agent.name}`;
+    const hit = revision && cache.get(revision);
+    let piece = hit && hit.key === key ? hit.piece : undefined;
     if (!piece) {
       piece = rec ? outgoingCard(m, rec, o) : renderMessage(m, header, o);
-      if (!live) { if (cache.size > 60_000) cache.clear(); cache.set(key, piece); }
+      if (m.attachments?.length || m.meta?.images) appendImages(piece, m, o);
+      if (revision) cache.set(revision, { key, piece });
     }
     if (prev && (m.role !== prev.role || header || isAgentMessage(m))) lines.push([]);
     const off = lines.length;
@@ -105,10 +126,7 @@ function renderVisible(vis: Message[], o: TranscriptOpts): { lines: Line[]; bloc
   return { lines, blocks, live: anyLive, sawAssistant };
 }
 
-/**
- * Render a thread to lines + selectable blocks. Settled messages are cached per
- * (id, content length, status, width, expanded, theme); only live ones re-render each frame.
- */
+/** Render a thread to lines and selectable blocks. */
 export function buildTranscript(messages: Message[], o: TranscriptOpts): Transcript {
   const vis = messages.filter(visible);
   const { lines, blocks, live } = renderVisible(vis, o);
@@ -187,6 +205,35 @@ function renderMessage(m: Message, header: boolean, o: TranscriptOpts): Piece {
   return assistant(m, header, o);
 }
 
+function appendImages(piece: Piece, message: Message, o: TranscriptOpts) {
+  const images = messageImages(message);
+  if (!images.length) return;
+  const preview = imagePreview(message);
+  const style = { fg: o.theme.accent2 || undefined };
+  images.forEach((image, i) => {
+    const name = sanitizeInline(String(image.name || 'image'));
+    const label = `Image${images.length > 1 ? ` ${i + 1}` : ''}: ${name}`;
+    piece.lines.push(clipLine([{ text: label, style }], o.width));
+    if (preview?.index !== i) return;
+    const text = o.ascii ? preview.description.replaceAll('·', '|') : preview.description;
+    piece.lines.push(...wrap([{ text, style: { fg: o.theme.dim || undefined } }], o.width));
+    const source = preview.pixels;
+    if (!source) return;
+    const w = Math.max(1, Math.min(source.w, o.width));
+    const h = Math.max(1, Math.round(w * source.h / source.w / 2));
+    const frame = new Frame(w, h);
+    const rect = { x: 0, y: 0, w, h };
+    if (o.ascii || o.theme.name === 'mono') drawAscii(frame, rect, source, o.theme.name !== 'mono');
+    else drawHalfBlocks(frame, rect, source);
+    for (let y = 0; y < h; y++) {
+      piece.lines.push(frame.cells.slice(y * w, (y + 1) * w).map(cell => ({ text: cell.ch, style: cell.style })));
+    }
+  });
+  const hint = ['Chat [ ] select', 'v inspect', 's save'].join(o.ascii ? ' | ' : ' · ');
+  piece.lines.push(clipLine([{ text: hint, style }], o.width));
+  piece.blocks[0].end = piece.lines.length;
+}
+
 const toAsciiPrint = (s: string) => s.replace(/[^\x20-\x7e]/g, ' ');
 function clipRecalled(line: Line, maxW: number, isAscii: boolean): Line {
   const safe = isAscii ? line.map((sp) => ({ ...sp, text: toAsciiPrint(sp.text) })) : line;
@@ -249,7 +296,6 @@ function userBubble(m: Message, o: TranscriptOpts): Piece {
   const lines: Line[] = [[{ text: ' '.repeat(Math.max(0, o.width - lineWidth(head))) }, ...head]];
   const style: Style = mono ? { inverse: true } : { bg: t.userBg, fg: t.userFg };
   const body = wrap([{ text: sanitize(m.content) || ' ', style }], maxW - 2);
-  for (const a of m.attachments ?? []) body.push([{ text: `${o.ascii ? '[img]' : '🖼'} ${a.name ?? 'image'}`, style }]);
   const bw = Math.min(maxW, Math.max(...body.map(lineWidth)) + 2);
   for (const l of body) {
     const pad = bw - 2 - lineWidth(l);
@@ -300,7 +346,7 @@ function assistant(m: Message, header: boolean, o: TranscriptOpts): Piece {
   if (notice) lines.push([{ text: m.meta?.kind === 'task_result' ? `${o.ascii ? '>>' : '⇉'} Background task finished` : `${o.ascii ? '@' : '⟳'} Routine finished`, style: { fg: t.accent2 || undefined, bold: true } }]);
   const bodyW = Math.max(10, o.width - (notice ? 2 : 0));
   const base: Style = isError ? { fg: t.err || undefined } : { fg: t.fg || undefined };
-  const content = m.content || (m.meta?.streaming ? '' : '_(empty reply)_');
+  const content = m.content || (m.meta?.streaming || m.attachments?.length ? '' : '_(empty reply)_');
   const md = renderMarkdown(content, bodyW, { theme: t, ascii: o.ascii, base });
   const off = lines.length;
   const bar: Line = notice ? [{ text: o.ascii ? '| ' : '▏ ', style: { fg: t.accent2 || undefined } }] : [];
@@ -310,10 +356,11 @@ function assistant(m: Message, header: boolean, o: TranscriptOpts): Piece {
     if (!content) lines.push([...bar, { text: `${(o.ascii ? SPINNER_ASCII : SPINNER)[o.frame % (o.ascii ? 4 : 10)]} `, style: { fg: t.running || undefined } }, { text: 'writing…', style: { fg: t.dim || undefined, italic: true } }]);
     else last.push({ text: o.ascii ? '_' : '▍', style: { fg: t.accent || undefined } });
   }
-  if (isError && (m.meta?.code === 'auth' || m.meta?.code === 'not_found')) lines.push([{ text: 'Check the provider key and model in Settings (7).', style: { fg: t.dim || undefined } }]);
-  if (isError && m.meta?.code === 'paused') lines.push([{ text: 'This bot (or every bot) is paused: P resumes this bot; the usage screen (U) has the global switch.', style: { fg: t.dim || undefined } }]);
-  if (isError && m.meta?.code === 'usage_cap') lines.push([{ text: 'A usage cap stopped this run: U shows the caps, c raises the global one, b a bot\'s.', style: { fg: t.dim || undefined } }]);
-  if (isError && m.meta?.code === 'context_length') lines.push([{ text: 'The conversation is too long for this model: clear it (palette → Clear chat) or pick a larger model.', style: { fg: t.dim || undefined } }]);
+  const hint = (text: string) => lines.push(...wrap([{ text, style: { fg: t.dim || undefined } }], o.width));
+  if (isError && (m.meta?.code === 'auth' || m.meta?.code === 'not_found')) hint('Check the provider key and model in Settings (7).');
+  if (isError && m.meta?.code === 'paused') hint('In the transcript, P resumes this bot. U then P lifts a global pause. Individual pauses stay in effect.');
+  if (isError && m.meta?.code === 'usage_cap') hint('A usage cap stopped this run. Outside the message box, U shows caps, c edits global caps and b edits bot caps.');
+  if (isError && m.meta?.code === 'context_length') hint('This chat is too long for the model. Pick a larger model or clear the chat from the command palette.');
   blocks.push({ kind: 'message', msgId: m.id, start: 0, end: lines.length, text: m.content });
   for (const c of md.code) blocks.push({ kind: 'code', msgId: m.id, start: off + c.line, end: off + c.line + c.height, text: c.code, code: c });
   return { lines, blocks };
@@ -359,13 +406,13 @@ function toolCard(m: Message, o: TranscriptOpts): Piece {
       for (const raw of argLines.slice(0, 12)) for (const l of wrap([{ text: sanitize(raw), style: { fg: t.dim || undefined, bg } }], inner, ind, ind)) lines.push(pad(l));
       if (argLines.length > 12) lines.push(pad([...ind, { text: `… ${argLines.length - 12} more lines`, style: { fg: t.faint || undefined, bg } }]));
     }
-    if (waiting) lines.push(pad([...ind, { text: 'y', style: { fg: t.ok || undefined, bold: true, bg } }, { text: ' approve   ', style: { fg: t.dim || undefined, bg } }, { text: 'n', style: { fg: t.err || undefined, bold: true, bg } }, { text: ' deny', style: { fg: t.dim || undefined, bg } }]));
+    if (waiting) lines.push(pad([...ind, { text: '^p review · i inspect arguments', style: { fg: t.dim || undefined, bg } }]));
     else if (m.content) {
       lines.push(pad([{ text: '', style: { bg } }]));
       const out = sanitize(m.content).split('\n');
       const LIMIT = 24;
       for (const raw of out.slice(0, LIMIT)) for (const l of wrap([{ text: raw || ' ', style: { fg: t.codeFg || undefined, bg } }], inner, ind, ind)) lines.push(pad(l));
-      if (out.length > LIMIT) lines.push(pad([...ind, { text: `… ${out.length - LIMIT} more lines · ^g attach pane or ^o pager`, style: { fg: t.faint || undefined, bg } }]));
+      if (out.length > LIMIT) lines.push(pad([...ind, { text: `… ${out.length - LIMIT} more lines · select in chat, ^o`, style: { fg: t.dim || undefined, bg } }]));
       if (m.meta?.fullOutput) lines.push(pad([...ind, { text: `Full output saved in Files: ${m.meta.fullOutput}`, style: { fg: t.faint || undefined, bg } }]));
     }
     lines.push(pad([{ text: '', style: { bg } }]));

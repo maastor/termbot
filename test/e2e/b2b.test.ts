@@ -21,16 +21,16 @@ run('e2e: bot-to-bot', () => {
       const s = p.screen();
       expect(s).toContain('find the cheapest kettle');
       expect(s).not.toContain('[Reply from agent');
-      // ping: the Shopping row shows an unread dot
-      const pinged = () => { const lines = p.screen().split('\n'); const at = lines.findIndex((l) => /^│ {2}\S.{5} Shopping\s/.test(l)); return at >= 0 && lines[at + 1].slice(0, 46).includes('●'); };
-      for (let i = 0; i < 50 && !pinged(); i++) await sleep(100);
-      expect(pinged(), p.screen()).toBe(true);
+      // The unread dot is on the name line in the sidebar, not the preview below it.
+      const shoppingPing = /^│[^│\n]*\bShopping\s+●\s*│/m;
+      await p.waitFor(shoppingPing);
       // collapsible reply on the outgoing card
       await p.keys(KEYS.tab, KEYS.tab);
       for (let i = 0; i < 6 && !p.screen().includes('▾ reply from'); i++) { await p.keys('['); await p.keys(KEYS.enter); await sleep(150); if (!p.screen().includes('▾ reply from')) await p.keys(KEYS.enter); }
       expect(p.screen()).toContain('▾ reply from Shopping');
       await p.keys(KEYS.esc, '/'); await p.type('Shopping'); await p.keys(KEYS.enter);
       await p.waitFor('Message Shopping');
+      await p.waitGone(shoppingPing);
       // bot messaging v2 servers keep the incoming card in the work thread (read it with C → t); older ones show it here
       const v2 = ((await L.api('GET', '/api/health')) as { features?: string[] }).features?.includes('bot-messaging-v2');
       if (v2) {

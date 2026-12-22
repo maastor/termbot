@@ -89,31 +89,29 @@ export async function stageBackgroundUpdate(opts: StageBackgroundOpts): Promise<
 
   const env = opts.env ?? process.env;
   const now = opts.now ?? Date.now();
-  const install = readInstallRecord(root);
-  const current = opts.currentVersion ?? install?.version ?? VERSION;
-  const state = readUpdateState(root);
-  const target = platformTarget(opts.platform, opts.arch);
-  const existingStaged = readStagedUpdate(root);
-
-  const lastChecked = state.lastCheckByChannel?.[channel] ?? 0;
-  if (!opts.forceCheck && lastChecked > 0 && now - lastChecked < CHECK_INTERVAL_MS) {
-    if (
-      existingStaged
-      && existingStaged.channel === channel
-      && isEligibleVersion(existingStaged.version, current, channel, state.failedVersion)
-    ) {
-      return { status: 'staged', channel, version: existingStaged.version, reused: true };
-    }
-    const cachedLatest = state.latestByChannel?.[channel];
-    const latest = isEligibleVersion(cachedLatest, current, channel, state.failedVersion) ? cachedLatest : undefined;
-    return latest ? { status: 'throttled', channel, latest } : { status: 'throttled', channel };
-  }
-
   const lock = acquireUpdateLock(root, { now, staleMs: opts.staleLockMs });
   if (!lock) return { status: 'locked' };
-
   const workDir = path.join(root, `.bg-update-work-${process.pid}-${now}`);
   try {
+    const install = readInstallRecord(root);
+    const current = install?.kind === 'binary' ? install.version : opts.currentVersion ?? VERSION;
+    const state = readUpdateState(root);
+    const target = platformTarget(opts.platform, opts.arch);
+    const staged = policy.shouldStage && install?.kind === 'binary' ? readStagedUpdate(root) : null;
+    const existingStaged = staged && staged.channel === channel && staged.asset === target.asset
+      && (!staged.fromVersion || staged.fromVersion === current)
+      && (!staged.installedAt || staged.installedAt === install?.installedAt) ? staged : null;
+
+    const lastChecked = state.lastCheckByChannel?.[channel] ?? 0;
+    if (!opts.forceCheck && lastChecked > 0 && now - lastChecked < CHECK_INTERVAL_MS) {
+      if (existingStaged && isEligibleVersion(existingStaged.version, current, channel, state.failedVersion)) {
+        return { status: 'staged', channel, version: existingStaged.version, reused: true };
+      }
+      const cachedLatest = state.latestByChannel?.[channel];
+      const latest = isEligibleVersion(cachedLatest, current, channel, state.failedVersion) ? cachedLatest : undefined;
+      return latest ? { status: 'throttled', channel, latest } : { status: 'throttled', channel };
+    }
+
     const feed = opts.feed ?? feedFor(env, current);
     const keys = opts.keys ?? trustedKeys(env);
     const releases = await feed.list();
@@ -134,10 +132,10 @@ export async function stageBackgroundUpdate(opts: StageBackgroundOpts): Promise<
     writeUpdateState(root, nextState);
 
     if (!candidate) return { status: 'up-to-date', channel };
-    if (!policy.shouldStage) return { status: 'available', channel, version: candidate.version };
+    if (!policy.shouldStage || install?.kind !== 'binary') return { status: 'available', channel, version: candidate.version };
 
     const safeVer = candidate.version.replace(/[^0-9A-Za-z._-]/g, '_');
-    if (existingStaged && existingStaged.version === candidate.version) {
+    if (existingStaged && existingStaged.version === candidate.version && existingStaged.hasServer === !install.noServer) {
       const binPath = path.join(stagingRoot(root), existingStaged.dir, 'app', 'bin', `termbot${target.exe}`);
       if (fs.existsSync(binPath)) {
         const hash = await sha256File(binPath);
@@ -163,7 +161,9 @@ export async function stageBackgroundUpdate(opts: StageBackgroundOpts): Promise<
     fs.mkdirSync(tmpStageDir, { recursive: true });
 
     const srcServer = path.join(top, 'server');
-    const hasServer = fs.existsSync(srcServer) && fs.statSync(srcServer).isDirectory();
+    const hasServer = !install.noServer;
+    if (!hasServer) fs.rmSync(srcServer, { recursive: true, force: true });
+    if (hasServer && !fs.existsSync(path.join(srcServer, 'package.json'))) throw new Error('Missing staged server package.');
     if (hasServer) fs.renameSync(srcServer, path.join(tmpStageDir, 'server'));
     fs.renameSync(top, path.join(tmpStageDir, 'app'));
 
@@ -202,6 +202,8 @@ export async function stageBackgroundUpdate(opts: StageBackgroundOpts): Promise<
 
     writeStagedUpdate(root, {
       schema: 1,
+      fromVersion: current,
+      installedAt: install.installedAt,
       version: candidate.version,
       tag: candidate.tag,
       channel,
@@ -217,7 +219,7 @@ export async function stageBackgroundUpdate(opts: StageBackgroundOpts): Promise<
   } catch (e) {
     return { status: 'failed', channel, error: (e as Error).message };
   } finally {
-    fs.rmSync(workDir, { recursive: true, force: true });
-    lock.release();
+    try { fs.rmSync(workDir, { recursive: true, force: true }); }
+    finally { lock.release(); }
   }
 }

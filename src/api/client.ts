@@ -1,4 +1,6 @@
-import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemoryBudget, MemorySettings, MemorySettingsPatch, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, UpkeepJournalEntry, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, SidebarInput, SidebarState, McpServerView, SharedTableColumn, SharedTableSummary, SharedTableRow, SharedTableRowsPage } from './types.js';
+import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemoryBudget, MemorySettings, MemorySettingsPatch, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, UpkeepJournalEntry, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, RepositoryOptions, RepositoryReview, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, SidebarInput, SidebarState, McpServerView, SharedTableColumn, SharedTableSummary, SharedTableRow, SharedTableRowsPage } from './types.js';
+import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups } from './types.js';
+import type { RepositoryDelivery } from './repository-delivery.js';
 
 /**
  * The server's CSRF marker. Maestro reads `x-maestro`; servers from before the rename only know `x-grokbot`, so both
@@ -12,6 +14,8 @@ export class ApiError extends Error {
 }
 
 export interface ClientOpts { baseUrl: string; timeoutMs?: number; fetchImpl?: typeof fetch; userAgent?: string }
+export type MessagingLimits = Record<'maxHops' | 'ratePerMin' | 'waitSeconds' | 'ttlHours' | 'queueCap' | 'chainBudget', number>;
+export type SetupView = OnboardingState & { status: 'done' | 'skipped' | null; userMd: string };
 
 /** Minimum server version this client understands (the /api/health handshake checks it). */
 export const MIN_SERVER = '0.1.0';
@@ -98,6 +102,18 @@ export class Api {
   deleteChat = (agentId: string, chatId: string) => this.del<{ ok: boolean }>(`/api/agents/${enc(agentId)}/chats/${enc(chatId)}`);
 
   chatTasks = (agentId: string, chatId = 'main') => this.get<ChatTask[]>(`/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/tasks`);
+  repositoryOptions = (agentId: string, chatId: string) =>
+    this.get<RepositoryOptions>(`/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/repositories`);
+  startRepositoryTask = (agentId: string, chatId: string, repositoryId: string, prompt: string) =>
+    this.req<{ task: ChatTask }>('POST', `/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/repository-tasks`, { repositoryId, prompt }, { timeoutMs: 120_000 });
+  repositoryReview = (agentId: string, chatId: string, taskId: string) =>
+    this.get<RepositoryReview>(`/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/tasks/${enc(taskId)}/review`, { timeoutMs: 60_000 });
+  repositoryDelivery = (agentId: string, chatId: string, taskId: string) =>
+    this.get<RepositoryDelivery>(`/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/tasks/${enc(taskId)}/pull-request`);
+  refreshRepositoryPR = (agentId: string, chatId: string, taskId: string, number: number) =>
+    this.post<RepositoryDelivery>(`/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/tasks/${enc(taskId)}/pull-request`, { number });
+  saveRepositoryNote = (agentId: string, chatId: string, taskId: string, content: string) =>
+    this.post<{ ok: boolean }>(`/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/tasks/${enc(taskId)}/review`, { content });
   agentChatTasks = (agentId: string, all = false) => this.get<ChatTask[]>(`/api/agents/${enc(agentId)}/tasks?all=${all ? '1' : '0'}`);
   chatTaskDetail = (agentId: string, chatId: string, taskId: string) =>
     this.get<ChatTaskDetail>(`/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/tasks/${enc(taskId)}`);
@@ -166,10 +182,62 @@ export class Api {
   saveBotSkill = (id: string, name: string, description: string, body: string) => this.put<Skill>(`/api/agents/${enc(id)}/skills/${enc(name)}`, { description, body });
   deleteBotSkill = (id: string, name: string) => this.del<{ ok: true }>(`/api/agents/${enc(id)}/skills/${enc(name)}`);
   setSharedSkill = (id: string, name: string, enabled: boolean) => this.put<unknown>(`/api/agents/${enc(id)}/skills/${enc(name)}/enabled`, { enabled });
-  workspace = (path = '.') => this.get<WorkspaceView>(`/api/workspace?path=${enc(path)}`);
-  uploadFile = (b: { dir?: string; name: string; dataBase64: string; overwrite?: boolean; agentId?: string }) =>
-    this.post<{ ok: true; name: string; size: number }>('/api/files/upload', b);
-  deleteFile = (path: string) => this.del<{ ok: true }>(`/api/files?path=${enc(path)}`);
+
+  // File bodies and owner headers stay on the configured server, even on a redirect.
+  private async fileResponse(path: string, method = 'GET', body?: unknown) {
+    const headers = { ...OWNER_HEADERS };
+    if (this.o.userAgent) headers['user-agent'] = this.o.userAgent;
+    if (body !== undefined) headers['content-type'] = 'application/json';
+    const res = await this.f(this.base + path, {
+      method, headers, body: JSON.stringify(body), redirect: 'manual', signal: AbortSignal.timeout(this.o.timeoutMs ?? 60_000),
+    });
+    if (!res.ok) {
+      const error = await res.json().catch(() => null) as { code?: string; error?: string; message?: string } | null;
+      throw new ApiError(res.status, error?.code ?? `http_${res.status}`, error?.error ?? error?.message ?? `File request failed (${res.status})`, error);
+    }
+    return res;
+  }
+
+  workspace = async (path: string, agentId: string) =>
+    (await this.fileResponse(`/api/workspace?agentId=${enc(agentId)}&path=${enc(path)}`)).json() as Promise<WorkspaceView>;
+  uploadFile = async (b: { dir: string; name: string; dataBase64: string; overwrite?: false; agentId: string; expectedVersion?: string }) =>
+    (await this.fileResponse('/api/files/upload', 'expectedVersion' in b ? 'PUT' : 'POST', b)).json() as Promise<{ ok: true; name: string; size: number }>;
+  deleteFile = async (path: string, agentId: string) =>
+    (await this.fileResponse(`/api/files?agentId=${enc(agentId)}&path=${enc(path)}`, 'DELETE')).json() as Promise<{ ok: true }>;
+
+  private async fileBytes(path: string, mime: RegExp, maxBytes: number) {
+    const res = await this.fileResponse(path);
+    const type = res.headers.get('content-type')?.split(';')[0].trim().toLowerCase() ?? '';
+    const size = res.headers.get('content-length');
+    const tooLarge = `Download exceeds ${maxBytes / 1048576} MB.`;
+    if (res.status !== 200 || !mime.test(type) || !res.body || Number(size) > maxBytes) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error(Number(size) > maxBytes ? tooLarge : 'Unexpected file response.');
+    }
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > maxBytes) { await reader.cancel().catch(() => {}); throw new Error(tooLarge); }
+      chunks.push(value);
+    }
+    if (size !== null && Number(size) !== total) throw new Error('Incomplete file download.');
+    const version = res.headers.get('x-maestro-file-version');
+    return { mime: type, data: Buffer.concat(chunks, total), ...(version ? { version } : {}) };
+  }
+
+  downloadFileForEdit = async (path: string, agentId: string) =>
+    this.fileBytes(`/api/files/download?agentId=${enc(agentId)}&path=${enc(path)}`, /^application\/octet-stream$/, 200_000);
+  downloadFile = async (path: string, agentId: string) =>
+    (await this.fileBytes(`/api/files/download?agentId=${enc(agentId)}&path=${enc(path)}`, /^application\/octet-stream$/, 200 * 1024 * 1024)).data;
+  attachment = async (id: string) => {
+    if (!/^[A-Za-z0-9_-]{8,40}$/.test(id)) throw new Error('Invalid image ID.');
+    return this.fileBytes(`/api/attachments/${id}`, /^image\/(png|jpeg|gif|webp)$/, 10 * 1024 * 1024);
+  };
+
   settings = () => this.get<Settings>('/api/settings');
   putSettings = (s: Record<string, unknown>) => this.put<Settings>('/api/settings', s);
   providers = () => this.get<Providers>('/api/providers');
@@ -199,8 +267,14 @@ export class Api {
   decideBulk = (ids: string[], approved: boolean) => this.post<{ ok: true; resolved: string[] }>('/api/approvals/bulk', { ids, approved });
   agentUnread = () => this.get<Record<string, number>>('/api/agent-messages/unread');
   markAgentRead = (agentId: string) => this.post<{ marked: number; unread: Record<string, number> }>('/api/agent-messages/read', { agentId });
-  messagingPolicy = (id: string) => this.get<{ accept: 'all' | 'chosen' | 'none'; allowFrom: string[] }>(`/api/agents/${enc(id)}/messaging`);
-  putMessagingPolicy = (id: string, p: { accept: 'all' | 'chosen' | 'none'; allowFrom?: string[] }) => this.put<unknown>(`/api/agents/${enc(id)}/messaging`, p);
+  messagingPolicy = (id: string) => this.get<MessagingPolicy>(`/api/agents/${enc(id)}/messaging`);
+  putMessagingPolicy = (id: string, p: Pick<MessagingPolicy, 'accept'> & Partial<MessagingPolicy>) => this.put<MessagingPolicy>(`/api/agents/${enc(id)}/messaging`, p);
+  messagingLimits = () => this.get<MessagingLimits>('/api/agent-messaging/settings');
+  putMessagingLimit = (key: keyof MessagingLimits, value: number) => this.put<MessagingLimits>('/api/agent-messaging/settings', { [key]: value });
+  peerGroups = () => this.get<PeerGroups>('/api/agent-messaging/groups');
+  putPeerGroups = (groups: PeerGroups) => this.put<PeerGroups>('/api/agent-messaging/groups', groups);
+  agentConnections = () => this.get<{ connections: AgentConnection[] }>('/api/agent-connections');
+  decideConnection = (id: string, approve: boolean) => this.post<AgentConnection>(`/api/agent-connections/${enc(id)}`, { approve });
 
   // ---- secret requests (docs/SECRETS.md). The value only ever goes in the POST body. ----
   secretRequests = () => this.get<SecretRequest[]>('/api/secret-requests');
@@ -245,8 +319,9 @@ export class Api {
   setAgentPause = (id: string, paused: boolean) => this.put<Pause>(`/api/agents/${enc(id)}/pause`, { paused });
 
   // ---- first-run setup (docs/ONBOARDING.md) ----
-  onboarding = () => this.get<OnboardingState>('/api/onboarding');
-  completeOnboarding = (b: OnboardingBody) => this.post<unknown>('/api/onboarding/complete', b);
+  onboarding = () => this.get<SetupView>('/api/onboarding');
+  resetOnboarding = () => this.post<SetupView>('/api/onboarding/reset');
+  completeOnboarding = (b: OnboardingBody) => this.post<OnboardingResult>('/api/onboarding/complete', b);
   skipOnboarding = () => this.post<unknown>('/api/onboarding/skip', {});
 
   // ---- binary bodies (bot export/import, backup download/restore, MEMORY.md). Owner header, no JSON. ----
@@ -359,10 +434,10 @@ export class Api {
   computerAction = (id: string, action: 'start' | 'stop' | 'reset' | 'refresh') =>
     this.req<{ status: { state: string; detail?: string }; computer: ComputerView }>('POST', `/api/computers/${enc(id)}/${action}`, {}, { timeoutMs: 60_000 });
   testComputer = (id: string) =>
-    this.req<{ ok?: boolean; detail?: string; error?: string; computer?: ComputerView; [k: string]: unknown }>('POST', `/api/computers/${enc(id)}/test`, {}, { timeoutMs: 60_000 });
+    this.req<{ ok?: boolean; steps?: { name: string; ok: boolean; detail: string }[]; detail?: string; error?: string; computer?: ComputerView; [k: string]: unknown }>('POST', `/api/computers/${enc(id)}/test`, {}, { timeoutMs: 60_000 });
   agentsComputers = () => this.get<Record<string, string>>('/api/agents-computers');
-  assignComputer = (agentId: string, computerId: string | null) =>
-    this.put<{ agentId: string; computerId: string | null }>(`/api/agents/${enc(agentId)}/computer`, { computerId });
+  assignComputer = (agentId: string, computerId: string | null, expectedComputerId?: string | null, expectedUpdatedAt?: number) =>
+    this.req<{ agentId: string; computerId: string | null }>('PUT', `/api/agents/${enc(agentId)}/computer`, { computerId, expectedComputerId, expectedUpdatedAt }, { timeoutMs: 30_000 });
 
   // ---- channels (Telegram) ----
   channels = () => this.get<ChannelsResponse>('/api/channels');

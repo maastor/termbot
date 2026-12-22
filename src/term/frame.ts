@@ -1,5 +1,5 @@
 import type { Line, Style } from './style.js';
-import { graphemes, gwidth, sanitizeInline } from './width.js';
+import { graphemes, gwidth, sanitizeInline, width } from './width.js';
 import { HitCollector } from '../ui/hits.js';
 
 /** One terminal cell. A wide grapheme occupies its cell plus a following `cont` cell. */
@@ -137,7 +137,7 @@ export class Frame {
     put(r.x, y2, ch.bl); put(x2, y2, ch.br);
     const label = (l: Line | undefined, y: number, right: boolean) => {
       if (!l) return;
-      const w = l.reduce((a, s) => a + [...s.text].length, 0) + 2;
+      const w = l.reduce((a, s) => a + width(s.text), 0) + 2;
       const avail = r.w - 4;
       if (avail < 4) return;
       const x = right ? Math.max(r.x + 2, x2 - 1 - Math.min(w, avail)) : r.x + 2;

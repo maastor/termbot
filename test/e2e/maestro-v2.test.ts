@@ -56,45 +56,59 @@ run('e2e: approvals v2', () => {
   it('level line, remember for this bot, digest and bulk', async () => {
     const t = await boot();
     try {
-      t.fake.request({ agentId: t.ana, tool: 'run_shell', reason: 'run the tests' });
+      const request = t.fake.request({ agentId: t.ana, tool: 'run_shell', reason: 'run the tests' });
       await t.p.waitFor('Approval needed');
-      let s = t.p.screen();
-      expect(s).toContain('A always (bot)');
+      await t.p.keys(KEYS.ctrl('p'), KEYS.enter);
+      await t.p.waitFor('A always (bot)');
+      const s = await t.p.waitFor('Balanced (set for this bot)');
       expect(s).toContain('Balanced (set for this bot)');
       await t.p.type('A');
-      await sleep(500);
-      expect(t.fake.decisions).toEqual([{ id: expect.any(String), approved: true, remember: 'agent' }]);
+      await t.p.waitFor('Always allow for Ana');
+      expect(t.fake.decisions).toEqual([]);
+      await t.p.type('y');
+      await t.p.waitFor('Allowed for Ana from now on');
+      expect(t.fake.decisions).toEqual([{ id: request.id, approved: true, remember: 'agent' }]);
       // two more + a digest, then bulk allow from the list
-      t.fake.request({ agentId: t.ana, tool: 'run_shell' }); t.fake.request({ agentId: t.bo, tool: 'web_fetch', args: { url: 'https://x.test' } });
+      const one = t.fake.request({ agentId: t.ana, tool: 'run_shell' });
+      const two = t.fake.request({ agentId: t.bo, tool: 'web_fetch', args: { url: 'https://x.test' } });
       t.fake.digest();
-      await t.p.waitFor('2 approvals waiting', 5000).catch(() => {});
+      await t.p.waitFor('Approval needed');
       await t.p.keys(KEYS.ctrl('p'));
       await t.p.waitFor('Ana ×1, Bo ×1');
       await t.p.type('B');
-      await sleep(500);
-      expect(t.fake.bulks).toHaveLength(1);
-      expect(t.fake.bulks[0].ids).toHaveLength(2);
+      await t.p.waitFor('Allow 2 requests?');
+      expect(t.fake.bulks).toEqual([]);
+      await t.p.type('y');
+      await t.p.waitFor('Approved 2.');
+      expect(t.fake.bulks).toEqual([{ ids: [one.id, two.id], approved: true }]);
     } finally { await t.done(); }
   }, 60_000);
   it('always-ask kinds only allow once', async () => {
     const t = await boot();
     try {
-      t.fake.request({ agentId: t.ana, tool: 'send_email', kinds: ['message_people'] });
+      const request = t.fake.request({ agentId: t.ana, tool: 'send_email', kinds: ['message_people'] });
       await t.p.waitFor('always asks');
-      await t.p.type('A'); await sleep(400);
+      await t.p.keys(KEYS.ctrl('p'), KEYS.enter);
+      await t.p.waitFor('y once');
+      await t.p.type('A');
+      await t.p.waitFor('Allow it once');
       expect(t.fake.decisions).toHaveLength(0);
-      await t.p.type('y'); await sleep(400);
-      expect(t.fake.decisions).toHaveLength(1);
+      await t.p.type('y');
+      await t.p.waitFor('Approved.');
+      expect(t.fake.decisions).toEqual([{ id: request.id, approved: true }]);
     } finally { await t.done(); }
   }, 60_000);
   it('old server: old route, no remember keys', async () => {
     const t = await boot({ messaging: false, approvals: false });
     try {
-      t.fake.request({ agentId: t.ana });
+      const request = t.fake.request({ agentId: t.ana });
       await t.p.waitFor('Approval needed');
+      await t.p.keys(KEYS.ctrl('p'), KEYS.enter);
+      await t.p.waitFor('y approve');
       expect(t.p.screen()).not.toContain('always (bot)');
-      await t.p.type('y'); await sleep(500);
-      expect(t.fake.oldRoute).toHaveLength(1);
+      await t.p.type('y');
+      await t.p.waitFor('Approved.');
+      expect(t.fake.oldRoute).toEqual([{ id: request.id, approved: true }]);
     } finally { await t.done(); }
   }, 60_000);
 });

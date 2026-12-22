@@ -7,9 +7,11 @@ export type Action =
   | 'up' | 'down' | 'left' | 'right' | 'open' | 'filter' | 'top' | 'bottom' | 'new-agent' | 'rename-agent' | 'delete-agent' | 'pin' | 'primary' | 'section' | 'edit-agent'
   | 'page-up' | 'page-down' | 'half-up' | 'half-down' | 'prev-block' | 'next-block' | 'toggle-block' | 'copy-block' | 'copy-last' | 'run-code' | 'pager' | 'focus-input' | 'retry' | 'clear-chat'
   | 'send' | 'newline' | 'editor' | 'attach-file' | 'run-settings'
-  | 'approve' | 'deny' | 'later' | 'chains' | 'cancel-message' | 'answer-question' | 'secret-answer' | 'secret-decline' | 'secret-later' | 'answer-secret' | 'rooms' | 'usage' | 'policy' | 'policy-bot' | 'policy-chat' | 'stored-secrets' | 'mcp' | 'triggers' | 'export-bot' | 'import-bot' | 'prices' | 'panel-triggers' | 'pause-bot' | 'pause-all' | 'approve-bot' | 'approve-all-bots' | 'approve-like' | 'deny-like'
-  | 'chats' | 'prev-chat' | 'next-chat' | 'chat-tasks' | 'tables'
+  | 'peer-groups' | 'bot-connections' | 'bot-messaging' | 'messaging-limits' | 'run-setup'
+  | 'inspect-approval' | 'focus-secret' | 'approve' | 'deny' | 'later' | 'chains' | 'cancel-message' | 'answer-question' | 'secret-answer' | 'secret-decline' | 'secret-later' | 'answer-secret' | 'rooms' | 'usage' | 'policy' | 'policy-bot' | 'policy-chat' | 'stored-secrets' | 'mcp' | 'triggers' | 'export-bot' | 'import-bot' | 'prices' | 'panel-triggers' | 'pause-bot' | 'pause-all' | 'approve-bot' | 'approve-all-bots' | 'approve-like' | 'deny-like'
+  | 'chats' | 'prev-chat' | 'next-chat' | 'chat-tasks' | 'tables' | 'operator' | 'operator-search' | 'repo-tasks'
   | 'browser-view' | 'takeover-open' | 'takeover-headed' | 'takeover-view' | 'takeover-copy' | 'takeover-done' | 'takeover-cancel' | 'takeover-later'
+  | 'panel-upload' | 'panel-download' | 'inspect-image' | 'save-image'
   | 'panel-new' | 'panel-delete' | 'panel-edit' | 'panel-run' | 'panel-toggle' | 'panel-cancel' | 'panel-up-dir' | 'panel-refresh' | 'panel-key' | 'panel-model' | 'panel-provider'
   | 'memory-type' | 'memory-scope' | 'memory-set-type' | 'memory-move' | 'memory-upkeep' | 'memory-export' | 'memory-import' | 'memory-recall' | 'identity-workspace' | 'identity-prompt' | 'identity-history';
 
@@ -22,8 +24,8 @@ export interface Binding { ctx: KeyCtx; keys: string[]; label: string; desc: str
 export const KEYMAP: Binding[] = [
   { ctx: 'global', keys: ['ctrl+c'], label: '^c', desc: 'Stop the reply / clear input / quit (twice)', action: 'quit-or-stop' },
   { ctx: 'global', keys: ['ctrl+k'], label: '^k', desc: 'Command palette (also : when not typing)', action: 'palette', hint: 6 },
-  { ctx: 'global', keys: ['ctrl+p'], label: '^p', desc: 'Pending approvals (all bots)', action: 'approvals' },
-  { ctx: 'global', keys: ['ctrl+g'], label: '^g', desc: 'Attach pane: tool output and tasks of this bot', action: 'attach-pane', hint: 2 },
+  { ctx: 'global', keys: ['ctrl+p'], label: '^p', desc: 'Pending requests · i inspect approval · enter focus card', action: 'approvals' },
+  { ctx: 'global', keys: ['ctrl+g'], label: '^g', desc: 'Attach pane: tool output and tasks (70 chat columns)', action: 'attach-pane', hint: 2 },
   { ctx: 'global', keys: ['alt+m'], label: 'M-m', desc: 'Model, context window and effort for this bot', action: 'run-settings' },
   { ctx: 'global', keys: ['ctrl+t'], label: '^t', desc: 'Switch theme (navy / light / high contrast)', action: 'theme' },
   { ctx: 'global', keys: ['tab'], label: 'tab', desc: 'Next pane', action: 'focus-next' },
@@ -60,9 +62,11 @@ export const KEYMAP: Binding[] = [
   { ctx: 'chat', keys: ['G', 'end'], label: '', desc: '', action: 'bottom' },
   { ctx: 'chat', keys: ['['], label: '[ ]', desc: 'Select previous / next block', action: 'prev-block', hint: 3 },
   { ctx: 'chat', keys: [']'], label: '', desc: '', action: 'next-block' },
+  { ctx: 'chat', keys: ['v'], label: 'v', desc: 'Inspect selected image / toggle JPEG preview', action: 'inspect-image' },
+  { ctx: 'chat', keys: ['s'], label: 's', desc: 'Save an image from the selected message', action: 'save-image' },
   { ctx: 'chat', keys: ['enter', 'o', 'e'], label: 'enter', desc: 'Expand / collapse tool card or recalled notes', action: 'toggle-block', hint: 4 },
   { ctx: 'chat', keys: ['x'], label: 'x', desc: 'Cancel the selected bot message (while queued or running)', action: 'cancel-message' },
-  { ctx: 'chat', keys: ['Q'], label: 'Q', desc: 'Answer a bot that is waiting on a clarifying question', action: 'answer-question' },
+  { ctx: 'chat', keys: ['Q'], label: 'Q', desc: 'Draft an answer in the clarifying question’s original chat', action: 'answer-question' },
   { ctx: 'chat', keys: ['y'], label: 'y Y', desc: 'Copy block / last reply (OSC 52)', action: 'copy-block', hint: 5 },
   { ctx: 'chat', keys: ['Y'], label: '', desc: '', action: 'copy-last' },
   { ctx: 'chat', keys: ['ctrl+r'], label: '^r', desc: 'Run selected code block via the bot (you review first)', action: 'run-code', hint: 2 },
@@ -76,14 +80,17 @@ export const KEYMAP: Binding[] = [
   { ctx: 'chat', keys: ['t'], label: 't', desc: 'Parallel tasks for this chat', action: 'chat-tasks' },
 
   { ctx: 'input', keys: ['escape'], label: 'esc', desc: 'Back to bots', action: 'escape', hint: 1 },
+  { ctx: 'input', keys: ['f1'], label: 'F1', desc: 'Keyboard help without leaving the message box', action: 'help', hint: 2 },
   { ctx: 'input', keys: ['enter'], label: 'enter', desc: 'Send', action: 'send' },
   { ctx: 'input', keys: ['ctrl+j', 'alt+enter', 'shift+enter'], label: '^j', desc: 'New line', action: 'newline' },
   { ctx: 'input', keys: ['ctrl+r'], label: '^r', desc: 'Run selected code block via the bot', action: 'run-code', hint: 3 },
   { ctx: 'input', keys: ['ctrl+o'], label: '^o', desc: 'Compose in $EDITOR', action: 'editor', hint: 4 },
   { ctx: 'input', keys: ['ctrl+x'], label: '^x', desc: 'Attach an image', action: 'attach-file', hint: 5 },
+  { ctx: 'input', keys: ['alt+s'], label: 'M-s', desc: 'Focus the secret request in this chat', action: 'focus-secret' },
   { ctx: 'input', keys: ['pageup'], label: 'pgup pgdn', desc: 'Scroll the chat', action: 'page-up' },
   { ctx: 'input', keys: ['pagedown'], label: '', desc: '', action: 'page-down' },
 
+  { ctx: 'approval', keys: ['i'], label: 'i', desc: 'Inspect the full request and arguments', action: 'inspect-approval', hint: 1 },
   { ctx: 'approval', keys: ['y', 'a'], label: 'y a', desc: 'Allow once', action: 'approve', hint: 1 },
   { ctx: 'approval', keys: ['n', 'd'], label: 'n d', desc: 'Deny', action: 'deny', hint: 2 },
   { ctx: 'approval', keys: ['A'], label: 'A', desc: 'Always allow for this bot (servers with approval levels)', action: 'approve-bot' },
@@ -126,10 +133,12 @@ export const KEYMAP: Binding[] = [
   { ctx: 'panel', keys: ['h'], label: 'h', desc: 'File revision history & restore', action: 'identity-history', hint: 6, views: ['identity'] },
   { ctx: 'panel', keys: ['c'], label: 'c', desc: 'Cancel task', action: 'panel-cancel', hint: 6, views: ['tasks'] },
   { ctx: 'panel', keys: ['backspace', 'h', 'left'], label: '⌫', desc: 'Parent folder', action: 'panel-up-dir', hint: 6, views: ['files'] },
+  { ctx: 'panel', keys: ['u'], label: 'u', desc: 'Upload a local file to this folder', action: 'panel-upload', views: ['files'] },
+  { ctx: 'panel', keys: ['d'], label: 'd', desc: 'Download the selected or open file', action: 'panel-download', views: ['files'] },
   { ctx: 'panel', keys: ['p'], label: 'p', desc: 'Default provider', action: 'panel-provider', hint: 3, views: ['settings'] },
   { ctx: 'panel', keys: ['m'], label: 'm', desc: 'Default model', action: 'panel-model', hint: 4, views: ['settings'] },
   { ctx: 'panel', keys: ['K'], label: 'K', desc: 'Set / update API key for the selected provider', action: 'panel-key', hint: 5, views: ['settings'] },
-  { ctx: 'panel', keys: ['ctrl+l', 'F5'], label: '^l', desc: 'Refresh', action: 'panel-refresh' },
+  { ctx: 'panel', keys: ['ctrl+l', 'f5'], label: '^l', desc: 'Refresh', action: 'panel-refresh' },
 ];
 
 /** Keys that work when not typing (bots, chat, panels). */
@@ -145,6 +154,7 @@ export const NOT_TYPING: Binding[] = [
   { ctx: 'global', keys: ['7'], label: '', desc: '', action: 'view-settings' },
   { ctx: 'global', keys: ['8'], label: '', desc: '', action: 'view-identity' },
   { ctx: 'global', keys: ['S'], label: 'S', desc: 'Answer a bot that is asking for a secret', action: 'answer-secret' },
+  { ctx: 'global', keys: ['O'], label: 'O', desc: 'Operator workspace · / search · i inspect · y copy handoff', action: 'operator' },
   { ctx: 'global', keys: ['M'], label: 'M', desc: 'Group chats (rooms)', action: 'rooms' },
   { ctx: 'global', keys: ['T'], label: 'T', desc: 'Shared tables (rows & schema)', action: 'tables' },
   { ctx: 'global', keys: ['U'], label: 'U', desc: 'Usage and caps', action: 'usage' },
@@ -157,8 +167,10 @@ export function lookup(ctx: KeyCtx, id: string, view?: View): Action | null {
   for (const b of KEYMAP) if (b.ctx === ctx && b.keys.includes(id) && (!b.views || (view && b.views.includes(view)))) return b.action;
   return null;
 }
-/** True if any context binds this key id. */
-export function isBound(id: string): boolean { return [...KEYMAP, ...NOT_TYPING].some((b) => b.keys.includes(id)); }
+/** The shared editor handles word motion before an unbound Alt key can become Esc + text. */
+export function isBound(id: string): boolean {
+  return id === 'alt+b' || id === 'alt+f' || [...KEYMAP, ...NOT_TYPING].some((b) => b.keys.includes(id));
+}
 
 export function lookupNotTyping(id: string): Action | null {
   for (const b of NOT_TYPING) if (b.keys.includes(id)) return b.action;
@@ -175,7 +187,7 @@ export function hints(ctx: KeyCtx, view?: View): { key: string; desc: string; ac
 const SHORT: Partial<Record<Action, string>> = {
   escape: 'bots', 'attach-pane': 'attach pane', 'run-code': 'run code', pager: 'pager', editor: 'editor', palette: 'commands', help: 'help',
   open: 'open', filter: 'filter', 'new-agent': 'new', pin: 'pin', section: 'section', chats: 'chats', 'prev-block': 'select', 'toggle-block': 'expand', 'copy-block': 'copy',
-  'attach-file': 'image', approve: 'approve', deny: 'deny', later: 'later', 'panel-new': 'new', 'panel-edit': 'edit', 'panel-delete': 'delete',
+  'attach-file': 'image', 'inspect-approval': 'details', approve: 'approve', deny: 'deny', later: 'later', 'panel-new': 'new', 'panel-edit': 'edit', 'panel-delete': 'delete',
   'panel-triggers': 'triggers', 'panel-run': 'run now', 'panel-toggle': 'on/off', 'panel-cancel': 'cancel', 'panel-up-dir': 'up', 'panel-provider': 'provider', 'panel-model': 'model', 'panel-key': 'api key',
   'identity-prompt': 'prompt', 'identity-history': 'history',
 };

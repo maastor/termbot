@@ -1,36 +1,65 @@
 /** Usage, caps and pause (Maestro docs/USAGE.md). Hidden when GET /api/pause 404s (older servers). */
-import { ApiError } from '../api/client.js';
-import type { CapSet, Usage, UsageTotals } from '../api/types.js';
+import type { BotTotals, CapSet, Usage } from '../api/types.js';
 import type { Key } from '../term/input.js';
-import type { Model } from './model.js';
+import { focusedBotId, type Model } from './model.js';
+import { claim, invalidate } from './ownership.js';
 import { adminOverlay, loadRows, openAdmin } from './admin.js';
-import { agentById, confirm, errText, field, form, run, toast, type Ctx } from './update.js';
+import { agentById, confirm, errText, field, form, mutate, run, submitForm, toast, type Ctx } from './update.js';
 
 type UsageOverlay = Extract<Model['overlays'][number], { kind: 'usage' }>;
 export const usageOverlay = (m: Model): UsageOverlay | null => (m.overlays.find((o) => o.kind === 'usage') as UsageOverlay | undefined) ?? null;
 
 export function loadPause(m: Model, ctx: Ctx) {
-  run(ctx, ctx.api.pause(), (m, p) => { m.features.usage = true; m.pause = { all: !!p?.all, bots: Array.isArray(p?.bots) ? p.bots : [] }; }, (m) => { m.features.usage = false; });
+  const current = claim(m, 'pause');
+  m.features.usage = false;
+  run(ctx, ctx.api.pause(), (m, p) => {
+    if (!current()) return;
+    if (typeof p?.all !== 'boolean' || !Array.isArray(p.bots)) return;
+    m.features.usage = true;
+    m.pause = { all: p.all, bots: p.bots };
+  }, (m) => { if (current()) m.features.usage = false; });
 }
 
 export function onUsageEvent(m: Model, e: { type: string; [k: string]: any }, ctx: Ctx): void {
-  if (e.type === 'pause_changed') { m.features.usage = true; m.pause = { all: !!e.all, bots: Array.isArray(e.bots) ? e.bots : [] }; }
-  else if (e.type === 'usage_changed' && usageOverlay(m)) refreshUsage(m, ctx);
+  if (e.type === 'pause_changed') { invalidate(m, 'pause'); m.features.usage = true; m.pause = { all: !!e.all, bots: Array.isArray(e.bots) ? e.bots : [] }; }
+  else if (e.type === 'usage_changed' || e.type === 'resync') {
+    const overlay = usageOverlay(m);
+    if (overlay && e.type === 'resync') invalidate(overlay, 'edit');
+    refreshUsage(m, ctx);
+  }
 }
 
 export const isPaused = (m: Model, agentId: string | null | undefined) => m.features.usage && (m.pause.all || (!!agentId && m.pause.bots.includes(agentId)));
 
-export function togglePauseBot(m: Model, ctx: Ctx, agentId = m.openId ?? m.botCursor) {
+export function togglePauseBot(m: Model, ctx: Ctx, agentId = focusedBotId(m)) {
   if (!m.features.usage) { toast(m, 'This server has no pause switch. Update Maestro.', 'info'); return; }
+  if (m.agentsStale || m.conn.state !== 'online') return toast(m, 'Wait for the current bot list before changing pause.');
   const a = agentId ? agentById(m, agentId) : null;
   if (!a) { toast(m, 'Pick a bot first.', 'info'); return; }
+  if (m.pause.all) {
+    const keys = usageOverlay(m) ? 'P' : 'U then P';
+    return toast(m, `Use ${keys} to resume globally. Individually paused bots stay paused.`);
+  }
   const next = !m.pause.bots.includes(a.id);
-  run(ctx, ctx.api.setAgentPause(a.id, next), (m, p) => { if (p) m.pause = { all: !!p.all, bots: p.bots ?? [] }; toast(m, next ? `${a.name} is paused. Its running work was stopped.` : `${a.name} resumed.`, next ? 'info' : 'ok'); }, (m, e) => toast(m, `Couldn't change the pause: ${errText(e)}`, 'error'));
+  if (m.mutations.has('pause')) return toast(m, 'Wait for the pending pause change.');
+  const current = claim(m, 'pause');
+  mutate(m, ctx, 'pause', () => ctx.api.setAgentPause(a.id, next), (m, p) => {
+    if (current() && typeof p?.all === 'boolean' && Array.isArray(p.bots)) m.pause = { all: p.all, bots: p.bots };
+    if (m.pause.all || m.pause.bots.includes(a.id) !== next) return;
+    const stopped = p.stopped ? ` Stopped ${p.stopped} job${p.stopped === 1 ? '' : 's'}.` : '';
+    toast(m, next ? `${a.name} is paused.${stopped}` : `${a.name} resumed.`, next ? 'info' : 'ok');
+  }, (m, e) => toast(m, `Couldn't change the pause: ${errText(e)}`, 'error'));
 }
 export function togglePauseAll(m: Model, ctx: Ctx) {
   if (!m.features.usage) { toast(m, 'This server has no pause switch. Update Maestro.', 'info'); return; }
+  if (m.conn.state !== 'online') return toast(m, 'Reconnect before changing pause.');
   const next = !m.pause.all;
-  run(ctx, ctx.api.setPause(next), (m, p) => { if (p) m.pause = { all: !!p.all, bots: p.bots ?? [] }; toast(m, next ? 'Every bot is paused.' : 'Resumed (bots paused one by one stay paused).', next ? 'info' : 'ok'); }, (m, e) => toast(m, `Couldn't change the pause: ${errText(e)}`, 'error'));
+  if (m.mutations.has('pause')) return toast(m, 'Wait for the pending pause change.');
+  const current = claim(m, 'pause');
+  mutate(m, ctx, 'pause', () => ctx.api.setPause(next), (m, p) => {
+    if (current() && typeof p?.all === 'boolean' && Array.isArray(p.bots)) m.pause = { all: p.all, bots: p.bots };
+    if (m.pause.all === next) toast(m, next ? 'Every bot is paused.' : 'Resumed (bots paused one by one stay paused).', next ? 'info' : 'ok');
+  }, (m, e) => toast(m, `Couldn't change the pause: ${errText(e)}`, 'error'));
 }
 
 export function openUsage(m: Model, ctx: Ctx) {
@@ -39,14 +68,31 @@ export function openUsage(m: Model, ctx: Ctx) {
   refreshUsage(m, ctx);
 }
 export function refreshUsage(m: Model, ctx: Ctx) {
-  run(ctx, ctx.api.usage(usageOverlay(m)?.days ?? 30), (m, d) => { const o = usageOverlay(m); if (o) { o.data = d; o.error = undefined; } }, (m, e) => { const o = usageOverlay(m); if (o) o.error = errText(e); });
+  const o = usageOverlay(m);
+  if (!o) return;
+  const current = claim(o, 'usage');
+  if (o.data) o.selectedId = botRows(m, o.data)[o.idx]?.id;
+  o.data = null;
+  o.error = undefined;
+  run(ctx, ctx.api.usage(o.days ?? 30), (m, d) => {
+    if (!current() || usageOverlay(m) !== o) return;
+    if (!d?.caps || typeof d.caps !== 'object' || !d.byBot || typeof d.byBot !== 'object') {
+      o.error = 'Usage unavailable. Press r to refresh.';
+      return;
+    }
+    o.data = d;
+    o.error = undefined;
+    if (o.selectedId) o.idx = Math.max(0, botRows(m, d).findIndex(x => x.id === o.selectedId));
+  }, (m, e) => { if (current() && usageOverlay(m) === o) o.error = errText(e); });
 }
 
-/** Per-bot rows, whatever shape the server uses (object keyed by id, or a list). */
-export function botRows(m: Model, d: Usage | null): { id: string; name: string; t: UsageTotals }[] {
+export function botRows(m: Model, d: Usage | null): { id: string; name: string; today?: BotTotals; month: BotTotals }[] {
   if (!d?.byBot) return [];
-  const list = Array.isArray(d.byBot) ? d.byBot.map((x) => ({ id: x.agentId, name: x.name, t: { tokens: x.tokens, usd: x.usd, calls: x.calls } })) : Object.entries(d.byBot).map(([id, v]) => ({ id, name: v.name, t: v }));
-  return list.map((x) => ({ id: x.id, name: x.name ?? agentById(m, x.id)?.name ?? 'a bot', t: x.t })).sort((a, b) => b.t.usd - a.t.usd || b.t.tokens - a.t.tokens);
+  const list = Array.isArray(d.byBot) ? d.byBot : Object.entries(d.byBot).map(([agentId, v]) => ({ ...v, agentId }));
+  return list.filter(x => typeof x?.agentId === 'string' && x.agentId.trim() && (!('month' in x) || x.month)).map(x => ({
+    id: x.agentId, name: x.name ?? agentById(m, x.agentId)?.name ?? 'a bot',
+    ...('month' in x ? { today: x.today, month: x.month } : { month: x }),
+  })).sort((a, b) => b.month.usd - a.month.usd || b.month.tokens - a.month.tokens);
 }
 
 export const fmtTokens = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k` : String(n ?? 0));
@@ -59,8 +105,12 @@ export function capsLine(c: CapSet | null | undefined): string {
 
 /** Edit one cap set (global, or one bot). Empty clears a cap. Only positive numbers are accepted. */
 export function editCaps(m: Model, ctx: Ctx, agentId: string | null) {
-  const d = usageOverlay(m)?.data;
-  const cur = (agentId ? d?.caps?.bots?.[agentId] : d?.caps?.global) ?? {};
+  const o = usageOverlay(m);
+  const available = () => m.conn.state === 'online' && m.features.usage && (!agentId || (!m.agentsStale && !!agentById(m, agentId)));
+  if (!o?.data?.caps || o.error || !available()) return toast(m, 'Load current caps before editing. Press r to refresh.', 'info');
+  const current = claim(o, 'edit');
+  const caps = (d: Usage) => (agentId ? d.caps.bots?.[agentId] : d.caps.global) ?? {};
+  const cur = caps(o.data);
   const f = (k: keyof CapSet, label: string, hint: string) => field(k, label, cur[k] ? String(cur[k]) : '', { hint, placeholder: 'none' });
   const who = agentId ? agentById(m, agentId)?.name ?? 'this bot' : 'every bot together';
   form(m, `Caps for ${who}`, [f('dailyTokens', 'Tokens per day', 'a number, empty = no cap'), f('monthlyTokens', 'Tokens per month', 'a number'), f('dailyUsd', 'US$ per day', 'e.g. 5'), f('monthlyUsd', 'US$ per month', 'e.g. 50')], (v) => {
@@ -75,8 +125,20 @@ export function editCaps(m: Model, ctx: Ctx, agentId: string | null) {
     }
     const empty = Object.values(set).every((x) => x === null);
     const body = agentId ? { bots: { [agentId]: empty ? null : set } } : { global: empty ? null : set };
-    m.overlays.pop();
-    run(ctx, ctx.api.setCaps(body), (m) => { toast(m, empty ? 'Cap removed.' : 'Caps saved.', 'ok'); refreshUsage(m, ctx); }, (m, e) => toast(m, e instanceof ApiError && e.status === 400 ? errText(e) : `Couldn't save: ${errText(e)}`, 'error'));
+    const save = () => {
+      if (m.overlays.at(-1) !== top || top?.kind !== 'form') return;
+      if (!current() || usageOverlay(m) !== o || !available() || !o.data || o.error
+        || Object.keys(set).some(k => cur[k as keyof CapSet] !== caps(o.data!)[k as keyof CapSet])) {
+        top.error = 'Caps changed. Close and reopen the form to review them.';
+        return;
+      }
+      submitForm(m, ctx, () => ctx.api.setCaps(body), (m) => {
+        toast(m, empty ? 'Cap removed.' : 'Caps saved.', 'ok');
+        refreshUsage(m, ctx);
+      });
+    };
+    if (empty) confirm(m, `Remove caps for ${who}?`, 'This removes every token and spending limit in this form.', save, true);
+    else save();
   }, 'save');
 }
 
@@ -85,11 +147,15 @@ export function usageKey(m: Model, o: UsageOverlay, k: Key, ctx: Ctx, close: () 
   if (k.id === 'escape' || k.id === 'q') return close();
   if (k.id === 'up' || k.id === 'k') { o.idx = Math.max(0, o.idx - 1); return; }
   if (k.id === 'down' || k.id === 'j') { o.idx = Math.min(Math.max(0, rows.length - 1), o.idx + 1); return; }
-  if (k.id === 'r') return refreshUsage(m, ctx);
+  if (k.id === 'r') {
+    if (!m.features.usage) loadPause(m, ctx);
+    return refreshUsage(m, ctx);
+  }
+  if (k.id === 'P') return togglePauseAll(m, ctx);
+  if (!o.data || o.error || !m.features.usage) return toast(m, 'Usage unavailable. Press r to refresh.');
   if (k.id === 'c') return editCaps(m, ctx, null);
   if (k.id === 'b' && rows[o.idx]) return editCaps(m, ctx, rows[o.idx].id);
   if (k.id === 'p' && rows[o.idx]) return togglePauseBot(m, ctx, rows[o.idx].id);
-  if (k.id === 'P') return togglePauseAll(m, ctx);
   if (k.id === 'm') { o.metric = o.metric === 'tokens' ? 'usd' : 'tokens'; return; }
   if (k.id === 'd') { o.days = o.days === 7 ? 30 : o.days === 30 || !o.days ? 90 : 7; return refreshUsage(m, ctx); }
   if (k.id === 'e') return openPrices(m, ctx);

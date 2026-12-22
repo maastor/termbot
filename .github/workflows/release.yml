@@ -12,15 +12,22 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  TERMBOT_NO_UPDATE_CHECK: '1'
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
+  acceptance:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      server_sha: ${{ steps.revisions.outputs.server_sha }}
+      version: ${{ steps.revisions.outputs.version }}
     steps:
       - name: Require SERVER_REPO_TOKEN
         env:
@@ -33,7 +40,10 @@ jobs:
         run: |
           if [ "$HAS" != true ]; then echo "::error::Add the RELEASE_SIGNING_KEY secret to sign the release manifest."; exit 1; fi
       - uses: actions/checkout@v4
-        with: { path: termbot }
+        with:
+          path: termbot
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Server source ref to bundle (server.compat.json)
         id: compat
         run: echo "ref=$(node -p "require('./termbot/server.compat.json').sourceRef")" >> "$GITHUB_OUTPUT"
@@ -43,85 +53,232 @@ jobs:
           ref: ${{ inputs.server_ref || steps.compat.outputs.ref }}
           token: ${{ secrets.SERVER_REPO_TOKEN }}
           path: maestro
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: oven-sh/setup-bun@v2
+      - name: Record the exact tested pair and require a matching tag
+        id: revisions
+        run: |
+          test "$(git -C termbot rev-parse HEAD)" = "$GITHUB_SHA"
+          SERVER_SHA="$(git -C maestro rev-parse HEAD)"
+          git -C termbot ls-files --error-unmatch .cursor/skills/verify-termbot/verify.ts test/e2e/operator-journey.ts test/harness/journey.ts >/dev/null
+          git -C maestro ls-files --error-unmatch .cursor/skills/verify-maestro/verify.ts >/dev/null
+          test ! -e maestro/.env
+          test ! -e maestro/dist
+          test ! -e termbot/dist
+          VERSION="$(node -p "require('./termbot/package.json').version")"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match termBot $VERSION"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "server_sha=$SERVER_SHA" >> "$GITHUB_OUTPUT"
+          echo "termBot $VERSION at $GITHUB_SHA with Maestro at $SERVER_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Build Maestro and require its application contracts
+        working-directory: maestro
+        run: |
+          npm ci >"$RUNNER_TEMP/maestro-install.log" 2>&1
+          test ! -e test-results/verify-maestro/build.json
+          ./node_modules/.bin/tsx .cursor/skills/verify-maestro/verify.ts build >"$RUNNER_TEMP/maestro-build.log" 2>&1
+          test -s test-results/verify-maestro/build.json
+          test -s dist/server/index.js
+          test -s dist/web/index.html
+          env -i HOME="$(mktemp -d)" PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" LLM_PROVIDER=mock MAESTRO_DISABLE_UPDATE_CHECK=1 \
+            npm run test:contracts -- test/operator.test.ts test/operator-actions.test.ts test/repository-tasks.test.ts test/repository-delivery.test.ts \
+            --reporter=json --outputFile="$RUNNER_TEMP/maestro.json" >"$RUNNER_TEMP/contracts.log" 2>&1
+          node ../termbot/scripts/release/check-tests.mjs maestro "$RUNNER_TEMP/maestro.json" >>"$RUNNER_TEMP/contracts.log" 2>&1
+      - name: Run required unit, integration and end-to-end suites
+        working-directory: termbot
+        env:
+          TERMBOT_SERVER_DIR: ${{ github.workspace }}/maestro
+        run: |
+          npm ci
+          npm run typecheck
+          npm test -- --reporter=json --outputFile="$RUNNER_TEMP/unit.json"
+          node scripts/release/check-tests.mjs unit "$RUNNER_TEMP/unit.json"
+          npm run test:integration -- --reporter=json --outputFile="$RUNNER_TEMP/server.json" >"$RUNNER_TEMP/integration.log" 2>&1
+          node scripts/release/check-tests.mjs server "$RUNNER_TEMP/server.json"
+      - name: Require the offline Web and PTY operator journey
+        working-directory: termbot
+        env:
+          TERMBOT_SERVER_REVISION: ${{ steps.revisions.outputs.server_sha }}
+          TERMBOT_SERVER_DIR: ${{ github.workspace }}/maestro
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/browsers
+        run: |
+          test ! -e .tmp/verify-termbot/build.json
+          ./node_modules/.bin/tsx .cursor/skills/verify-termbot/verify.ts build >"$RUNNER_TEMP/client-build.log" 2>&1
+          test -s .tmp/verify-termbot/build.json
+          ./node_modules/.bin/playwright-core install --no-shell chromium
+          chrome="$(node -p "require('playwright-core').chromium.executablePath()")"
+          test -x "$chrome"
+          test ! -e .tmp/operator-journey
+          env -i HOME="$(mktemp -d)" PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" \
+            CHROME_PATH="$chrome" TERMBOT_SERVER_DIR="$TERMBOT_SERVER_DIR" \
+            ./node_modules/.bin/tsx test/e2e/operator-journey.ts >"$RUNNER_TEMP/journey.log" 2>&1
+          grep -q '^PASS operator journey\. Evidence:' "$RUNNER_TEMP/journey.log"
+          test -s .tmp/operator-journey/run-*/stored.json
+          test -s .tmp/operator-journey/run-*/cleanup.json
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C "$TERMBOT_SERVER_DIR" rev-parse HEAD)" = "$TERMBOT_SERVER_REVISION"
+          git diff --quiet HEAD
+          git -C "$TERMBOT_SERVER_DIR" diff --quiet HEAD
+          test -z "$(git ls-files --others -- src bin test)"
+          test -z "$(git -C "$TERMBOT_SERVER_DIR" ls-files --others -- server desktop/src web test)"
+          echo 'Required contracts and offline operator journey passed.' >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: acceptance
+    runs-on: ubuntu-latest
+    env:
+      TERMBOT_SERVER_REVISION: ${{ needs.acceptance.outputs.server_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: termbot
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: maastor/maestro
+          ref: ${{ needs.acceptance.outputs.server_sha }}
+          token: ${{ secrets.SERVER_REPO_TOKEN }}
+          path: maestro
+          persist-credentials: false
+      - name: Require the tested revisions
+        run: |
+          test "$(git -C termbot rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C maestro rev-parse HEAD)" = "$TERMBOT_SERVER_REVISION"
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - uses: oven-sh/setup-bun@v2
       - name: Build the server (API + web UI)
         working-directory: maestro
-        run: npm ci && npm run build
+        run: |
+          test ! -e .env
+          { npm ci && npm run build; } >"$RUNNER_TEMP/maestro-build.log" 2>&1
       - name: Build termBot
         working-directory: termbot
         run: npm ci && npm run build
       - name: Compile binaries
         working-directory: termbot
-        run: bun scripts/build-binaries.ts --server ../maestro --out ../release
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C ../maestro rev-parse HEAD)" = "$TERMBOT_SERVER_REVISION"
+          git diff --quiet HEAD
+          git -C ../maestro diff --quiet HEAD
+          test -z "$(git ls-files --others -- src bin)"
+          test -z "$(git -C ../maestro ls-files --others -- server desktop/src web)"
+          bun scripts/build-binaries.ts --server ../maestro --out ../release >"$RUNNER_TEMP/compile.log" 2>&1
       - name: Sign and verify release manifest
         working-directory: termbot
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          VERSION: ${{ needs.acceptance.outputs.version }}
         run: |
-          case "$GITHUB_REF" in
-            refs/tags/v*) VERSION="${GITHUB_REF_NAME#v}" ;;
-            *) VERSION="$(node -p "require('./package.json').version")" ;;
-          esac
           node scripts/release/sign.mjs --dir ../release --product termbot --version "$VERSION" --commit "$GITHUB_SHA"
           node scripts/release/verify.mjs --dir ../release --product termbot --version "$VERSION"
       - uses: actions/upload-artifact@v4
         with:
           name: release
-          path: release/
+          path: |
+            release/termbot-*.tar.gz
+            release/termbot-*.zip
+            release/SHA256SUMS
+            release/manifest.json
+            release/manifest.json.sig
+          if-no-files-found: error
 
   verify:
-    needs: build
+    needs: [acceptance, build]
+    env:
+      VERSION: ${{ needs.acceptance.outputs.version }}
+      TERMBOT_SERVER_REVISION: ${{ needs.acceptance.outputs.server_sha }}
+      TERMBOT_REQUIRE_SIGNATURE: '1'
+      TERMBOT_NO_MODIFY_PATH: '1'
     strategy:
       fail-fast: false
       matrix:
         include:
           - { os: ubuntu-latest, target: linux-x64 }
           - { os: ubuntu-24.04-arm, target: linux-arm64 }
-          - { os: macos-14, target: darwin-arm64 }
-          - { os: macos-13, target: darwin-x64 }
+          - { os: macos-15, target: darwin-arm64 }
+          - { os: macos-15-intel, target: darwin-x64 }
           - { os: windows-latest, target: windows-x64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
       - uses: actions/download-artifact@v4
         with: { name: release, path: release }
-      - name: Install from the archive, start the server, uninstall (POSIX)
+      - name: Install, update a running server, roll back and uninstall (POSIX)
         if: runner.os != 'Windows'
         run: |
           export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME"
-          TERMBOT_REQUIRE_SIGNATURE=1 sh install.sh --from "release/termbot-${{ matrix.target }}.tar.gz"
+          export TERMBOT_ROOT="$HOME/.termbot"
+          sh install.sh --from "release/termbot-${{ matrix.target }}.tar.gz" --version "$VERSION"
           B="$HOME/.termbot/bin/termbot"
-          "$B" --version
+          test "$("$B" --version)" = "$VERSION"
+          node scripts/release/check-build.mjs "${{ matrix.target }}"
           TERMBOT_SERVER_PORT=7799 "$B" server start
           "$B" server status
           curl -fsS http://127.0.0.1:7799/api/health
-          "$B" doctor || true
+          "$B" doctor
+          "$B" update --from release --force
+          "$B" server status
+          "$B" update --rollback
+          "$B" server status
+          curl -fsS http://127.0.0.1:7799/api/health
+          sh install.sh --from release --version "$VERSION"
+          "$B" doctor
           sh install.sh --uninstall
           test ! -d "$HOME/.termbot"
-      - name: Install from the archive, start the server, uninstall (Windows)
+      - name: Parse installer in Windows PowerShell
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          [void][scriptblock]::Create((Get-Content -Raw -LiteralPath ./install.ps1))
+      - name: Install, update a running server, roll back and uninstall (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $env:TERMBOT_ROOT = Join-Path $env:RUNNER_TEMP 'tb'
-          $env:TERMBOT_REQUIRE_SIGNATURE = '1'
-          ./install.ps1 -From "release/termbot-windows-x64.zip"
+          ./install.ps1 -From "release/termbot-windows-x64.zip" -Version $env:VERSION
           $b = Join-Path $env:TERMBOT_ROOT 'bin\termbot.cmd'
-          & $b --version
+          $actual = & $b --version
+          if ($LASTEXITCODE -or $actual -ne $env:VERSION) { throw "Unexpected termBot version $actual" }
+          node scripts/release/check-build.mjs "${{ matrix.target }}"
+          if ($LASTEXITCODE) { exit 1 }
           $env:TERMBOT_SERVER_PORT = '7799'
           & $b server start; if ($LASTEXITCODE) { exit 1 }
+          Remove-Item Env:TERMBOT_SERVER_PORT
           & $b server status; if ($LASTEXITCODE) { exit 1 }
+          & $b doctor; if ($LASTEXITCODE) { exit 1 }
+          & $b update --from release --force; if ($LASTEXITCODE) { exit 1 }
+          & $b server status; if ($LASTEXITCODE) { exit 1 }
+          & $b update --rollback; if ($LASTEXITCODE) { exit 1 }
+          & $b server status; if ($LASTEXITCODE) { exit 1 }
+          ./install.ps1 -From release -Version $env:VERSION
+          & $b doctor; if ($LASTEXITCODE) { exit 1 }
           Invoke-WebRequest -UseBasicParsing http://127.0.0.1:7799/api/health | Out-Null
           ./install.ps1 -Uninstall
           if (Test-Path $env:TERMBOT_ROOT) { exit 1 }
 
   publish:
-    needs: verify
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [acceptance, build, verify]
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with: { name: release, path: release }
       - name: Create the GitHub release
@@ -130,5 +287,6 @@ jobs:
         run: |
           test -f release/manifest.json
           test -f release/manifest.json.sig
-          gh release create "$GITHUB_REF_NAME" --title "termBot $GITHUB_REF_NAME" --generate-notes \
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "termBot $GITHUB_REF_NAME" --generate-notes \
             release/termbot-*.tar.gz release/termbot-*.zip release/SHA256SUMS release/manifest.json release/manifest.json.sig install.sh install.ps1

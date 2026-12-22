@@ -6,6 +6,7 @@ import type { Model } from '../state/model.js';
 export const MIN_COLS = 50;
 export const MIN_ROWS = 14;
 export const WIDE = 100;
+export const MIN_ATTACH_WIDTH = 70;
 
 export interface Layout {
   tooSmall: boolean;
@@ -38,8 +39,8 @@ export function layout(m: Model): Layout {
     right = { x: rule + 1, y: body.y, w: body.w - lw - 1, h: body.h };
   }
   let attach: Rect | null = null, attachRule: number | null = null;
-  if (m.attachPane && right && right.w >= 80 && m.view === 'chat') {
-    const aw = Math.max(32, Math.round(right.w * 0.4));
+  if (m.attachPane && right && right.w >= MIN_ATTACH_WIDTH && m.openId && m.view === 'chat') {
+    const aw = Math.round(right.w * 0.4);
     attach = { x: right.x + right.w - aw, y: right.y, w: aw, h: right.h };
     attachRule = attach.x - 1;
     right = { ...right, w: right.w - aw - 1 };

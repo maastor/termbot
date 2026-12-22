@@ -13,7 +13,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 import zlib from 'node:zlib';
-import { rootDir, start as defaultStartServer, status as defaultServerStatus, stop as defaultStopServer } from '../server.js';
+import { loadConfig } from '../config.js';
+import { paths } from '../paths.js';
+import { rootDir } from '../server.js';
 import { VERSION } from '../version.js';
 import {
   checkForUpdate,
@@ -34,6 +36,11 @@ import {
   type TrustedKey,
 } from './core.js';
 import { RELEASE_KEYS } from './keys.js';
+import { readInstallRecord, type InstallRecord } from './install.js';
+import { acquireUpdateLock } from './state.js';
+import { activate, releaseRecord, type BinaryProbe, type ServerLifecycle } from './transaction.js';
+
+export { readInstallRecord, type InstallRecord, type ServerLifecycle };
 
 export const PRODUCT = 'termbot';
 export const DEFAULT_REPO = 'maastor/termbot';
@@ -46,23 +53,6 @@ export interface PlatformTarget {
   arch: TargetArch;
   asset: string;
   exe: string;
-}
-
-export interface InstallRecord {
-  version: string;
-  kind: string;
-  installedAt?: string;
-  channel?: Channel;
-  os?: string;
-  arch?: string;
-  appDir?: string;
-  server?: { version?: string; ref?: string };
-}
-
-export interface ServerLifecycle {
-  status(env: NodeJS.ProcessEnv): Promise<{ running: boolean }>;
-  stop(env: NodeJS.ProcessEnv): Promise<boolean>;
-  start(env: NodeJS.ProcessEnv): Promise<string>;
 }
 
 export interface DarwinPostInstallPaths {
@@ -88,6 +78,8 @@ export interface RunUpdateOpts {
   platform?: NodeJS.Platform;
   arch?: string;
   server?: ServerLifecycle;
+  probe?: BinaryProbe;
+  expectedInstall?: { version: string; installedAt: string };
   onDarwinPostInstall?: DarwinPostInstallHook;
   say?: (line: string) => void;
 }
@@ -121,38 +113,6 @@ export function platformTarget(
   const ext = osName === 'windows' ? 'zip' : 'tar.gz';
   const exe = osName === 'windows' ? '.exe' : '';
   return { os: osName, arch: archName, asset: `termbot-${osName}-${archName}.${ext}`, exe };
-}
-
-function readJson(file: string): unknown {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
-export function readInstallRecord(dir: string): InstallRecord | null {
-  const raw = readJson(path.join(dir, 'install.json'));
-  if (!raw || typeof raw !== 'object') return null;
-  const r = raw as Record<string, unknown>;
-  if (typeof r.kind !== 'string') return null;
-  return {
-    version: typeof r.version === 'string' ? r.version : '0.0.0',
-    kind: r.kind,
-    installedAt: typeof r.installedAt === 'string' ? r.installedAt : undefined,
-    channel: isChannel(r.channel) ? r.channel : undefined,
-    os: typeof r.os === 'string' ? r.os : undefined,
-    arch: typeof r.arch === 'string' ? r.arch : undefined,
-    appDir: typeof r.appDir === 'string' && r.appDir.trim() ? r.appDir.trim() : undefined,
-    server: r.server && typeof r.server === 'object' ? (r.server as { version?: string; ref?: string }) : undefined,
-  };
-}
-
-function writeJsonAtomic(file: string, value: unknown): void {
-  const tmp = `${file}.tmp-${process.pid}`;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', 'utf8');
-  fs.renameSync(tmp, file);
 }
 
 export function trustedKeys(env: NodeJS.ProcessEnv = process.env): TrustedKey[] {
@@ -568,30 +528,6 @@ export function defaultDarwinPostInstall(
   }
 }
 
-function posixQuote(s: string): string {
-  return `'${s.replace(/'/g, `'\\''`)}'`;
-}
-
-export function writeShim(root: string, target: PlatformTarget, appRel = 'app'): void {
-  const binDir = path.join(root, 'bin');
-  fs.mkdirSync(binDir, { recursive: true });
-  if (target.os === 'windows') {
-    const dest = path.join(binDir, 'termbot.cmd');
-    const tmp = `${dest}.new-${process.pid}`;
-    const winApp = appRel.replace(/\//g, '\\');
-    const body = `@echo off\r\nrem termBot launcher (installer)\r\nset "TERMBOT_ROOT=${root}"\r\n"${root}\\${winApp}\\bin\\termbot.exe" %*\r\n`;
-    fs.writeFileSync(tmp, body, 'ascii');
-    fs.renameSync(tmp, dest);
-    return;
-  }
-  const dest = path.join(binDir, 'termbot');
-  const tmp = `${dest}.new-${process.pid}`;
-  const binPath = path.join(root, appRel, 'bin', 'termbot');
-  const body = `#!/bin/sh\n# termBot launcher # added by the termBot installer\nexport TERMBOT_ROOT=${posixQuote(root)}\nexec ${posixQuote(binPath)} "$@"\n`;
-  fs.writeFileSync(tmp, body, { mode: 0o755 });
-  fs.renameSync(tmp, dest);
-}
-
 export function sweepStaleWindowsApps(root: string, keepRels: Set<string>): void {
   try {
     for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
@@ -608,27 +544,11 @@ export function sweepStaleWindowsApps(root: string, keepRels: Set<string>): void
   }
 }
 
-export function readServerVersion(serverDir: string): string {
-  const pkg = readJson(path.join(serverDir, 'package.json'));
-  return pkg && typeof pkg === 'object' && typeof (pkg as Record<string, unknown>).version === 'string'
-    ? ((pkg as Record<string, unknown>).version as string)
-    : '';
-}
-
-export function replaceDirAtomic(src: string, dest: string): void {
-  const old = `${dest}.old-${process.pid}`;
-  fs.rmSync(old, { recursive: true, force: true });
-  if (fs.existsSync(dest)) fs.renameSync(dest, old);
-  fs.renameSync(src, dest);
-  fs.rmSync(old, { recursive: true, force: true });
-}
-
-function resolveChannel(opt: Channel | undefined, env: NodeJS.ProcessEnv, install: InstallRecord | null): Channel {
+export function resolveChannel(opt: Channel | undefined, env: NodeJS.ProcessEnv): Channel {
   if (opt) return opt;
   const fromEnv = env.TERMBOT_UPDATE_CHANNEL?.trim();
   if (isChannel(fromEnv)) return fromEnv;
-  if (install?.channel) return install.channel;
-  return 'stable';
+  return loadConfig(paths(env).config).config.updateChannel;
 }
 
 export function resolveExtractedRoot(extractDir: string, exe: string): string {
@@ -641,12 +561,6 @@ export function resolveExtractedRoot(extractDir: string, exe: string): string {
   throw new UpdateError(`Release archive does not contain bin/termbot${exe}.`, 'manifest');
 }
 
-const DEFAULT_SERVER: ServerLifecycle = {
-  status: defaultServerStatus,
-  stop: defaultStopServer,
-  start: defaultStartServer,
-};
-
 /**
  * Executes `termbot update` (check, signed install from feed or `--from`, or `--rollback`).
  * Throws `UpdateError` with a clear message and error code on failure.
@@ -654,14 +568,29 @@ const DEFAULT_SERVER: ServerLifecycle = {
 export async function runUpdate(o: RunUpdateOpts = {}): Promise<RunUpdateResult> {
   const env = o.env ?? process.env;
   const root = o.root ? path.resolve(o.root) : rootDir(env);
+  const lock = acquireUpdateLock(root);
+  if (!lock) throw new UpdateError('Another install or update is in progress (update.lock).', 'io');
+  try {
+    return await runLockedUpdate(o, env, root);
+  } catch (e) {
+    if (e instanceof UpdateError) throw e;
+    throw new UpdateError((e as Error).message, 'io');
+  } finally {
+    lock.release();
+  }
+}
+
+async function runLockedUpdate(o: RunUpdateOpts, env: NodeJS.ProcessEnv, root: string): Promise<RunUpdateResult> {
   const effectiveEnv: NodeJS.ProcessEnv = { ...env, TERMBOT_ROOT: root };
   const say = o.say ?? (() => {});
-  const server = o.server ?? DEFAULT_SERVER;
   const darwinHook = o.onDarwinPostInstall ?? defaultDarwinPostInstall;
   const target = platformTarget(o.platform, o.arch);
   const install = readInstallRecord(root);
-  const channel = resolveChannel(o.channel, effectiveEnv, install);
+  const channel = resolveChannel(o.channel, effectiveEnv);
   const current = install?.version || VERSION;
+  if (o.expectedInstall && (current !== o.expectedInstall.version || install?.installedAt !== o.expectedInstall.installedAt)) {
+    throw new UpdateError('The active installation changed since the update. Refusing to overwrite it.', 'io');
+  }
 
   // Validate install kind when mutating (install or rollback)
   const ensureBinaryInstall = (): InstallRecord => {
@@ -684,85 +613,10 @@ export async function runUpdate(o: RunUpdateOpts = {}): Promise<RunUpdateResult>
   if (o.rollback) {
     const curInstall = ensureBinaryInstall();
     const prevDir = path.join(root, 'previous');
-    const prevApp = path.join(prevDir, 'app');
-    const prevServer = path.join(prevDir, 'server');
-    const curServer = path.join(root, 'server');
-    const curInstallFile = path.join(root, 'install.json');
-    const prevInstallFile = path.join(prevDir, 'install.json');
     const prevInstall = readInstallRecord(prevDir);
-
-    if (target.os === 'windows') {
-      // Windows NTFS: switch bin/termbot.cmd back to the previous versioned app dir without renaming the running exe's parent dir.
-      const prevAppRel = prevInstall ? resolveAppRel(prevInstall) : null;
-      const targetExe = prevAppRel ? path.join(root, prevAppRel, 'bin', 'termbot.exe') : '';
-      if (!prevInstall || !prevAppRel || !fs.existsSync(targetExe)) {
-        throw new UpdateError('There is no previous version to roll back to.', 'none');
-      }
-
-      const wasRunning = (await server.status(effectiveEnv)).running;
-      if (wasRunning) {
-        say('› Stopping bundled Maestro server');
-        await server.stop(effectiveEnv);
-      }
-
-      const hasPrevServer = fs.existsSync(prevServer);
-      const swapDir = path.join(root, `.rollback-swap-${process.pid}-${Date.now()}`);
-      const swapServer = path.join(swapDir, 'server');
-      let liveSwapped = false;
-      try {
-        if (hasPrevServer) {
-          fs.mkdirSync(swapDir, { recursive: true });
-          if (fs.existsSync(curServer)) fs.renameSync(curServer, swapServer);
-          fs.renameSync(prevServer, curServer);
-          liveSwapped = true;
-          if (fs.existsSync(swapServer)) fs.renameSync(swapServer, prevServer);
-        }
-        writeShim(root, target, prevAppRel);
-        const curAppRel = resolveAppRel(curInstall);
-        writeJsonAtomic(prevInstallFile, { ...curInstall, appDir: curAppRel });
-        writeJsonAtomic(curInstallFile, { ...prevInstall, appDir: prevAppRel });
-      } catch (e) {
-        if (!liveSwapped && hasPrevServer) {
-          if (fs.existsSync(curServer) && !fs.existsSync(prevServer) && fs.existsSync(swapServer)) {
-            try { fs.renameSync(curServer, prevServer); } catch { /* best effort */ }
-          }
-          if (!fs.existsSync(curServer) && fs.existsSync(swapServer)) {
-            try { fs.renameSync(swapServer, curServer); } catch { /* best effort */ }
-          }
-        }
-        throw new UpdateError(`Rollback failed: ${(e as Error).message}`, 'io');
-      } finally {
-        const stranded = hasPrevServer && !fs.existsSync(curServer) && fs.existsSync(swapServer);
-        if (!stranded) fs.rmSync(swapDir, { recursive: true, force: true });
-      }
-
-      let restarted = false;
-      if (wasRunning) {
-        say('› Restarting bundled Maestro server');
-        try {
-          await server.start(effectiveEnv);
-          restarted = true;
-        } catch (e) {
-          throw new UpdateError(
-            `Rolled back termBot to ${prevInstall.version}, but failed to restart the bundled server: ${(e as Error).message}. Run 'termbot server logs' to inspect.`,
-            'io',
-          );
-        }
-      }
-
-      return {
-        changed: true,
-        available: false,
-        from: current,
-        to: prevInstall.version,
-        channel,
-        restarted,
-        rollback: true,
-        message: `Rolled back termBot to ${prevInstall.version} (was ${current}).${restarted ? ' Bundled server restarted.' : ''}`,
-      };
-    }
-
-    if (!fs.existsSync(prevApp) || !prevInstall) {
+    const prevApp = target.os === 'windows' ? path.join(root, resolveAppRel(prevInstall)) : path.join(prevDir, 'app');
+    const prevServer = path.join(prevDir, 'server');
+    if (!fs.existsSync(prevApp) || prevInstall?.kind !== 'binary') {
       throw new UpdateError('There is no previous version to roll back to.', 'none');
     }
 
@@ -782,77 +636,10 @@ export async function runUpdate(o: RunUpdateOpts = {}): Promise<RunUpdateResult>
       );
     }
 
-    const wasRunning = (await server.status(effectiveEnv)).running;
-    if (wasRunning) {
-      say('› Stopping bundled Maestro server');
-      await server.stop(effectiveEnv);
-    }
-
-    const swapDir = path.join(root, `.rollback-swap-${process.pid}-${Date.now()}`);
-    const curApp = path.join(root, 'app');
-    const swapApp = path.join(swapDir, 'app');
-    const swapServer = path.join(swapDir, 'server');
-    const swapInstall = path.join(swapDir, 'install.json');
-    const hasPrevServer = fs.existsSync(prevServer);
-
-    let liveSwapped = false;
-    try {
-      fs.mkdirSync(swapDir, { recursive: true });
-      // Phase 1: move current live files aside into swapDir
-      if (fs.existsSync(curApp)) fs.renameSync(curApp, swapApp);
-      if (hasPrevServer && fs.existsSync(curServer)) fs.renameSync(curServer, swapServer);
-      if (fs.existsSync(curInstallFile)) fs.renameSync(curInstallFile, swapInstall);
-
-      // Phase 2: complete ALL renames into curApp / curServer / curInstallFile first
-      fs.renameSync(prevApp, curApp);
-      if (hasPrevServer) fs.renameSync(prevServer, curServer);
-      fs.renameSync(prevInstallFile, curInstallFile);
-      liveSwapped = true;
-
-      // Phase 3: move swapDir/* into previous/ ONLY after all live swaps succeed
-      if (fs.existsSync(swapApp)) fs.renameSync(swapApp, prevApp);
-      if (hasPrevServer && fs.existsSync(swapServer)) fs.renameSync(swapServer, prevServer);
-      if (fs.existsSync(swapInstall)) fs.renameSync(swapInstall, prevInstallFile);
-    } catch (e) {
-      if (!liveSwapped) {
-        const pairs: Array<[string, string, string]> = [
-          [curInstallFile, prevInstallFile, swapInstall],
-          ...(hasPrevServer ? [[curServer, prevServer, swapServer] as [string, string, string]] : []),
-          [curApp, prevApp, swapApp],
-        ];
-        for (const [cur, prev, swp] of pairs) {
-          if (fs.existsSync(cur) && !fs.existsSync(prev) && fs.existsSync(swp)) {
-            try { fs.renameSync(cur, prev); } catch { /* best effort */ }
-          }
-          if (!fs.existsSync(cur) && fs.existsSync(swp)) {
-            try { fs.renameSync(swp, cur); } catch { /* best effort */ }
-          }
-        }
-      }
-      throw new UpdateError(`Rollback failed: ${(e as Error).message}`, 'io');
-    } finally {
-      const hasStranded =
-        (!fs.existsSync(curApp) && fs.existsSync(swapApp)) ||
-        (hasPrevServer && !fs.existsSync(curServer) && fs.existsSync(swapServer)) ||
-        (!fs.existsSync(curInstallFile) && fs.existsSync(swapInstall));
-      if (!hasStranded) fs.rmSync(swapDir, { recursive: true, force: true });
-    }
-
-    writeShim(root, target);
-
-    let restarted = false;
-    if (wasRunning) {
-      say('› Restarting bundled Maestro server');
-      try {
-        await server.start(effectiveEnv);
-        restarted = true;
-      } catch (e) {
-        throw new UpdateError(
-          `Rolled back termBot to ${prevInstall.version}, but failed to restart the bundled server: ${(e as Error).message}. Run 'termbot server logs' to inspect.`,
-          'io',
-        );
-      }
-    }
+    const { restarted } = await activate({
+      root, env, target, install: curInstall, stage: prevDir, next: prevInstall,
+      rollback: true, now: Date.now(), server: o.server, probe: o.probe, say,
+    });
 
     return {
       changed: true,
@@ -988,10 +775,7 @@ export async function runUpdate(o: RunUpdateOpts = {}): Promise<RunUpdateResult>
 
     // ---- unpack into staging on the same filesystem as root ----
     const staging = path.join(root, `.update-staging-${process.pid}-${Date.now()}`);
-    const prevStage = path.join(root, `.previous-staging-${process.pid}-${Date.now()}`);
-    const curApp = path.join(root, 'app');
-    const curServer = path.join(root, 'server');
-    const curInstallFile = path.join(root, 'install.json');
+    const currentInstall = ensureBinaryInstall();
 
     try {
       say('› Unpacking verified archive');
@@ -1001,8 +785,7 @@ export async function runUpdate(o: RunUpdateOpts = {}): Promise<RunUpdateResult>
 
       const stagedServerSrc = path.join(top, 'server');
       const hasArchiveServer = fs.existsSync(stagedServerSrc) && fs.statSync(stagedServerSrc).isDirectory();
-      const shouldUpdateServer =
-        hasArchiveServer && (fs.existsSync(curServer) || Boolean(install?.server?.version || install?.server?.ref));
+      const shouldUpdateServer = !currentInstall.noServer;
 
       const stageServer = path.join(staging, 'server');
       if (hasArchiveServer) {
@@ -1036,145 +819,13 @@ export async function runUpdate(o: RunUpdateOpts = {}): Promise<RunUpdateResult>
         );
       }
 
-      // Stop bundled server if running before swapping binaries.
-      const wasRunning = (await server.status(effectiveEnv)).running;
-      if (wasRunning) {
-        say('› Stopping bundled Maestro server');
-        await server.stop(effectiveEnv);
-      }
-
-      let activeAppRel = 'app';
+      const now = Date.now();
+      const next = releaseRecord(staging, target, manifest.version, channel, !shouldUpdateServer, now);
+      const { restarted } = await activate({
+        root, env, target, install: currentInstall, stage: staging, next, now, server: o.server, probe: o.probe, say,
+      });
       if (target.os === 'windows') {
-        // Windows NTFS cannot rename a directory holding the running termbot.exe.
-        // Stage into a versioned app-<version> dir and atomically repoint bin/termbot.cmd.
-        const prevAppRel = resolveAppRel(install);
-        const safeVer = manifest.version.replace(/[^0-9A-Za-z._-]/g, '_');
-        let nextAppRel = `app-${safeVer}`;
-        if (nextAppRel === prevAppRel || fs.existsSync(path.join(root, nextAppRel))) {
-          nextAppRel = `app-${safeVer}-${Date.now()}`;
-        }
-        activeAppRel = nextAppRel;
-        const nextAppAbs = path.join(root, nextAppRel);
-
-        fs.mkdirSync(prevStage, { recursive: true });
-        let serverMovedOut = false;
-        let serverMovedIn = false;
-        let appMovedIn = false;
-
-        try {
-          fs.renameSync(stageApp, nextAppAbs);
-          appMovedIn = true;
-          if (shouldUpdateServer && fs.existsSync(curServer)) {
-            fs.renameSync(curServer, path.join(prevStage, 'server'));
-            serverMovedOut = true;
-          }
-          if (shouldUpdateServer) {
-            fs.renameSync(stageServer, curServer);
-            serverMovedIn = true;
-          }
-          if (install) {
-            writeJsonAtomic(path.join(prevStage, 'install.json'), { ...install, appDir: prevAppRel });
-          } else if (fs.existsSync(curInstallFile)) {
-            fs.copyFileSync(curInstallFile, path.join(prevStage, 'install.json'));
-          }
-        } catch (e) {
-          if (serverMovedIn) fs.rmSync(curServer, { recursive: true, force: true });
-          if (serverMovedOut && fs.existsSync(path.join(prevStage, 'server'))) {
-            try { fs.renameSync(path.join(prevStage, 'server'), curServer); } catch { /* best effort */ }
-          }
-          if (appMovedIn) fs.rmSync(nextAppAbs, { recursive: true, force: true });
-          throw new UpdateError(`Failed to swap updated files into ${root}: ${(e as Error).message}`, 'io');
-        }
-
-        replaceDirAtomic(prevStage, path.join(root, 'previous'));
-        writeShim(root, target, activeAppRel);
-        const serverVer = fs.existsSync(curServer) ? readServerVersion(curServer) : '';
-        const nextRecord: InstallRecord = {
-          version: manifest.version,
-          kind: 'binary',
-          channel,
-          installedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-          os: target.os,
-          arch: target.arch,
-          appDir: activeAppRel,
-          server: shouldUpdateServer
-            ? { version: serverVer, ref: `release ${target.asset}` }
-            : (install?.server ?? { version: serverVer, ref: '' }),
-        };
-        writeJsonAtomic(curInstallFile, nextRecord);
-        sweepStaleWindowsApps(root, new Set([activeAppRel, prevAppRel]));
-      } else {
-        // POSIX: back up existing app, server, and install.json, then swap new dirs in atomically.
-        fs.mkdirSync(prevStage, { recursive: true });
-        let appMovedOut = false;
-        let serverMovedOut = false;
-        let appMovedIn = false;
-        let serverMovedIn = false;
-
-        try {
-          if (fs.existsSync(curApp)) {
-            fs.renameSync(curApp, path.join(prevStage, 'app'));
-            appMovedOut = true;
-          }
-          if (shouldUpdateServer && fs.existsSync(curServer)) {
-            fs.renameSync(curServer, path.join(prevStage, 'server'));
-            serverMovedOut = true;
-          }
-          if (fs.existsSync(curInstallFile)) {
-            fs.copyFileSync(curInstallFile, path.join(prevStage, 'install.json'));
-          }
-
-          fs.renameSync(stageApp, curApp);
-          appMovedIn = true;
-          if (shouldUpdateServer) {
-            fs.renameSync(stageServer, curServer);
-            serverMovedIn = true;
-          }
-        } catch (e) {
-          // Restore prior state on swap failure
-          if (appMovedIn) fs.rmSync(curApp, { recursive: true, force: true });
-          if (appMovedOut && fs.existsSync(path.join(prevStage, 'app'))) {
-            try { fs.renameSync(path.join(prevStage, 'app'), curApp); } catch { /* best effort */ }
-          }
-          if (serverMovedIn) fs.rmSync(curServer, { recursive: true, force: true });
-          if (serverMovedOut && fs.existsSync(path.join(prevStage, 'server'))) {
-            try { fs.renameSync(path.join(prevStage, 'server'), curServer); } catch { /* best effort */ }
-          }
-          throw new UpdateError(`Failed to swap updated files into ${root}: ${(e as Error).message}`, 'io');
-        }
-
-        // Publish backup as ~/.termbot/previous
-        replaceDirAtomic(prevStage, path.join(root, 'previous'));
-
-        // Refresh launcher shim and install.json
-        writeShim(root, target);
-        const serverVer = fs.existsSync(curServer) ? readServerVersion(curServer) : '';
-        const nextRecord: InstallRecord = {
-          version: manifest.version,
-          kind: 'binary',
-          channel,
-          installedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-          os: target.os,
-          arch: target.arch,
-          server: shouldUpdateServer
-            ? { version: serverVer, ref: `release ${target.asset}` }
-            : (install?.server ?? { version: serverVer, ref: '' }),
-        };
-        writeJsonAtomic(curInstallFile, nextRecord);
-      }
-
-      let restarted = false;
-      if (wasRunning) {
-        say('› Restarting bundled Maestro server');
-        try {
-          await server.start(effectiveEnv);
-          restarted = true;
-        } catch (e) {
-          throw new UpdateError(
-            `Updated termBot to ${manifest.version}, but failed to restart the bundled server: ${(e as Error).message}. Run 'termbot update --rollback' to restore ${current} or 'termbot server logs' to inspect.`,
-            'io',
-          );
-        }
+        sweepStaleWindowsApps(root, new Set([resolveAppRel(next), resolveAppRel(currentInstall)]));
       }
 
       return {
@@ -1188,7 +839,6 @@ export async function runUpdate(o: RunUpdateOpts = {}): Promise<RunUpdateResult>
       };
     } finally {
       fs.rmSync(staging, { recursive: true, force: true });
-      fs.rmSync(prevStage, { recursive: true, force: true });
     }
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });

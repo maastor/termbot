@@ -1,7 +1,7 @@
 /**
  * Real-server PTY E2E for Phase 2 Slice 4 against maestro@732ae58:
  * - Backups: schedule config, immediate on-disk backup, download, dry-run + confirmed restore, delete
- * - Computers (text-only): toggle enabled, create SSH computer, edit (blank secret), assign to bot, delete
+ * - Computers: enable, add a loopback Cua connection, confirm a target, return to host, delete
  * - Channels (Telegram, disabled so zero live Telegram API calls): create with masked token (zero leak),
  *   add/toggle/trust chat, delete
  */
@@ -22,6 +22,7 @@ run('e2e: phase2 slice 4 (backups, computers, channels)', () => {
   let id = '';
   let mockTg: http.Server | null = null;
   let mockTgUrl = '';
+  const cuaRequests: string[] = [];
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-p2-s4-'));
 
   const api = <T>(method: string, route: string, body?: unknown) => L.api<T>(method, route, body);
@@ -35,6 +36,12 @@ run('e2e: phase2 slice 4 (backups, computers, channels)', () => {
   beforeAll(async () => {
     mockTg = http.createServer((req, res) => {
       res.setHeader('content-type', 'application/json');
+      if (req.url?.startsWith('/cua/')) {
+        cuaRequests.push(`${req.method} ${req.url}`);
+        if (req.method !== 'GET' || req.url !== '/cua/status') res.statusCode = 404;
+        res.end(JSON.stringify({ os_type: 'linux' }));
+        return;
+      }
       if (req.url?.includes('/getMe')) {
         res.end(JSON.stringify({ ok: true, result: { id: 4242, is_bot: true, first_name: 'OpsTg', username: 'ops_tg_bot' } }));
         return;
@@ -47,7 +54,7 @@ run('e2e: phase2 slice 4 (backups, computers, channels)', () => {
 
     L = await launch({
       agents: [{ name: 'Atlas', avatar: '🧭', title: 'Infra bot' }],
-      serverEnv: { TELEGRAM_API_BASE: mockTgUrl },
+      serverEnv: { TELEGRAM_API_BASE: mockTgUrl, LLM_PROVIDER: 'mock' },
       pty: { cols: 120, rows: 36 },
     });
     p = L.pty;
@@ -118,7 +125,10 @@ run('e2e: phase2 slice 4 (backups, computers, channels)', () => {
     await p.keys(KEYS.esc);
   });
 
-  it('computers: toggles enabled, creates SSH computer, assigns to bot, deletes', async () => {
+  it('computers: confirms a loopback Cua target, returns to host, then deletes', async () => {
+    const url = `${mockTgUrl}/cua`;
+    const assignments = () => api<Record<string, string>>('GET', '/api/agents-computers');
+    expect(await api('GET', '/api/health')).toMatchObject({ provider: 'mock' });
     await openPalette('Computers (sandboxed');
     await p.waitFor('Computers (text-only)');
     await p.waitFor('Computers feature: disabled');
@@ -127,33 +137,53 @@ run('e2e: phase2 slice 4 (backups, computers, channels)', () => {
     await p.keys(KEYS.enter);
     await p.waitFor('Computers enabled.', 10_000);
 
-    // Create SSH computer (n -> pick SSH)
     await p.keys('n');
     await p.waitFor('New computer backend');
-    await p.keys(KEYS.down, KEYS.enter); // SSH
-    await p.waitFor('New ssh computer');
+    await p.keys(KEYS.down, KEYS.down, KEYS.enter);
+    await p.waitFor('New cua computer');
     await p.type('lab-box');
     await p.keys(KEYS.tab);
-    await p.type('10.20.30.40');
-    await p.keys(KEYS.tab);
-    await p.type('ubuntu');
+    await p.type(url);
     await p.keys(KEYS.enter);
     await p.waitFor('Added computer lab-box.', 10_000);
-    await p.waitFor('lab-box');
+    await p.waitFor('Cua server · running');
+    const { computers } = await api<{ computers: { id: string }[] }>('GET', '/api/computers');
+    expect(computers).toMatchObject([{
+      name: 'lab-box', backend: 'cua', config: { url, lumeVm: '' }, managesLifecycle: false,
+      status: { state: 'running', ref: url }, agents: [],
+    }]);
+    const box = computers[0].id;
 
     // Assign to open bot Atlas (a -> down to lab-box -> enter)
     await p.keys('a');
     await p.waitFor('Assign computer to Atlas');
     await p.keys(KEYS.down, KEYS.enter);
-    await p.waitFor('Assigned computer to Atlas.', 10_000);
-    const assigns = await api<Record<string, string>>('GET', '/api/agents-computers');
-    expect(assigns[id]).toBeTruthy();
+    await p.waitFor('Change target for Atlas?');
+    expect(await assignments()).toEqual({});
+    const probes = cuaRequests.length;
+    await p.keys('y');
+    await p.waitFor('Atlas: lab-box', 10_000);
+    expect(await assignments()).toEqual({ [id]: box });
+    expect(cuaRequests.length).toBeGreaterThan(probes);
+
+    await p.keys(KEYS.enter);
+    await p.waitFor('disabled · blocked');
+    expect(await assignments()).toEqual({ [id]: box });
+    await p.keys('a');
+    await p.waitFor('Assign computer to Atlas');
+    await p.keys(KEYS.up, KEYS.enter);
+    await p.waitFor('Change target for Atlas?');
+    await p.keys('y');
+    await p.waitFor('Atlas: This machine', 10_000);
+    expect(await assignments()).toEqual({});
 
     // Delete computer
     await p.keys(KEYS.down, 'd');
     await p.waitFor('Delete computer lab-box?');
     await p.keys('y');
     await p.waitFor('Deleted lab-box.', 10_000);
+    expect(await api('GET', '/api/computers')).toMatchObject({ enabled: false, computers: [], assignments: {} });
+    expect(new Set(cuaRequests)).toEqual(new Set(['GET /cua/status']));
     await p.keys(KEYS.esc);
   });
 

@@ -10,13 +10,16 @@ import { DEFAULT_CONFIG, loadConfig, saveConfig, type AutoUpdateMode, type Confi
 import { DEFAULT_URL, discover, isMaestroHealth } from './discover.js';
 import { Logger } from './log.js';
 import { migrateLegacyDirs, paths } from './paths.js';
+import type { Model } from './state/model.js';
 import { detectCaps, type Caps } from './term/caps.js';
 import { VERSION } from './version.js';
 import { bundledInstalled, rootDir, serverPaths, start as startServer, status as serverStatus, stop as stopServer, tail } from './server.js';
 import { isChannel, UpdateError, type Channel } from './update/core.js';
-import { applyStagedUpdate } from './update/apply.js';
+import { applyStagedUpdate, type ApplyStagedResult } from './update/apply.js';
+import { readInstallRecord } from './update/install.js';
 import { detectInstallKind, resolveUpdatePolicy } from './update/policy.js';
 import { runUpdate } from './update/service.js';
+import { ActivationError } from './update/transaction.js';
 
 export const HELP = `termBot ${VERSION} — terminal client for Maestro
 
@@ -39,8 +42,8 @@ Options
       --no-mouse         don't capture the mouse (lets the terminal select text)
       --notify[=mode]    notify on replies/approvals when you're elsewhere: bell, osc, all (default all)
       --no-links         don't emit OSC 8 hyperlinks
-      --no-update-check  don't check for a newer release
-      --no-auto-update   don't download or apply updates automatically this run
+      --no-update-check  disable background update checks, downloads and installation this run
+      --no-auto-update   same as --no-update-check
       --config <file>    use this config file
       --log-level <lvl>  error, warn, info (default) or debug
   -h, --help             show this help
@@ -54,7 +57,7 @@ Environment
   TERMBOT_SERVER_PORT    port for the bundled server (default: first free of 7777–7787)
   TERMBOT_NO_AUTOSTART=1 same as --no-autostart
   TERMBOT_NO_UPDATE_CHECK=1, CI   disable the update check
-  TERMBOT_AUTO_UPDATE    apply, notify, or off (0/off disables auto-update)
+  TERMBOT_AUTO_UPDATE    notify (default for installs), apply (binary only), or off (Git default)
   TERMBOT_UPDATE_REPO    GitHub repo for updates (default maastor/termbot)
   TERMBOT_UPDATE_URL     static mirror URL instead of GitHub Releases
   TERMBOT_UPDATE_CHANNEL default update channel: stable (default) or latest
@@ -79,7 +82,8 @@ Usage
 Options
       --check                  check for a newer release without installing
       --channel <name>         stable (default) or latest (includes prereleases)
-      --auto <mode>            set background auto-update mode: apply, notify, or off
+      --auto <mode>            save background mode: notify (install default), off (Git default),
+                               or apply (binary only: stage in background, install on next launch)
       --version <tag>          install a specific release version/tag
       --force                  allow reinstalling or downgrading
       --rollback               restore the previous installed version
@@ -214,7 +218,7 @@ export function parse(argv: string[], env: NodeJS.ProcessEnv = process.env): Par
 
 export class UsageError extends Error {}
 
-export async function doctor(p: Parsed, out: (s: string) => void = (s) => process.stdout.write(s + '\n')): Promise<number> {
+export async function doctor(p: Parsed, out: (s: string) => void = (s) => process.stdout.write(s + '\n'), env: NodeJS.ProcessEnv = process.env): Promise<number> {
   let fail = 0, warn = 0;
   const line = (status: 'ok' | 'warn' | 'fail', name: string, detail: string, fix?: string) => {
     if (status === 'fail') fail++; if (status === 'warn') warn++;
@@ -226,32 +230,35 @@ export async function doctor(p: Parsed, out: (s: string) => void = (s) => proces
   if (bun) line('ok', 'runtime', `self-contained binary (Bun ${bun}); no Node.js needed`);
   else line(major >= 22 ? 'ok' : 'fail', 'node', `v${process.versions.node}`, major >= 22 ? undefined : 'Install Node.js 22.13 or newer.');
   const tty = process.stdout.isTTY;
-  line(tty ? 'ok' : 'warn', 'terminal', tty ? `${process.stdout.columns}×${process.stdout.rows}, TERM=${process.env.TERM ?? '(unset)'}` : 'stdout is not a terminal (fine for this check)');
+  line(tty ? 'ok' : 'warn', 'terminal', tty ? `${process.stdout.columns}×${process.stdout.rows}, TERM=${env.TERM ?? '(unset)'}` : 'stdout is not a terminal (fine for this check)');
   const c = p.caps;
   line(c.color ? 'ok' : 'warn', 'colour', c.color === 24 ? 'truecolor' : c.color === 256 ? '256 colours' : c.color === 16 ? '16 colours' : 'none (NO_COLOR)', c.color && c.color < 24 ? 'Set COLORTERM=truecolor if your terminal supports it, for the best avatars.' : undefined);
   line(c.unicode ? 'ok' : 'warn', 'unicode', c.unicode ? 'UTF-8' : 'no UTF-8 locale: ASCII mode', c.unicode ? undefined : 'Set LANG=en_US.UTF-8 (or similar).');
   if (c.tmux) line('ok', 'tmux', 'detected: links off unless TERMBOT_LINKS=1; copy/notify use passthrough', 'In tmux ≥ 3.3: set -g allow-passthrough on; set -g set-clipboard on; set -ga terminal-features "*:hyperlinks"');
   // Installer state (~/.termbot)
-  const sp = serverPaths();
-  const inst = (() => { try { return JSON.parse(fs.readFileSync(sp.install, 'utf8')) as { version?: string; server?: { ref?: string }; installedAt?: string; node?: string }; } catch { return null; } })();
+  const sp = serverPaths(env);
+  const inst = readInstallRecord(sp.root);
   if (inst) {
-    line('ok', 'install', `${sp.root} · termbot ${inst.version ?? '?'}${inst.server?.ref ? ` · server ${inst.server.ref}` : ''}${inst.installedAt ? ` · ${inst.installedAt.slice(0, 10)}` : ''}`);
+    line('ok', 'install', `${sp.root} · termbot ${inst.version}${!inst.noServer && inst.server?.ref ? ` · server ${inst.server.ref}` : ''}${inst.installedAt ? ` · ${inst.installedAt.slice(0, 10)}` : ''}`);
     const bin = path.join(sp.root, 'bin');
-    const onPath = (process.env.PATH ?? '').split(path.delimiter).some((d) => path.resolve(d) === bin);
+    const onPath = (env.PATH ?? '').split(path.delimiter).some((d) => path.resolve(d) === bin);
     line(onPath ? 'ok' : 'warn', 'path', onPath ? `${bin} is on PATH` : `${bin} is not on PATH`, onPath ? undefined : 'Open a new terminal, or add it to PATH (the installer edits your shell profile).');
   } else line('ok', 'install', `no installer state in ${sp.root} (installed with npm or run from source)`);
-  if (fs.existsSync(sp.entry)) {
-    const st = await serverStatus();
+  if (inst?.noServer) {
+    line('ok', 'bundled', 'client-only installation (--no-server)');
+  } else if (sp.launch.kind !== 'none') {
+    const st = await serverStatus(env);
     line(st.running && !st.healthy ? 'fail' : 'ok', 'bundled', st.running ? `server ${st.healthy ? 'running' : 'NOT answering'} at ${st.url} (pid ${st.pid}) · logs ${st.log}` : `server installed, not running (termbot starts it when needed) · ${sp.dir}`, st.running && !st.healthy ? 'termbot server restart, then termbot server logs' : undefined);
   } else if (inst) line('fail', 'bundled', `no built server in ${sp.dir}`, 'Re-run the installer.');
-  const pp = paths();
+  const pp = paths(env);
   line(fs.existsSync(p.configFile) ? 'ok' : 'ok', 'config', fs.existsSync(p.configFile) ? `${p.configFile}` : `${p.configFile} (not created yet; defaults)`);
   for (const w of p.warnings) line('warn', 'config', w);
   try { fs.mkdirSync(pp.stateDir, { recursive: true }); fs.accessSync(pp.stateDir, fs.constants.W_OK); line('ok', 'state', pp.stateDir); }
   catch { line('fail', 'state', `${pp.stateDir} is not writable`, 'Fix the folder permissions or set TERMBOT_HOME.'); }
   let url = p.url;
-  if (!url && fs.existsSync(sp.entry)) { const st = await serverStatus(); if (st.running && st.healthy && st.url) url = st.url; }
-  if (!url) { url = await discover(); if (url) line('ok', 'discover', `found ${url}`); else { line('fail', 'server', `no server on 127.0.0.1:7777–7787`, bundledInstalled() ? 'termbot server start (or just run termbot: it starts it)' : 'Start it: cd maestro && npm start (or pass --server URL).'); url = null; } }
+  if (!url && sp.launch.kind !== 'none') { const st = await serverStatus(env); if (st.running && st.healthy && st.url) url = st.url; }
+  if (!url && inst?.noServer) line('warn', 'server', 'no external server configured', 'Pass --server URL to check your Maestro server.');
+  else if (!url) { url = await discover(); if (url) line('ok', 'discover', `found ${url}`); else { line('fail', 'server', `no server on 127.0.0.1:7777–7787`, bundledInstalled(env) ? 'termbot server start (or just run termbot: it starts it)' : 'Start it: cd maestro && npm start (or pass --server URL).'); url = null; } }
   if (url) {
     const api = new Api({ baseUrl: url });
     try {
@@ -269,9 +276,10 @@ export async function doctor(p: Parsed, out: (s: string) => void = (s) => proces
         line('ok', 'data', `${agents.length} bots, ${ap.length} pending approvals`);
         const am = await api.agentMessages({ limit: 1 }).catch(() => null);
         const has = (p: string) => api.get(p).then(() => true, () => false);
-        const [ident, layered, clis] = await Promise.all([has('/api/templates'), has('/api/llm/capabilities'), has('/api/cli')]);
+        const [templates, layered, clis] = await Promise.all([api.templates().catch(() => null), has('/api/llm/capabilities'), has('/api/cli')]);
+        const ident = Array.isArray(templates) && templates.length > 0;
         const yn = (b: boolean) => (b ? 'yes' : 'no');
-        line('ok', 'features', `bot-to-bot ${yn(!!am)} · identity ${yn(ident)} · per-bot model layers ${yn(layered)} · coding-agent CLIs ${yn(clis)}${ident && layered && clis ? '' : ' (older server)'}`);
+        line('ok', 'features', `bot-to-bot ${yn(!!am)} · identity ${yn(ident)}${Array.isArray(templates) && !ident ? ' (no templates)' : ''} · per-bot model layers ${yn(layered)} · coding-agent CLIs ${yn(clis)}`);
         // SSE handshake
         const ctrl = new AbortController();
         const t0 = Date.now();
@@ -301,8 +309,8 @@ export async function serverCmd(sub: string, follow = false, out: (s: string) =>
   if (sub === 'status') {
     const st = await serverStatus();
     if (!st.installed) { out(`No bundled server in ${sp.dir}. Install termBot with the installer, or run Maestro yourself.`); return 1; }
-    out(st.running ? `running at ${st.url} (pid ${st.pid})${st.healthy ? '' : ' but NOT answering'}\nlogs: ${st.log}` : `stopped\nlogs: ${st.log}`);
-    return st.running && st.healthy ? 0 : 3;
+    out(st.running ? `running at ${st.url} (pid ${st.pid})${!st.healthy ? ' but NOT answering' : !st.compatible ? ' but incompatible' : ''}\nlogs: ${st.log}` : `stopped\nlogs: ${st.log}`);
+    return st.running && st.healthy && st.compatible ? 0 : 3;
   }
   if (sub === 'stop' || sub === 'restart') {
     const was = await stopServer();
@@ -348,7 +356,7 @@ export async function updateCmd(
       changed: true,
       autoUpdate: opts.auto,
       updateChannel: nextCfg.updateChannel,
-      message: `Auto-update mode set to ${opts.auto}${opts.channel ? ` (channel: ${opts.channel})` : ''}.`,
+      message: `Saved auto-update preference: ${opts.auto}${opts.channel ? ` (channel: ${opts.channel})` : ''}.${opts.auto === 'apply' ? ' Only binary installs can apply updates.' : ''}`,
     };
     if (opts.json) out(JSON.stringify(res, null, 2));
     else out(res.message);
@@ -376,6 +384,24 @@ export async function updateCmd(
     }
     throw e;
   }
+}
+
+export async function reexecUpdate(root: string, res: Extract<ApplyStagedResult, { status: 'applied' }>, argv: string[]): Promise<number> {
+  const child = spawnSync(res.newBin, argv, {
+    stdio: 'inherit', env: { ...process.env, TERMBOT_ROOT: root, TERMBOT_UPDATE_REEXEC: '1' },
+  });
+  if (!child.error && child.status === 0) return 0;
+  if (child.signal === 'SIGINT') return 130;
+  if (child.signal === 'SIGTERM') return 143;
+  const reason = child.error?.message ?? child.signal ?? `exit ${child.status}`;
+  process.stderr.write(`termbot: updated client ${res.to} failed (${reason}).\n`);
+  try {
+    const restored = await runUpdate({ root, rollback: true, expectedInstall: { version: res.to, installedAt: res.installedAt } });
+    process.stderr.write(`${restored.message} Run termbot again.\n`);
+  } catch (e) {
+    process.stderr.write(`termbot: recovery failed: ${(e as Error).message}\n`);
+  }
+  return child.status || 1;
 }
 
 export async function main(argv = process.argv.slice(2)): Promise<number> {
@@ -408,7 +434,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   process.on('unhandledRejection', crash);
   if (envVar(process.env, 'CRASH_TEST') === '1') setTimeout(() => { throw new Error('crash test (TERMBOT_CRASH_TEST=1)'); }, 800);
 
-  let updateNotice: import('./state/model.js').Model['update'] = null;
+  let updateNotice: Model['update'] = null;
   if (process.env.TERMBOT_UPDATE_REEXEC !== '1') {
     const root = rootDir(process.env);
     const installKind = detectInstallKind(root);
@@ -420,15 +446,11 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     });
     if (policy.shouldApply) {
       try {
-        const res = await applyStagedUpdate({ root, currentVersion: VERSION, env: process.env });
+        const res = await applyStagedUpdate({ root, currentVersion: VERSION, channel: policy.channel, env: process.env });
         if (res.status === 'applied') {
           log.info('applied staged update', { from: res.from, to: res.to, newBin: res.newBin });
           log.close();
-          const child = spawnSync(res.newBin, argv, {
-            stdio: 'inherit',
-            env: { ...process.env, TERMBOT_UPDATE_REEXEC: '1' },
-          });
-          return child.status ?? 0;
+          return reexecUpdate(root, res, argv);
         }
         if (res.status === 'rolled-back') {
           log.warn('rolled back failed update', { failedVersion: res.failedVersion, reason: res.reason });
@@ -436,6 +458,11 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         }
       } catch (e) {
         log.warn('next-start update apply failed', { err: e as Error });
+        if (e instanceof ActivationError && !e.recovered) {
+          process.stderr.write(`termbot: update recovery failed: ${e.message}\n`);
+          log.close();
+          return 1;
+        }
       }
     }
   }

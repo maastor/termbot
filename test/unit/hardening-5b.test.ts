@@ -368,8 +368,8 @@ describe('Slice 5b Design Critic surgical fixes', () => {
     // At cols=100 (split pane), right pane is ~63 cols so approval input box is <68 cols -> compact footer
     const s = setup({ cols: 100, rows: 24 }, {
       agentChats: [mkChat(A.id, 'main', 'Main chat'), mkChat(A.id, 'c2', 'Side')],
+      approvalPolicy: { effective: { label: 'Balanced (Settings default)' } },
     });
-    s.m.policy[A.id] = 'Balanced (Settings default)';
     s.m.approvals = [{
       id: 'ap-compact',
       agentId: A.id,
@@ -383,6 +383,10 @@ describe('Slice 5b Design Critic surgical fixes', () => {
       createdAt: NOW,
       expiresAt: NOW + 60_000,
     }];
+    expect(s.screen()).toContain('^p review');
+    s.press('ctrl+p', 'enter');
+    await settle(s.ctx);
+    expect(s.m.requestFocus?.id).toBe('ap-compact');
     const scr = s.screen();
     expect(scr).toContain('Outside workspace');
     expect(scr).not.toContain('(Balanced)');

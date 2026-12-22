@@ -1,46 +1,57 @@
 import type { Api } from '../api/client.js';
+import type { ClientMsg } from '../browser/protocol.js';
 import { CONTEXT_CHOICES, emptyRun, fetchRun, layerOf, sourceLabel, threadLlmPath, tokens, type RunInfo } from './runsettings.js';
 import { ApiError } from '../api/client.js';
 import { negotiateCapabilities } from '../api/capabilities.js';
 import { VERSION } from '../version.js';
 import type { StreamStatus } from '../api/events.js';
-import { MEMORY_TYPES, type Agent, type AppEvent, type Hello, type IdentityFile, type McpServerView, type MemoryType, type Message, type SidebarInput, type SidebarState } from '../api/types.js';
-import { applyComposerCompletion, buildComposerPopupItems, detectComposerTrigger, termbotSlashCommands, type ComposerPopupItem, type ComposerTrigger } from './composer.js';
+import { MEMORY_TYPES, type Agent, type AgentMessage, type AppEvent, type Hello, type IdentityFile, type McpServerView, type MemoryType, type Message, type SidebarInput, type SidebarState, type Task } from '../api/types.js';
+import { applyComposerCompletion, buildComposerPopupItems, detectComposerTrigger, sideCommand, termbotSlashCommands, type ComposerPopupItem, type ComposerTrigger } from './composer.js';
 import type { Config, ThemeName } from '../config.js';
+import { updateSettings } from '../update/policy.js';
 import { DEFAULT_SECTION, HISTORY_MAX, type ServerLocal } from '../localstate.js';
 import { key as mkKey, printable, type InputEvent, type Key } from '../term/input.js';
 import type { Caps } from '../term/caps.js';
 import { isMaestroHealth } from '../discover.js';
-import { BOTS_PAD, botsLayout, effectiveBotScroll, layout, pinnedAgents, sectionNames, TILE_H } from '../ui/layout.js';
+import { BOTS_PAD, botsLayout, effectiveBotScroll, layout, MIN_ATTACH_WIDTH, pinnedAgents, sectionNames, TILE_H } from '../ui/layout.js';
+import { overlayScrollMax } from '../ui/overlays.js';
 import { clampPanelIdx, panelItems, stepPanelIdx } from '../ui/panels.js';
 import { previewOf } from '../ui/format.js';
 import { themeByName, THEMES } from '../ui/theme.js';
 import { visible } from '../ui/transcript.js';
-import { chatGeom, keyCtx, pendingForOpen, transcriptOf, view } from '../ui/view.js';
+import { chatGeom, fileScrollMax, keyCtx, transcriptOf, view } from '../ui/view.js';
 import { filteredCommands } from './commands.js';
-import { CARD_KEYS, detect, isOpen, onTakeoverEvent, openViewer, takeoverAction, takeoverForOpen, viewerKey, viewerMouse, viewerPaste, type TakeoverAction } from './takeover.js';
-import { detectMessaging, onBotMsgEvent, refreshPeer, openChains, cancelMessage, answerQuestion, chainsKey, isLive } from './botmsg.js';
+import { detect, isOpen, onTakeoverEvent, openViewer, viewerKey, viewerMouse, viewerPaste } from './takeover.js';
+import { detectMessaging, onBotMsgEvent, refreshPeer, openChains, cancelMessage, answerInChat, chainsKey } from './botmsg.js';
+import { openMessaging } from './messaging-controls.js';
 import { adminKey, onAdminEvent } from './admin.js';
+import { askOnSide, openOperator, openOperatorSearch, operatorAvailable } from './operator.js';
+import { openRepoTasks } from './repo-task.js';
 import { openPolicy, pickLevel, openSecretsList, openMcp } from './manage.js';
 import { openTriggers } from './triggers.js';
 import { exportBot, importBot } from './portable.js';
-import { editUpkeepHelperModel, exportMemoryMd, importMemoryMd, isMemoryBudget, openMemoryUpkeep, pickMemoryEmbeddings, toggleMemoryRecall } from './memory-ops.js';
+import { addMemory, editUpkeepHelperModel, exportMemoryMd, importMemoryMd, isMemoryBudget, openMemoryUpkeep, pickMemoryEmbeddings, toggleMemoryRecall } from './memory-ops.js';
 import { editSharedUser, openIdentityHistory, pickIdentityApproval, saveWithConflict } from './identity-extras.js';
 import { openBackups } from './backups.js';
 import { assignComputerToOpenBot, openComputers } from './computers.js';
 import { openChannels } from './channels.js';
 import { canClearProviderKey, providerKeyPatch, redactSecret, SETTINGS_SCREENS } from './apikeys.js';
-import { canEditWorkspaceFile, extOf, isSafeTextContent, splitDirAndName, validateFileName, validateWorkspacePath } from './files.js';
-import { loadRooms, onRoomEvent, openRooms, roomsKey } from './rooms.js';
+import { canEditWorkspaceFile, extOf, splitDirAndName } from './files.js';
+import { newTextFile, saveLocal, saveTextEdit, uploadLocal, workspaceDirectory } from './file-transfer.js';
+import { receivedImage } from './received-images.js';
+import { leaveRoom, loadRooms, onRoomEvent, openRooms, readRoom, roomsKey, roomsOverlay } from './rooms.js';
 import { openSharedTables } from './tables.js';
 import { loadPause, onUsageEvent, openUsage, openPrices, usageKey, togglePauseBot, togglePauseAll } from './usage.js';
-import { checkOnboarding } from './onboarding.js';
-import { loadSecrets, onSecretEvent, pendingSecretForOpen, answerSecret, declineSecret, answerFirstSecret } from './secrets.js';
-import { detectApprovals, onApprovalEvent, decideApproval, decideLike, decideAll, loadPolicy } from './approvals.js';
+import { checkOnboarding, runSetupAgain } from './onboarding.js';
+import { loadSecrets, onSecretEvent, answerFirstSecret } from './secrets.js';
+import { detectApprovals, onApprovalEvent, loadApprovals, replaceApprovals, loadPolicy } from './approvals.js';
+import { cardAction, focusedCard, focusSecret, openRequests, requestsKey, selectRequest, syncRequests } from './pending.js';
+import { claim, invalidate, LiveList, whileCurrent } from './ownership.js';
+import { attachmentsReading, beginSend, chooseFailed, deliveryUncertain, draftLabel, failedSend, recoverSend, sameDraft, switchDraft } from './drafts.js';
 import { ed, editKey, insert, vertical, type Editor } from './editor.js';
 import { isBound, lookup, lookupNotTyping, type Action } from './keymap.js';
-import { DEFAULT_CHAT, activeThread, MAIN_CHAT_ID, selectedChatId, thread, threadForChat, VIEWS, type ChatState, type FormField, type Model, type Overlay, type View } from './model.js';
-import { activeTasksForThread, advertisesFeature, chatIdForApprovalOrSecret, chatsForAgent, chatsOverlayKey, chatTasksOverlayKey, cycleChat, detectChatsAndTasks, hydrateActiveTasks, isHiddenMessage, loadThreadTasks, MULTIPLE_CHATS_FLAG, onChatTaskEvent, onTaskThreadStreamEvent, openChatsOverlay, openChatTasksOverlay, PARALLEL_TASKS_FLAG, pruneRoutesForThread, resolveAgentIdForThread, resolveRoutineChatInput, routineChatLabel, sortedTasksForThread, switchChat } from './chats.js';
+import { DEFAULT_CHAT, activeThread, focusedBotId, MAIN_CHAT_ID, pendingComposer, selectedChatId, thread, threadForChat, VIEWS, type ChatState, type Draft, type FormField, type Model, type Overlay, type View } from './model.js';
+import { activeTasksForThread, advertisesFeature, chatsForAgent, chatsOverlayKey, chatTasksOverlayKey, cycleChat, detectChatsAndTasks, forgetThread, hydrateActiveTasks, isHiddenMessage, loadThreadTasks, MULTIPLE_CHATS_FLAG, onChatTaskEvent, onTaskThreadStreamEvent, openChatsOverlay, openChatTasksOverlay, PARALLEL_TASKS_FLAG, pruneRoutesForThread, resolveAgentIdForThread, resolveRoutineChatInput, routineChatLabel, sortedTasksForThread } from './chats.js';
 
 /** Side effects the update function may request. The runtime implements them; tests fake them. */
 export interface Ctx {
@@ -49,7 +60,8 @@ export interface Ctx {
   /** Binary file I/O for bot export/import (`~` is expanded; writes never overwrite). */
   readBytes(path: string, maxBytes?: number): Promise<Buffer>;
   writeBytes(path: string, data: Uint8Array): Promise<string>;
-  api: Api;
+  readonly api: Api;
+  current?(): boolean;
   /** Apply a change later (async results) and redraw. */
   dispatch(fn: (m: Model) => void): void;
   persist(): void;
@@ -65,7 +77,7 @@ export interface Ctx {
   /** This machine: can it show a browser window, and are we over SSH? */
   host: { display: boolean; ssh: boolean };
   /** The live browser websocket (src/browser/session.ts); one viewer at a time. */
-  browser: { open(o: { agentId: string; takeoverId: string | null; mode: 'watch' | 'control'; url: string }): void; send(msg: import('../browser/protocol.js').ClientMsg): void; close(): void };
+  browser: { open(o: { agentId: string; takeoverId: string | null; mode: 'watch' | 'control'; url: string }): void; send(msg: ClientMsg): void; close(): void };
   quit(code?: number): void;
   /** Point the app at a (new) server URL and reconnect. */
   connect(url: string): void;
@@ -81,9 +93,9 @@ export function createModel(o: InitOpts): Model {
   return {
     cfg: o.cfg, caps: o.caps, theme, cols: o.cols, rows: o.rows, now: o.now ?? Date.now(), frame: 0,
     conn: { state: o.url ? 'connecting' : 'discovering', attempt: 0, everOnline: false, url: o.url },
-    agents: [], running: new Set(), approvals: [], dismissedApprovals: new Set(), previews: {}, unread: {}, counted: new Set(),
-    local: o.local, focus: 'bots', botCursor: null, botScroll: 0, filter: { active: false, text: ed() },
-    openId: null, view: 'chat', threads: {}, chat: {}, input: ed(), drafts: {}, histIdx: null, histDraft: '', attachments: [],
+    agents: [], running: new Set(), approvals: [], requestFocus: null, dismissedApprovals: new Set(), previews: {}, unread: {}, counted: new Set(),
+    local: o.local, initialChat: 'lastOpen', focus: 'bots', botCursor: null, botScroll: 0, filter: { active: false, text: ed() },
+    openId: null, view: 'chat', threads: {}, chat: {}, input: ed(), drafts: {}, draftAttachments: {}, sending: new Map(), failedSends: {}, clearing: new Set(), mutations: new Set(), histIdx: null, histDraft: '', attachments: [],
     panels: { idx: 0, loading: false, filesPath: '.', scroll: 0, memType: 'all', memScope: 'all', memBudget: null, memSettings: null }, attachPane: false, overlays: [], toast: null, quitArmedAt: 0, termFocused: true,
     takeovers: [], dismissedTakeovers: new Set(), browserSessions: {}, browser: null, termInfo: { cell: null, pixelMouse: false, da1: null },
     features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false, multipleChats: false, parallelTasks: false, scheduledBackups: false, sidebarSync: false, hybridMemory: false, unifiedOrchestration: false, sharedTables: false }, sidebarRevision: 0, composerSkills: {}, composerMcp: {}, composerPopup: { idx: 0, dismissed: null }, chats: {}, chatTasks: {}, routes: {}, lastBootId: null, templates: [], runSettings: {}, contextUsage: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], roomUnread: {}, roomSeeded: new Set(), pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
@@ -105,6 +117,12 @@ export function run<T>(ctx: Ctx, p: Promise<T>, ok?: (m: Model, v: T) => void, e
 const chatOf = (m: Model, id: string): ChatState => (m.chat[id] ??= DEFAULT_CHAT());
 export const agentById = (m: Model, id: string | null) => (id ? m.agents.find((a) => a.id === id) : undefined);
 const writable = (m: Model) => { if (m.conn.state !== 'online') { toast(m, 'Offline: reconnect to make changes.', 'error'); return false; } return true; };
+
+export function mutate<T>(m: Model, ctx: Ctx, key: string, request: () => Promise<T>, ok: (m: Model, value: T) => void, fail?: (m: Model, e: unknown) => void) {
+  if (!writable(m) || m.mutations.has(key)) return;
+  m.mutations.add(key);
+  run(ctx, request().finally(() => m.mutations.delete(key)), ok, fail);
+}
 
 function setTheme(m: Model, name: ThemeName, ctx: Ctx) {
   if (m.caps.color === 0) { toast(m, 'Colours are off (NO_COLOR).', 'info'); return; }
@@ -161,6 +179,7 @@ function snapshotSidebarLocal(l: ServerLocal): SidebarInput {
 }
 
 function applySidebarState(m: Model, s: SidebarState, ctx: Ctx) {
+  if (s.revision < m.sidebarRevision) return;
   m.local.pins = [...s.pins];
   m.local.primary = s.primary;
   m.local.sections = { ...s.sections };
@@ -171,12 +190,13 @@ function applySidebarState(m: Model, s: SidebarState, ctx: Ctx) {
 
 export function syncSidebarOnConnect(m: Model, ctx: Ctx) {
   if (!m.features.sidebarSync || typeof ctx.api.sidebar !== 'function') return;
+  const current = claim(m, 'sidebar-read');
   run(ctx, ctx.api.sidebar(), (m, serverState) => {
-    if (!isValidSidebarState(serverState)) return;
+    if (!current() || !isValidSidebarState(serverState) || serverState.revision < m.sidebarRevision) return;
     if (serverState.revision === 0 && !m.local.sidebarMigrated && hasLocalSidebarPrefs(m.local)) {
       const payload = snapshotSidebarLocal(m.local);
       run(ctx, ctx.api.migrateSidebar(payload), (m, res) => {
-        if (isValidSidebarState(res?.sidebar)) {
+        if (current() && isValidSidebarState(res?.sidebar)) {
           m.local.sidebarMigrated = true;
           applySidebarState(m, res.sidebar, ctx);
         }
@@ -186,13 +206,15 @@ export function syncSidebarOnConnect(m: Model, ctx: Ctx) {
     m.local.sidebarMigrated = true;
     applySidebarState(m, serverState, ctx);
   }, (m, e) => {
-    if (e instanceof ApiError && (e.status === 404 || e.status === 405)) {
+    if (current() && e instanceof ApiError && (e.status === 404 || e.status === 405)) {
       m.features.sidebarSync = false;
     }
   });
 }
 
 export function persistSidebarChange(m: Model, next: SidebarInput, ctx: Ctx) {
+  invalidate(m, 'sidebar-read');
+  const current = claim(m, 'sidebar-write');
   const prev = snapshotSidebarLocal(m.local);
   const prevRev = m.sidebarRevision;
   m.local.pins = [...next.pins];
@@ -202,8 +224,9 @@ export function persistSidebarChange(m: Model, next: SidebarInput, ctx: Ctx) {
   ctx.persist();
   if (!m.features.sidebarSync || typeof ctx.api.putSidebar !== 'function') return;
   run(ctx, ctx.api.putSidebar({ ...next, baseRevision: prevRev }), (m, saved) => {
-    if (isValidSidebarState(saved)) applySidebarState(m, saved, ctx);
+    if (current() && isValidSidebarState(saved)) applySidebarState(m, saved, ctx);
   }, (m, e) => {
+    if (!current() || m.sidebarRevision > prevRev) return;
     const conflictSidebar = e instanceof ApiError && e.status === 409 ? (e.body as { sidebar?: unknown } | undefined)?.sidebar : undefined;
     if (isValidSidebarState(conflictSidebar)) {
       applySidebarState(m, conflictSidebar, ctx);
@@ -220,12 +243,13 @@ export function persistSidebarChange(m: Model, next: SidebarInput, ctx: Ctx) {
   });
 }
 
-function loadComposerSkills(_m: Model, id: string, ctx: Ctx) {
+function loadComposerSkills(m: Model, id: string, ctx: Ctx) {
+  ctx = whileCurrent(ctx, claim(m.composerSkills, id));
   if (typeof ctx.api.botSkills === 'function') {
     run(ctx, ctx.api.botSkills(id), (m, list) => {
       m.composerSkills[id] = asList(list);
-    }, () => {
-      if (typeof ctx.api.skills !== 'function') return;
+    }, (_, e) => {
+      if (!(e instanceof ApiError && (e.status === 404 || e.status === 405)) || typeof ctx.api.skills !== 'function') return;
       run(ctx, ctx.api.skills(), (m, list) => { m.composerSkills[id] = asList(list); }, () => {});
     });
     return;
@@ -236,9 +260,9 @@ function loadComposerSkills(_m: Model, id: string, ctx: Ctx) {
   }, () => {});
 }
 
-function loadComposerMcp(_m: Model, id: string, ctx: Ctx) {
+function loadComposerMcp(m: Model, id: string, ctx: Ctx) {
   if (typeof ctx.api.mcpServers !== 'function') return;
-  run(ctx, ctx.api.mcpServers(id), (m, list) => {
+  run(whileCurrent(ctx, claim(m.composerMcp, id)), ctx.api.mcpServers(id), (m, list) => {
     m.composerMcp[id] = Array.isArray(list) ? (list as McpServerView[]) : [];
   }, () => {});
 }
@@ -247,7 +271,8 @@ export function activeComposerPopup(
   m: Model,
 ): { trigger: ComposerTrigger; items: ComposerPopupItem[]; idx: number } | null {
   if (!m.openId || m.view !== 'chat' || m.focus !== 'input') return null;
-  if (pendingForOpen(m) || pendingSecretForOpen(m) || takeoverForOpen(m)) return null;
+  if (focusedCard(m)) return null;
+  if (/^\s*\/(?:search|btw)\s/i.test(m.input.text)) return null; // @names and $words are literal here.
   const trigger = detectComposerTrigger(m.input.text, m.input.cursor, m.agents);
   if (!trigger) return null;
   const dis = m.composerPopup.dismissed;
@@ -256,7 +281,7 @@ export function activeComposerPopup(
     agents: m.agents,
     skills: m.composerSkills[m.openId] ?? [],
     mcpServers: m.composerMcp[m.openId] ?? [],
-    commands: termbotSlashCommands({ multipleChats: m.features.multipleChats, parallelTasks: m.features.parallelTasks }),
+    commands: termbotSlashCommands({ multipleChats: m.features.multipleChats, parallelTasks: m.features.parallelTasks, operator: operatorAvailable(m) }),
     maxItems: 50,
   });
   if (!items.length) return null;
@@ -267,87 +292,140 @@ export function activeComposerPopup(
   };
 }
 
-export function loadAll(m: Model, ctx: Ctx) {
-  run(ctx, ctx.api.agents(), (m, agents) => { setAgents(m, agents, ctx); loadPreviews(m, ctx); });
-  run(ctx, ctx.api.approvals(), (m, a) => { m.approvals = a; });
-  run(ctx, ctx.api.tasks(), (m, t) => { m.panels.tasks = asList(t); }, () => {});
-  loadAgentMessages(m, ctx);
-  loadSecrets(m, ctx);
-  loadRooms(m, ctx);
-  loadPause(m, ctx);
-  checkOnboarding(m, ctx);
-  // bot identity (typed memory, scoped skills, templates) is a newer server feature: detect it, never assume it
-  run(ctx, ctx.api.templates(), (m, t) => { m.templates = asList(t); m.features.identity = m.templates.length > 0; }, (m) => { m.templates = []; m.features.identity = false; });
-  // browser takeover, messaging, approvals, multiple chats, parallel tasks, and sidebar sync: advertised in /api/health `features`
-  run(ctx, ctx.api.health(), (m, h) => {
-    if (isMaestroHealth(h)) {
-      m.conn.health = h;
-      m.features.sidebarSync = advertisesFeature(h, 'sidebar-sync');
-  m.features.hybridMemory = advertisesFeature(h, 'hybrid-memory');
-  m.features.unifiedOrchestration = advertisesFeature(h, 'unified-orchestration');
-  m.features.sharedTables = advertisesFeature(h, 'shared-tables');
-    }
-    detect(m, ctx); detectMessaging(m, ctx); detectApprovals(m, ctx); detectChatsAndTasks(m, ctx);
-    if (m.features.sidebarSync) syncSidebarOnConnect(m, ctx);
-  }, (m) => {
-    detect(m, ctx); detectMessaging(m, ctx); detectApprovals(m, ctx); detectChatsAndTasks(m, ctx);
-    if (m.features.sidebarSync) syncSidebarOnConnect(m, ctx);
+const tasks = new LiveList<Task>();
+const mail = new LiveList<AgentMessage>();
+const pages = new LiveList<Message>();
+const olderPages = new LiveList<Message>();
+
+function loadTasks(m: Model, ctx: Ctx, done?: (m: Model) => void, fail?: (m: Model, e: unknown) => void) {
+  const read = tasks.begin(m);
+  run(ctx, ctx.api.tasks(), (m, list) => {
+    const rows = read.merge(asList(list));
+    if (!rows) return;
+    m.panels.tasks = rows;
+    done?.(m);
+  }, (m, e) => { if (read.finish()) fail?.(m, e); });
+}
+
+function loadAgents(m: Model, ctx: Ctx) {
+  const target = pendingComposer(m);
+  if (target) target.agentReady = false;
+  m.agentsStale = true;
+  const current = claim(m, 'agents');
+  run(whileCurrent(ctx, current), ctx.api.agents(), (m, agents) => {
+    if (!Array.isArray(agents)) return toast(m, 'Bot list unavailable. Reconnect to refresh.', 'error');
+    setAgents(m, agents, ctx);
+    loadPreviews(m, ctx);
   });
+}
+
+function resyncControls(m: Model, ctx: Ctx) {
+  invalidate(m, 'computer-choice');
+  invalidate(m, 'memory-add');
+  loadPause(m, ctx);
+  onUsageEvent(m, { type: 'resync' }, ctx);
+  onAdminEvent(m, { type: 'resync' }, ctx);
+}
+
+export function loadAll(m: Model, ctx: Ctx) {
+  loadAgents(m, ctx);
+  loadApprovals(m, ctx);
+  if (m.view !== 'tasks') loadTasks(m, ctx);
+  loadAgentMessages(m, ctx);
+  loadSecrets(m, whileCurrent(ctx, claim(m, 'secrets')));
+  loadRooms(m, ctx);
+  const room = roomsOverlay(m)?.room;
+  if (room) readRoom(m, room.view.room.id, ctx, false);
+  resyncControls(m, ctx);
+  if (m.firstRun && !m.local.onboarded) onboard(m, ctx);
+  else checkOnboarding(m, ctx);
+  const templates = whileCurrent(ctx, claim(m, 'templates'));
+  m.identityPending = true;
+  const loaded = (m: Model, list: Model['templates']) => {
+    m.identityPending = false;
+    m.identityError = undefined;
+    m.templates = list;
+    m.features.identity = list.length > 0;
+    if (m.view === 'skills') loadPanel(m, ctx);
+  };
+  run(templates, ctx.api.templates(), (m, t) => loaded(m, asList(t)), (m, e) => {
+    if (e instanceof ApiError && (e.status === 404 || e.status === 405)) return loaded(m, []);
+    m.identityPending = false;
+    m.identityError = errText(e);
+    if (m.view === 'skills') loadPanel(m, ctx);
+  });
+  detect(m, whileCurrent(ctx, claim(m, 'takeovers')));
+  detectMessaging(m, ctx);
+  detectApprovals(m, ctx);
+  detectChatsAndTasks(m, ctx);
+  if (m.features.sidebarSync) syncSidebarOnConnect(m, ctx);
   if (m.openId) {
     loadThread(m, m.openId, ctx);
+    loadRun(m, m.openId, ctx);
     loadComposerSkills(m, m.openId, ctx);
     loadComposerMcp(m, m.openId, ctx);
   }
   if (m.view !== 'chat') loadPanel(m, ctx);
 }
 
-function loadAgentMessages(_m: Model, ctx: Ctx) {
+function loadAgentMessages(m: Model, ctx: Ctx) {
+  const read = mail.begin(m);
+  const unread = claim(m, 'agent-unread');
   run(ctx, ctx.api.agentMessages({ limit: 500 }), (m, r) => {
+    const rows = read.merge(Array.isArray(r?.messages) ? r.messages : []);
+    if (!rows) return;
     m.features.agentMessaging = !!r;
-    m.agentMessages = r?.messages ?? [];
+    m.agentMessages = rows;
+    if (!unread()) return;
     m.agentUnread = r?.unread ?? {};
     if (r && m.openId && (r.unread?.[m.openId] ?? 0) > 0) markAgentRead(m, m.openId, ctx);
-  }, () => {});
+  }, () => { read.finish(); });
 }
 
 function markAgentRead(m: Model, agentId: string, ctx: Ctx) {
   if (!m.features.agentMessaging) return;
   m.agentUnread[agentId] = 0;
-  run(ctx, ctx.api.markAgentRead(agentId), (m, r) => { m.agentUnread = { ...r.unread }; if (m.openId) m.agentUnread[m.openId] = 0; }, () => {});
+  run(whileCurrent(ctx, claim(m, 'agent-unread')), ctx.api.markAgentRead(agentId), (m, r) => { m.agentUnread = { ...r.unread }; if (m.openId) m.agentUnread[m.openId] = 0; }, () => {});
 }
 
-const restored = new WeakSet<Model>();
-
 function setAgents(m: Model, agents: Agent[], ctx: Ctx) {
+  const previous = new Set([...m.agents.map((a) => a.id), ...Object.keys(m.chats)]);
   m.agents = agents;
+  m.agentsStale = false;
   const ids = new Set(agents.map((a) => a.id));
   // forget local prefs of deleted agents
   const l = m.local;
   l.pins = l.pins.filter((id) => ids.has(id));
   if (l.primary && !ids.has(l.primary)) l.primary = null;
   for (const k of Object.keys(l.sections)) if (!ids.has(k)) delete l.sections[k];
-  for (const k of Object.keys(l.lastRead)) if (!ids.has(k)) delete l.lastRead[k];
-  for (const k of Object.keys(l.selectedChat)) if (!ids.has(k)) delete l.selectedChat[k];
-  for (const k of Object.keys(m.chats)) {
-    if (!ids.has(k)) {
-      for (const c of m.chats[k] ?? []) {
-        pruneRoutesForThread(m, c.threadId);
-        delete m.threads[c.threadId];
-        delete m.chat[c.threadId];
-        delete m.drafts[c.threadId];
-        delete m.chatTasks[c.threadId];
-      }
-      delete m.chats[k];
+  for (const k of Object.keys(l.lastRead)) if (!k.startsWith('room:') && !ids.has(k)) delete l.lastRead[k];
+  for (const id of previous) {
+    if (ids.has(id)) continue;
+    forgetThread(m, thread(id));
+    if (l.selectedChat[id]) forgetThread(m, threadForChat(id, l.selectedChat[id]));
+    for (const c of m.chats[id] ?? []) forgetThread(m, c.threadId);
+    for (const store of [m.chats, m.previews, m.policy, m.runSettings, m.composerSkills, m.composerMcp, m.peers, m.unread]) {
+      invalidate(store, id);
+      delete store[id];
     }
   }
+  for (const k of Object.keys(l.selectedChat)) if (!ids.has(k)) delete l.selectedChat[k];
+  for (const [th, usage] of Object.entries(m.contextUsage)) if (usage.agentId && !ids.has(usage.agentId)) delete m.contextUsage[th];
   for (const [th, list] of Object.entries(m.chatTasks)) {
+    if (th.startsWith('room:')) continue;
     const owner = th.startsWith('agent:') ? th.slice(6) : list[0]?.agentId;
-    if (owner && !ids.has(owner)) delete m.chatTasks[th];
+    if (owner && !ids.has(owner)) forgetThread(m, th);
   }
-  if (m.openId && !ids.has(m.openId)) { m.openId = null; m.focus = 'bots'; m.view = 'chat'; }
+  if (m.openId && !ids.has(m.openId)) { m.input = ed(); m.attachments = []; m.openId = null; m.focus = 'bots'; m.view = 'chat'; }
   if (!m.botCursor || !ids.has(m.botCursor)) m.botCursor = (l.lastOpen && ids.has(l.lastOpen) ? l.lastOpen : null) ?? firstVisible(m) ?? null;
-  // Restore the last open chat on first load (wide terminals show it next to the list).
-  if (!restored.has(m)) { restored.add(m); if (!m.openId && l.lastOpen && ids.has(l.lastOpen) && m.cols >= 100) openAgent(m, l.lastOpen, ctx, false); }
+  if (m.initialChat === 'lastOpen') {
+    m.initialChat = undefined;
+    if (!m.openId && l.lastOpen && ids.has(l.lastOpen) && m.cols >= 100) openAgent(m, l.lastOpen, ctx, false);
+  } else if (m.initialChat) {
+    m.initialChat.agentReady = ids.has(m.initialChat.agentId);
+    if (m.initialChat.agentReady) resumeComposer(m, ctx);
+    else m.initialChat = undefined;
+  }
   ctx.persist();
 }
 
@@ -359,12 +437,15 @@ function firstVisible(m: Model): string | null {
 const PREVIEW_PAGE = 30;
 function loadPreviews(m: Model, ctx: Ctx) {
   const queue = m.agents.map((a) => a.id);
+  const current = claim(m, 'previews');
   const worker = async () => {
     for (let id = queue.shift(); id; id = queue.shift()) {
+      if (!current() || ctx.current?.() === false) return;
       const agentId = id;
+      const valid = claim(m.previews, id);
       try {
         const p = await ctx.api.page(agentId, { limit: PREVIEW_PAGE });
-        ctx.dispatch((m) => applyPreview(m, agentId, p.messages));
+        ctx.dispatch((m) => { if (current() && valid()) applyPreview(m, agentId, p.messages); });
       } catch { /* deleted meanwhile, or offline: no preview */ }
     }
   };
@@ -373,8 +454,7 @@ function loadPreviews(m: Model, ctx: Ctx) {
 
 function applyPreview(m: Model, agentId: string, msgs: Message[]) {
   const last = [...msgs].reverse().find((x) => (x.role === 'user' || x.role === 'assistant') && !isHiddenMessage(x) && (x.content || x.meta?.text) && !x.meta?.streaming);
-  if (last) m.previews[agentId] = { text: previewOf(String(last.meta?.text ?? last.content)), at: last.createdAt, role: last.role };
-  else if (!m.previews[agentId]) delete m.previews[agentId];
+  if (last && last.createdAt >= (m.previews[agentId]?.at ?? 0)) m.previews[agentId] = { id: last.id, text: previewOf(String(last.meta?.text ?? last.content)), at: last.createdAt, role: last.role };
   // First time we see this agent: everything so far counts as read.
   if (m.local.lastRead[agentId] === undefined) { m.local.lastRead[agentId] = last?.createdAt ?? 0; return; }
   if (agentId === m.openId) { m.unread[agentId] = 0; return; }
@@ -390,78 +470,110 @@ export function loadThread(m: Model, id: string, ctx: Ctx, chatId?: string) {
   const cid = chatId ?? selectedChatId(m, id);
   const thId = threadForChat(id, cid);
   const th = (m.threads[thId] ??= { messages: [], hasMore: false, oldestId: null, loaded: false, loading: false, loadingOlder: false });
+  const read = pages.begin(th);
+  olderPages.invalidate(th);
+  th.loadingOlder = false;
   th.loading = true;
   const pageReq = cid === MAIN_CHAT_ID ? ctx.api.page(id, { limit: 200 }) : ctx.api.page(id, { limit: 200 }, cid);
   run(ctx, pageReq, (m, p) => {
     const t = m.threads[thId];
-    if (!t) return;
-    // Keep anything that streamed in while the page was in flight.
-    const msgs = Array.isArray(p?.messages) ? p.messages : [];
-    const have = new Map(msgs.map((x) => [x.id, x]));
-    const extra = t.messages.filter((x) => !have.has(x.id) && x.createdAt >= (msgs[msgs.length - 1]?.createdAt ?? 0));
-    t.messages = [...msgs, ...extra].sort(byTime);
+    if (t !== th) return;
+    const msgs = read.merge(Array.isArray(p?.messages) ? p.messages : []);
+    if (!msgs) return;
+    t.messages = msgs.sort(byTime);
     for (const msg of t.messages) {
-      if (msg.meta?.route) m.routes[msg.id] = msg.meta.route;
-      else if (m.routes[msg.id]) msg.meta = { ...(msg.meta ?? {}), route: m.routes[msg.id] };
+      if (m.routes[msg.id]) msg.meta = { ...(msg.meta ?? {}), route: m.routes[msg.id] };
+      else if (msg.meta?.route) m.routes[msg.id] = msg.meta.route;
     }
     t.hasMore = p.hasMore; t.oldestId = p.oldestId; t.loaded = true; t.loading = false; t.error = undefined;
-    if (cid === MAIN_CHAT_ID) applyPreview(m, id, t.messages);
-  }, (m, e) => { const t = m.threads[thId]; if (t) { t.loading = false; t.error = errText(e); } });
+    if (cid === MAIN_CHAT_ID) { invalidate(m.previews, id); applyPreview(m, id, t.messages); }
+  }, (m, e) => { if (m.threads[thId] === th && read.finish()) { th.loading = false; th.error = errText(e); } });
 }
 
 function loadOlder(m: Model, id: string, ctx: Ctx, chatId?: string) {
   const cid = chatId ?? selectedChatId(m, id);
   const thId = threadForChat(id, cid);
   const th = m.threads[thId];
-  if (!th?.hasMore || !th.oldestId || th.loadingOlder) return;
+  if (!th?.hasMore || !th.oldestId || th.loading || th.loadingOlder) return;
+  const read = olderPages.begin(th);
   th.loadingOlder = true;
   const pageReq = cid === MAIN_CHAT_ID ? ctx.api.page(id, { before: th.oldestId, limit: 200 }) : ctx.api.page(id, { before: th.oldestId, limit: 200 }, cid);
   run(ctx, pageReq, (m, p) => {
     const t = m.threads[thId];
-    if (!t) return;
+    if (t !== th) return;
+    const messages = read.merge(p.messages);
+    if (!messages) return;
     const have = new Set(t.messages.map((x) => x.id));
-    t.messages = [...p.messages.filter((x) => !have.has(x.id)), ...t.messages];
+    t.messages = [...messages.filter((x) => !have.has(x.id)), ...t.messages];
     t.hasMore = p.hasMore; t.oldestId = p.oldestId ?? t.oldestId; t.loadingOlder = false;
-  }, (m, e) => { const t = m.threads[thId]; if (t) t.loadingOlder = false; toast(m, `Couldn't load older messages: ${errText(e)}`, 'error'); });
+  }, (m, e) => { if (m.threads[thId] !== th || !read.finish()) return; th.loadingOlder = false; toast(m, `Couldn't load older messages: ${errText(e)}`, 'error'); });
 }
 
 const byTime = (a: Message, b: Message) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1);
 
-export function loadPanel(m: Model, ctx: Ctx) {
+export function loadPanel(m: Model, ctx: Ctx, reason: 'load' | 'live' = 'load') {
   const v = m.view;
+  const id = m.openId;
+  // Live updates replace the rows, but pending writes still belong to this visit.
+  const previous = m.panels.snapshot;
+  if (v === 'files' && previous && (previous.view !== 'files' || previous.agentId !== id || previous.url !== m.conn.url)) {
+    m.panels.filesPath = '.'; m.panels.idx = 0; m.panels.scroll = 0;
+  }
+  const path = m.panels.filesPath;
+  const visit = reason === 'live' && previous && panelCurrent(m, previous) ? previous.visit : Symbol(v);
+  const snapshot = { view: v, agentId: id, path, url: m.conn.url, visit };
+  m.panels.snapshot = snapshot;
+  const panel = whileCurrent(ctx, () => panelCurrent(m, snapshot));
   m.panels.loading = true; m.panels.error = undefined;
   const done = (m: Model) => { m.panels.loading = false; clampPanel(m); };
   const fail = (m: Model, e: unknown) => { m.panels.loading = false; m.panels.error = errText(e); };
   switch (v) {
-    case 'tasks': return run(ctx, ctx.api.tasks(), (m, x) => { m.panels.tasks = asList(x); done(m); }, fail);
-    case 'routines': return run(ctx, ctx.api.routines(), (m, x) => { m.panels.routines = asList(x); done(m); }, fail);
+    case 'tasks': return loadTasks(m, panel, done, fail);
+    case 'routines': return run(panel, ctx.api.routines(), (m, x) => { m.panels.routines = asList(x); done(m); }, fail);
     case 'memory': {
+      m.panels.memory = undefined;
+      m.panels.memBudget = null;
       if (typeof ctx.api.memoryBudget === 'function') {
-        run(ctx, ctx.api.memoryBudget(m.openId ?? undefined), (m, b) => { m.panels.memBudget = isMemoryBudget(b) ? b : null; }, () => { m.panels.memBudget = null; });
+        run(panel, ctx.api.memoryBudget(id ?? undefined), (m, b) => { m.panels.memBudget = isMemoryBudget(b) && (!id || b.agentId === id) ? b : null; }, () => {});
       }
-      return run(ctx, ctx.api.memory(), (m, x) => { m.panels.memory = asList(x); done(m); }, fail);
+      return run(panel, ctx.api.memory(), (m, x) => { m.panels.memory = asList(x); done(m); }, fail);
     }
     case 'skills': {
-      // with bot identity: this bot's own skills plus the shared ones, with an on/off switch for the shared ones
-      const id = m.openId;
-      return run(ctx, id && m.features.identity ? ctx.api.botSkills(id) : ctx.api.skills(), (m, x) => { m.panels.skills = asList(x); done(m); }, fail);
+      m.panels.skills = undefined;
+      if (m.identityPending) return;
+      if (m.identityError) return fail(m, m.identityError);
+      return run(panel, id && m.features.identity ? ctx.api.botSkills(id) : ctx.api.skills(), (m, x) => { m.panels.skills = asList(x); done(m); }, fail);
     }
     case 'identity': {
-      const id = m.openId;
+      m.panels.identity = undefined;
       if (!id) { m.panels.loading = false; return; }
-      return run(ctx, ctx.api.identity(id), (m, x) => { if (m.openId === id) m.panels.identity = x; done(m); }, fail);
+      return run(panel, ctx.api.identity(id), (m, x) => { m.panels.identity = x; done(m); }, fail);
     }
-    case 'files': return run(ctx, ctx.api.workspace(m.panels.filesPath), (m, x) => { m.panels.files = x; done(m); }, fail);
+    case 'files':
+      m.panels.files = undefined;
+      if (!id) return fail(m, 'Open a bot to browse its files.');
+      return run(panel, ctx.api.workspace(path, id), (m, x) => {
+        if (!x || (x.path || '.') !== (path || '.')) return fail(m, 'Workspace path changed. Refresh files.');
+        m.panels.files = x; done(m);
+      }, fail);
     case 'settings': {
-      if (m.openId && !m.runSettings[m.openId]?.loaded) loadRun(m, m.openId, ctx);
-      run(ctx, ctx.api.settings(), (m, x) => { m.panels.settings = x; }, () => {});
+      if (id && !m.runSettings[id]?.loaded) loadRun(m, id, ctx);
+      m.panels.memSettings = null;
       if (typeof ctx.api.memorySettings === 'function') {
-        run(ctx, ctx.api.memorySettings(), (m, ms) => { if (ms && typeof ms === 'object') m.panels.memSettings = ms; }, () => {});
+        run(panel, ctx.api.memorySettings(), (m, ms) => { if (typeof ms?.recall === 'boolean') m.panels.memSettings = ms; }, () => {});
       }
-      return run(ctx, ctx.api.providers(), (m, x) => { m.panels.providers = x; done(m); }, fail);
+      return run(panel, Promise.all([ctx.api.providers(), ctx.api.settings()]), (m, [providers, settings]) => {
+        m.panels.providers = providers; m.panels.settings = settings; done(m);
+      }, fail);
     }
-    default: m.panels.loading = false;
+    case 'chat': m.panels.loading = false; return;
+    default: { const unknown: never = v; return unknown; }
   }
+}
+
+function panelCurrent(m: Model, snapshot: Model['panels']['snapshot']) {
+  return m.panels.snapshot === snapshot && (!snapshot || (snapshot.view === m.view
+    && snapshot.agentId === m.openId && snapshot.path === m.panels.filesPath && snapshot.url === m.conn.url));
 }
 
 function clampPanel(m: Model) { m.panels.idx = clampPanelIdx(panelItems(m), m.panels.idx, 1); }
@@ -486,14 +598,18 @@ export function onHello(m: Model, h: Hello, reconnect: boolean, ctx: Ctx) {
   const first = !m.conn.everOnline;
   const bootChanged = !!m.lastBootId && !!h.bootId && m.lastBootId !== h.bootId;
   if (h.bootId) m.lastBootId = h.bootId;
+  const resync = reconnect && (h.replay !== 'exact' || bootChanged);
+  if (resync) discardHistories(m);
   m.conn = { ...m.conn, state: 'online', everOnline: true, attempt: 0, error: undefined };
   m.running = new Set(h.running);
-  if (Array.isArray(h.approvals)) m.approvals = h.approvals;
+  if (Array.isArray(h.approvals)) replaceApprovals(m, h.approvals);
   if (Array.isArray(h.takeovers)) { m.takeovers = h.takeovers.filter((t) => t && typeof t.id === 'string' && isOpen({ ...t, status: t.status ?? 'pending' })); if (m.takeovers.length) m.features.takeover = true; }
   if (Array.isArray(h.activeTasks)) { hydrateActiveTasks(m, h.activeTasks); if (h.activeTasks.length) m.features.parallelTasks = true; }
-  if (first) { loadAll(m, ctx); if (m.firstRun) onboard(m, ctx); }
-  else if (reconnect && (h.replay !== 'exact' || bootChanged)) { loadAll(m, ctx); toast(m, 'Reconnected — refreshed everything.', 'ok'); }
+  if (first) loadAll(m, ctx);
+  else if (resync) { loadAll(m, ctx); toast(m, 'Reconnected. Refreshing…', 'info'); }
   else if (reconnect) {
+    resyncControls(m, ctx);
+    if (m.view === 'memory') loadPanel(m, ctx);
     if (m.features.parallelTasks && m.openId) loadThreadTasks(m, m.openId, selectedChatId(m, m.openId), ctx);
     toast(m, 'Reconnected.', 'ok');
   }
@@ -510,13 +626,16 @@ const signedOut = (c: CliInfo) => c.auth?.state === 'logged_out';
  * Servers without /api/cli skip this silently.
  */
 export function onboard(m: Model, ctx: Ctx) {
-  if (m.local.onboarded) return;
-  run(ctx, Promise.all([ctx.api.providers(), ctx.api.get<{ clis?: CliInfo[] }>('/api/cli')]), (m, [pv, cl]) => {
-    if (!Array.isArray(cl?.clis) || !Array.isArray(pv?.providers)) return;
+  if (m.local.onboarded || m.onboardingAsked || m.overlays.some((o) => o.kind === 'picker' && o.id === 'welcome-provider')) return;
+  const current = claim(m, 'welcome-provider');
+  const personalize = () => checkOnboarding(m, ctx);
+  run(whileCurrent(ctx, current), Promise.all([ctx.api.providers(), ctx.api.get<{ clis?: CliInfo[] }>('/api/cli')]), (m, [pv, cl]) => {
+    if (!Array.isArray(cl?.clis) || !Array.isArray(pv?.providers)) return personalize();
     const def = pv.default?.provider;
     const cur = pv.providers.find((p) => p.id === def);
-    const ready = !!def && def !== 'mock' && (cur?.kind === 'cli' || !cur?.needsKey || !!cur?.keySet);
-    const done = () => { m.local.onboarded = true; ctx.persist(); };
+    const cli = cl.clis.find((c) => c.id === def);
+    const ready = cur && def !== 'mock' && (cur.kind === 'cli' ? !cli || (cli.installed && !signedOut(cli)) : !cur.needsKey || cur.keySet);
+    const done = () => { m.local.onboarded = true; ctx.persist(); personalize(); };
     if (ready) return done();
     const items: { label: string; value: string; hint?: string; disabled?: string }[] = [];
     // installed and signed in first, then installed but signed out, then the missing ones (disabled)
@@ -528,49 +647,100 @@ export function onboard(m: Model, ctx: Ctx) {
     items.push({ label: 'Mock (offline demo, no AI)', value: 'mock', hint: def === 'mock' ? 'current' : '' });
     items.push({ label: 'Decide later', value: '' });
     const found = cl.clis.filter((c) => c.installed).length;
-    m.overlays.push({ kind: 'picker', title: 'Welcome to termBot: pick a brain for your bots', idx: 0,
-      note: found ? `Found ${found} coding-agent CLI${found > 1 ? 's' : ''} on this computer. They use your own subscription; no API key needed. Change it any time in 7 Settings, or per bot with m.` : 'No coding-agent CLIs found (claude, cursor-agent, gemini, codex, grok, agy). Mock works offline; add an API key or install a CLI later in 7 Settings.',
+    let saving = false;
+    const picker: Extract<Overlay, { kind: 'picker' }> = {
+      kind: 'picker', id: 'welcome-provider', title: 'Welcome to termBot: pick a brain for your bots', idx: 0, sticky: true,
+      note: found ? `Found ${found} coding-agent CLI${found > 1 ? 's' : ''} on the server. Check sign-in before use. Change providers in 7 Settings.` : 'No coding-agent CLIs found on the server. Mock is a demo. Add an API key or install a CLI later in 7 Settings.',
+      cancel: () => { if (saving) m.overlays.push(picker); else personalize(); },
       items, pick: (v) => {
-        done();
-        if (!v) return;
+        if (saving || !current() || m.overlays.at(-1) !== picker) return;
+        if (!v) { m.overlays.pop(); return done(); }
+        if (!writable(m)) return;
+        saving = true;
         const model = (pv.providers.find((p) => p.id === v) as { staticModels?: string[] } | undefined)?.staticModels?.[0] ?? '';
         const cli = (cl.clis ?? []).find((c) => c.id === v);
-        run(ctx, ctx.api.putSettings({ provider: v, model }), (m) => { toast(m, v === 'mock' ? 'Using the mock provider.' : cli && signedOut(cli) ? `Your bots now use ${cli.label ?? v}. Sign in first: ${cli.login ?? 'see 7 Settings'}` : `Your bots now use ${items.find((i) => i.value === v)?.label}.`, 'ok'); for (const id of Object.keys(m.runSettings)) loadRun(m, id, ctx); });
-      } });
-  }, () => {});
+        run(whileCurrent(ctx, current), ctx.api.putSettings({ provider: v, model }), (m, saved) => {
+          if (saved?.provider !== v) {
+            saving = false;
+            return toast(m, 'Maestro did not confirm the provider. Retry or decide later.', 'error');
+          }
+          if (m.overlays.at(-1) === picker) m.overlays.pop();
+          done();
+          const label = items.find((i) => i.value === v)?.label ?? v;
+          toast(m, v === 'mock' ? 'Using the mock provider.' : cli && signedOut(cli) ? `Selected ${label}. Sign in first: ${cli.login ?? 'see 7 Settings'}` : `Default provider set to ${label}.`, 'ok');
+          for (const id of Object.keys(m.runSettings)) loadRun(m, id, ctx);
+        }, (m, e) => { saving = false; toast(m, `Couldn't save provider: ${errText(e)}`, 'error'); });
+      },
+    };
+    if (m.overlays.length) m.welcome = () => { if (current()) m.overlays.push(picker); };
+    else m.overlays.push(picker);
+  }, personalize);
 }
 
-export function onReset(m: Model, ctx: Ctx) { loadAll(m, ctx); }
+function discardHistories(m: Model) {
+  invalidate(m, 'previews');
+  invalidate(m.chatTasks);
+  invalidate(m.contextUsage);
+  m.threads = {}; m.chat = {}; m.chats = {}; m.routes = {};
+  m.previews = {}; m.unread = {}; m.counted.clear();
+  m.contextUsage = {}; m.agentMessages = []; m.agentUnread = {};
+  m.chatTasks = {};
+  invalidate(m.roomSeeded);
+  m.roomSeeded.clear(); m.roomUnread = {};
+  m.overlays = m.overlays.filter((o) => o.kind !== 'chat-tasks' && o.kind !== 'chats' && o.kind !== 'chains');
+}
+
+export function onReset(m: Model, ctx: Ctx) {
+  discardHistories(m);
+  loadAll(m, ctx);
+}
 
 export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
-  if (onTakeoverEvent(m, e, ctx)) return;
+  if (e.type === 'computer' || e.type === 'computers_changed') invalidate(m, 'computer-choice');
+  onAdminEvent(m, e, ctx);
+  if (onTakeoverEvent(m, e, ctx)) { invalidate(m, 'takeovers'); return syncRequests(m); }
   const isChatTaskEvt = e.type.startsWith('chat_task.');
   const handledChatTask = onChatTaskEvent(m, e, ctx);
   if (isChatTaskEvt && m.view === 'tasks') {
-    run(ctx, ctx.api.tasks(m.openId ?? undefined), (mm, t) => { mm.panels.tasks = asList(t); }, () => {});
+    loadPanel(m, ctx);
   }
   if (handledChatTask && !isChatTaskEvt) return;
   onTaskThreadStreamEvent(m, e);
   onBotMsgEvent(m, e, ctx);
-  if (onSecretEvent(m, e, ctx)) return;
+  if (onSecretEvent(m, e, ctx)) { invalidate(m, 'secrets'); return syncRequests(m); }
   onRoomEvent(m, e, ctx);
-  onAdminEvent(m, e, ctx);
   onUsageEvent(m, e, ctx);
   if (e.type === 'approval_policy_changed' && m.openId) loadPolicy(m, ctx, m.openId);
-  if (onApprovalEvent(m, e, ctx)) return;
+  if (onApprovalEvent(m, e, ctx)) return syncRequests(m);
   switch (e.type) {
     case 'message': case 'message_updated': upsertMessage(m, e.message, ctx); break;
-    case 'message_deleted':
-      for (const t of Object.values(m.threads)) t.messages = t.messages.filter((x) => x.id !== e.id);
+    case 'message_deleted': {
+      // DELETE /api/messages/:id sends an empty threadId. Its tombstone still applies to pending reads.
+      for (const [th, t] of Object.entries(m.threads)) {
+        if (e.threadId && th !== e.threadId) continue;
+        pages.remove(t, e.id);
+        olderPages.remove(t, e.id);
+        t.messages = t.messages.filter((x) => x.id !== e.id);
+      }
+      delete m.routes[e.id];
+      const id = e.threadId && resolveAgentIdForThread(m, e.threadId);
+      invalidate(m.previews, id || undefined);
+      for (const [agentId, preview] of Object.entries(m.previews)) {
+        if (preview.id !== e.id) continue;
+        delete m.previews[agentId];
+        applyPreview(m, agentId, m.threads[thread(agentId)]?.messages ?? []);
+      }
       break;
+    }
     case 'delta': {
       const t = m.threads[e.threadId];
       const msg = t?.messages.find((x) => x.id === e.messageId);
-      if (msg) msg.content += e.text;
+      if (msg) { msg.content += e.text; pages.upsert(t, msg); }
       break;
     }
     case 'run_state': {
       const was = m.running.has(e.threadId);
+      invalidate(m.running, e.threadId);
       if (e.running) m.running.add(e.threadId); else m.running.delete(e.threadId);
       const id = resolveAgentIdForThread(m, e.threadId) ?? e.agentId;
       if (was && !e.running && id && (e.threadId.startsWith('agent:') || e.threadId.startsWith('chat:'))) {
@@ -583,12 +753,14 @@ export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
     case 'context.usage': {
       const u = e.usage;
       if (u && typeof u.threadId === 'string') {
+        invalidate(m.contextUsage, u.threadId);
         m.contextUsage[u.threadId] = u;
       }
       break;
     }
     case 'compaction.status': {
       if (typeof e.threadId === 'string') {
+        invalidate(m.contextUsage, e.threadId);
         const cur = m.contextUsage[e.threadId];
         const compacting = Boolean(e.compacting);
         const compactionCount = typeof e.compactionCount === 'number' ? e.compactionCount : (cur?.compactionCount ?? 0);
@@ -616,15 +788,8 @@ export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
       }
       break;
     }
-    case 'approval_request': {
-      if (!m.approvals.some((x) => x.id === e.approval.id)) m.approvals.push(e.approval);
-      const a = agentById(m, e.approval.agentId);
-      const targetTh = e.approval.parentThreadId ?? e.approval.threadId;
-      if (!m.termFocused || m.openId !== e.approval.agentId || (targetTh && activeThread(m) !== targetTh)) ctx.notify(`${a?.name ?? 'A bot'} needs approval`, `${e.approval.tool}: ${e.approval.reason ?? ''}`);
-      break;
-    }
-    case 'approval_resolved': m.approvals = m.approvals.filter((x) => x.id !== e.id); m.dismissedApprovals.delete(e.id); break;
     case 'task': {
+      tasks.upsert(m, e.task);
       const list = m.panels.tasks ?? [];
       const i = list.findIndex((x) => x.id === e.task.id);
       if (i >= 0) list[i] = e.task; else list.unshift(e.task);
@@ -632,10 +797,16 @@ export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
       break;
     }
     case 'routine': case 'routine_run': if (m.view === 'routines') loadPanel(m, ctx); break;
-    case 'memory_changed': if (m.view === 'memory') loadPanel(m, ctx); break;
-    case 'identity_changed': if (m.view === 'identity' && (!e.agentId || e.agentId === m.openId)) loadPanel(m, ctx); break;
+    case 'memory_changed': if (m.view === 'memory') loadPanel(m, ctx, 'live'); break;
+    case 'identity_changed':
+      if (m.view === 'identity' && (!e.agentId || e.agentId === m.openId)) loadPanel(m, ctx);
+      if (m.view === 'files' && e.agentId === m.openId && e.file === 'agent.json') {
+        m.panels.filesPath = '.'; m.panels.idx = 0; m.panels.scroll = 0;
+        loadPanel(m, ctx);
+      }
+      break;
     case 'skills_changed':
-      if (m.view === 'skills' && (!e.agentId || e.agentId === m.openId)) loadPanel(m, ctx);
+      if (m.view === 'skills' && (!e.agentId || e.agentId === m.openId)) loadPanel(m, ctx, 'live');
       if (m.openId && (!e.agentId || e.agentId === m.openId)) loadComposerSkills(m, m.openId, ctx);
       break;
     case 'mcp_changed': case 'mcp_server':
@@ -643,26 +814,27 @@ export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
       break;
     case 'sidebar_changed':
       if (isValidSidebarState((e as { sidebar?: unknown }).sidebar)) {
+        if (e.sidebar.revision <= m.sidebarRevision) break;
+        invalidate(m, 'sidebar-read');
         applySidebarState(m, (e as { sidebar: SidebarState }).sidebar, ctx);
       } else if (m.features.sidebarSync) {
         syncSidebarOnConnect(m, ctx);
       }
       break;
     case 'agents_changed':
-      run(ctx, ctx.api.agents(), (m, a) => {
-        setAgents(m, a, ctx);
-        if (m.features.sidebarSync) syncSidebarOnConnect(m, ctx);
-      });
+      loadAgents(m, ctx);
+      if (m.features.sidebarSync) syncSidebarOnConnect(m, ctx);
       break;
     case 'agent_message.created': case 'agent_message.updated': {
       const r = e.agentMessage;
       if (!r) break;
+      mail.upsert(m, r);
       m.features.agentMessaging = true;
       const i = m.agentMessages.findIndex((x) => x.id === r.id);
       if (i >= 0) m.agentMessages[i] = r; else m.agentMessages.push(r);
       if (m.agentMessages.length > 2000) m.agentMessages.splice(0, m.agentMessages.length - 2000);
       // Pings: incoming message for a bot that isn't open; a reply that arrived for the sender.
-      const ping = (id: string) => { if (id === m.openId && m.termFocused) markAgentRead(m, id, ctx); else { m.agentUnread[id] = (m.agentUnread[id] ?? 0) + 1; run(ctx, ctx.api.agentUnread(), (m, u) => { m.agentUnread = u; }, () => {}); } }; // optimistic, then server truth
+      const ping = (id: string) => { if (id === m.openId && m.termFocused) markAgentRead(m, id, ctx); else { m.agentUnread[id] = (m.agentUnread[id] ?? 0) + 1; run(whileCurrent(ctx, claim(m, 'agent-unread')), ctx.api.agentUnread(), (m, u) => { m.agentUnread = u; }, () => {}); } };
       if (e.type === 'agent_message.created' && r.readAt == null) ping(r.toAgentId);
       if (e.type === 'agent_message.updated' && r.replyMessageId && r.replyReadAt == null) ping(r.fromAgentId);
       break;
@@ -678,6 +850,7 @@ function upsertMessage(m: Model, msg: Message, ctx: Ctx) {
   else if (m.routes[msg.id]) msg = { ...msg, meta: { ...(msg.meta ?? {}), route: m.routes[msg.id] } };
   const t = m.threads[msg.threadId];
   if (t) {
+    pages.upsert(t, msg);
     const i = t.messages.findIndex((x) => x.id === msg.id);
     if (i >= 0) t.messages[i] = msg;
     else {
@@ -687,8 +860,9 @@ function upsertMessage(m: Model, msg: Message, ctx: Ctx) {
   }
   const id = resolveAgentIdForThread(m, msg.threadId) ?? msg.agentId;
   if (!id) return;
-  if ((msg.role === 'user' || msg.role === 'assistant') && !isHiddenMessage(msg) && (msg.content || msg.meta?.text) && !msg.meta?.streaming) {
-    m.previews[id] = { text: previewOf(String(msg.meta?.text ?? msg.content)), at: msg.createdAt, role: msg.role };
+  invalidate(m.previews, id);
+  if (msg.createdAt >= (m.previews[id]?.at ?? 0) && (msg.role === 'user' || msg.role === 'assistant') && !isHiddenMessage(msg) && (msg.content || msg.meta?.text) && !msg.meta?.streaming) {
+    m.previews[id] = { id: msg.id, text: previewOf(String(msg.meta?.text ?? msg.content)), at: msg.createdAt, role: msg.role };
   }
   if (isReply(msg) && !m.counted.has(msg.id)) {
     m.counted.add(msg.id);
@@ -699,12 +873,31 @@ function upsertMessage(m: Model, msg: Message, ctx: Ctx) {
 }
 
 // ---- navigation ------------------------------------------------------------------------------------------
+/** Agents and chat summaries arrive independently. A synthetic Main row is not proof of ownership. */
+export function resumeComposer(m: Model, ctx: Ctx) {
+  const target = pendingComposer(m);
+  if (!target?.agentReady) return;
+  const { agentId, chatId } = target;
+  const chats = m.chats[agentId];
+  if (m.features.multipleChats && !chats) return;
+  m.initialChat = undefined;
+  if (m.openId || m.botCursor !== agentId || m.focus !== 'bots' || m.view !== 'chat'
+    || m.filter.active || m.overlays.length || m.browser || m.requestFocus) return;
+  if (selectedChatId(m, agentId) !== chatId) return;
+  if (m.features.multipleChats && !chats.some(c => c.id === chatId && c.agentId === agentId
+    && c.threadId === threadForChat(agentId, chatId) && c.archived === false)) return;
+  openAgent(m, agentId, ctx);
+}
+
 export function openAgent(m: Model, id: string, ctx: Ctx, focusInput = true) {
-  const prevTh = activeThread(m);
+  if (pendingComposer(m)?.agentId === id) {
+    return toast(m, 'Waiting for chat details. Press c to choose a chat.');
+  }
+  m.initialChat = undefined;
+  m.requestFocus = null;
   const cid = selectedChatId(m, id);
   const nextTh = threadForChat(id, cid);
-  if (prevTh && prevTh !== nextTh) m.drafts[prevTh] = m.input.text;
-  if (prevTh !== nextTh) { m.input = ed(m.drafts[nextTh] ?? ''); m.histIdx = null; m.attachments = []; m.composerPopup = { idx: 0, dismissed: null }; }
+  switchDraft(m, nextTh);
   m.openId = id;
   m.botCursor = id;
   m.view = 'chat';
@@ -756,11 +949,13 @@ function moveBot(m: Model, dir: 'up' | 'down' | 'left' | 'right' | 'top' | 'bott
       i = list.filter((e) => e.kind === 'tile').length - 1;
     }
   }
+  if (m.botCursor !== list[i].id) m.initialChat = undefined;
   m.botCursor = list[i].id;
   ensureBotVisible(m);
 }
 
 export function ensureBotVisible(m: Model) {
+  m.scrolledPastBot = undefined;
   const bl = botsLayout(m, botsListWidth(m));
   const e = bl.entries.find((x) => x.id === m.botCursor);
   const h = botsListHeight(m);
@@ -778,10 +973,10 @@ export function ensureBotVisible(m: Model) {
 }
 
 function cycleFocus(m: Model, dir: 1 | -1) {
-  const order: ('bots' | 'chat' | 'input')[] = m.openId ? ['bots', 'chat', 'input'] : ['bots'];
+  m.requestFocus = null;
+  const order: ('bots' | 'chat' | 'input')[] = m.view !== 'chat' ? ['bots', 'chat'] : m.openId ? ['bots', 'chat', 'input'] : ['bots'];
   const i = order.indexOf(m.focus);
   m.focus = order[(i + dir + order.length) % order.length];
-  if (m.focus !== 'bots' && m.view !== 'chat' && m.focus === 'input') m.view = 'chat';
 }
 
 function chatScroll(m: Model, delta: number, ctx: Ctx) {
@@ -803,6 +998,12 @@ export function currentChatGeom(m: Model) {
 
 /** Called before each render: keeps a scrolled-up view still while new lines arrive, clamps selection. */
 export function reconcile(m: Model) {
+  if (!m.overlays.length && m.welcome) {
+    const show = m.welcome;
+    m.welcome = undefined;
+    show();
+  }
+  syncRequests(m);
   if (m.openId && m.view === 'chat') {
     const thId = activeThread(m)!;
     const g = currentChatGeom(m);
@@ -815,7 +1016,7 @@ export function reconcile(m: Model) {
       if (cs.sel !== null && cs.sel >= tr.blocks.length) cs.sel = tr.blocks.length ? tr.blocks.length - 1 : null;
     }
   }
-  ensureBotVisible(m);
+  if (m.focus === 'bots' || m.scrolledPastBot !== m.botCursor) ensureBotVisible(m);
 }
 
 function selectBlock(m: Model, dir: 1 | -1) {
@@ -856,62 +1057,122 @@ function lastReply(m: Model): Message | undefined {
   const msgs = thId ? m.threads[thId]?.messages ?? [] : [];
   return [...msgs].reverse().find((x) => x.role === 'assistant' && x.content && visible(x));
 }
-function lastUser(m: Model): Message | undefined {
-  const thId = activeThread(m);
-  const msgs = thId ? m.threads[thId]?.messages ?? [] : [];
-  return [...msgs].reverse().find((x) => x.role === 'user' && x.content && !x.meta?.kind && !isHiddenMessage(x));
+function retryMessage(m: Model, ctx: Ctx) {
+  const th = activeThread(m), bot = m.openId;
+  if (!th || !bot) return;
+  if (m.failedSends[th]?.length) return chooseFailed(m, th, draft => {
+    if (m.openId === bot && activeThread(m) === th) send(m, ctx, draft);
+  });
+  if (m.sending.has(th)) return toast(m, 'Wait for the pending send before retrying.');
+  const history = m.threads[th];
+  if (history?.loading || history?.error) return toast(m, 'Wait for current chat history before retrying.');
+  const u = history?.messages.findLast(x => x.role === 'user');
+  if (!u) return toast(m, 'Nothing to retry.');
+  const route = m.routes[u.id] ?? u.meta?.route;
+  if (u.threadId !== th || u.agentId !== bot || Object.keys(u.meta ?? {}).some(key => key !== 'route')
+    || (route && route.action !== 'quick_answer') || m.chatTasks[th]?.some(t => t.originMessageId === u.id)) {
+    return toast(m, 'Cannot retry this as chat. Review the original task in Operator.');
+  }
+  const attachments = [];
+  for (const file of u.attachments ?? []) {
+    if (!file.dataUrl || !/^data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/]+=*$/.test(file.dataUrl)) {
+      return toast(m, 'Reattach the original images before sending this message again.');
+    }
+    attachments.push({ name: file.name ?? 'image', dataUrl: file.dataUrl, size: file.size ?? 0 });
+  }
+  send(m, ctx, { text: u.content, attachments });
 }
 
 // ---- sending -------------------------------------------------------------------------------------------
-function send(m: Model, ctx: Ctx, text?: string) {
+function send(m: Model, ctx: Ctx, retry?: Draft, confirmed = false) {
   const id = m.openId;
   if (!id) return;
   const cid = selectedChatId(m, id);
   const thId = threadForChat(id, cid);
-  const content = (text ?? m.input.text).replace(/\s+$/, '');
-  if (!content.trim() && !m.attachments.length) return;
-  if (!text && content.startsWith('/') && slash(m, content, ctx)) return;
+  const composer = { text: m.input.text.trimEnd(), attachments: [...m.attachments] };
+  const draft = retry ?? composer;
+  const content = draft.text;
+  const required = m.localDrafts?.requiredImages.get(thId) ?? 0;
+  if (!retry && required > draft.attachments.length) {
+    const input = m.input;
+    return confirm(m, 'Discard missing images?', 'Reattach with ^x. Confirm to remove the reminder without sending. Review the draft before pressing Enter again.', () => {
+      if (activeThread(m) === thId && m.input === input) m.localDrafts?.requiredImages.delete(thId);
+    }, true);
+  }
+  if (!content.trim() && !draft.attachments.length && !attachmentsReading.get(m.attachments)) return;
+  if (m.clearing.has(thId)) return toast(m, 'Wait for this chat to finish clearing.');
+  if (retry && KNOWN_SLASH_CMDS.has(content.trimStart().split(/\s+/, 1)[0].toLowerCase())) {
+    return toast(m, 'Cannot retry a command as chat. Review and enter it in the composer.');
+  }
+  if (sideCommand.test(content)) {
+    if (!writable(m)) return;
+    if (attachmentsReading.get(m.attachments) || draft.attachments.length) return toast(m, 'Finish and remove images before asking /btw.');
+    return askOnSide(m, ctx, id, cid, content.replace(sideCommand, '').trim());
+  }
+  if (!retry && content.startsWith('/') && slash(m, content, ctx)) return;
   if (!writable(m)) return;
+  if (attachmentsReading.get(m.attachments)) return toast(m, 'Still reading images. Wait, then send again.');
+  const failed = failedSend(m, thId, draft);
+  if (!confirmed && failed?.uncertain) {
+    return confirm(m, 'Send again?', `Delivery is uncertain. Check the chat first. Sending again may duplicate this message.\n${draftLabel(draft).slice(0, 200)}`, () => {
+      if (m.openId === id && activeThread(m) === thId && failedSend(m, thId, draft) === failed) send(m, ctx, draft, true);
+    }, true);
+  }
   if (!m.features.parallelTasks && m.running.has(thId)) { toast(m, `${agentById(m, id)?.name ?? 'The bot'} is still working — ^c stops it.`, 'info'); return; }
-  const atts = m.attachments.map((a) => ({ type: 'image' as const, name: a.name, dataUrl: a.dataUrl }));
-  if (!text) {
-    const h = m.local.history;
-    if (h[h.length - 1] !== content) h.push(content);
-    if (h.length > HISTORY_MAX) h.splice(0, h.length - HISTORY_MAX);
-    m.input = ed(); m.drafts[thId] = ''; m.histIdx = null; m.attachments = [];
+  const pending = beginSend(m, thId, draft);
+  if (!pending) return toast(m, 'Waiting for the server to acknowledge this message.');
+  const atts = draft.attachments.map((a) => ({ type: 'image' as const, name: a.name, dataUrl: a.dataUrl }));
+  if (!retry || (failed && sameDraft(draft, composer))) {
+    m.input = ed(); m.drafts[thId] = ''; m.histIdx = null; m.attachments = []; delete m.draftAttachments[thId];
+    m.localDrafts?.clear(m, thId);
   }
   chatOf(m, thId).scroll = 0;
   chatOf(m, thId).sel = null;
-  if (!m.features.parallelTasks) m.running.add(thId); // legacy optimistic; parallel servers emit run_state/chat_task
-  ctx.persist();
+  const running = m.running;
+  const optimistic = !m.features.parallelTasks && claim(running, thId);
+  if (optimistic) running.add(thId);
   const sendReq = cid === MAIN_CHAT_ID ? ctx.api.send(id, content, atts) : ctx.api.send(id, content, atts, cid);
-  run(ctx, sendReq, (m, res) => {
+  run(whileCurrent(ctx, pending.current), sendReq.then(res => {
+    if (res?.threadId != null && res.threadId !== thId) throw new Error('The server did not confirm this chat.');
+    return res;
+  }), (m, res) => {
+    pending.finish();
+    const h = m.local.threadHistory ??= [];
+    if (content && (h.at(-1)?.threadId !== thId || h.at(-1)?.text !== content)) h.push({ threadId: thId, text: content });
+    if (h.length > HISTORY_MAX) h.splice(0, h.length - HISTORY_MAX);
+    ctx.persist();
     if (res?.messageId && res?.route) {
       m.routes[res.messageId] = res.route;
       const msg = m.threads[thId]?.messages.find((x) => x.id === res.messageId);
       if (msg) msg.meta = { ...(msg.meta ?? {}), route: res.route };
     }
   }, (m, e) => {
-    if (!m.features.parallelTasks) m.running.delete(thId);
-    if (!text) {
-      if (activeThread(m) === thId && !m.input.text) {
-        m.input = ed(content);
-        m.attachments = atts.map((a) => ({ name: a.name ?? 'image', dataUrl: a.dataUrl, size: a.dataUrl.length }));
-      } else if (!m.drafts[thId]) {
-        m.drafts[thId] = content;
-      }
-    }
-    toast(m, `Not sent: ${errText(e)}`, 'error');
+    pending.finish();
+    if (optimistic && optimistic()) running.delete(thId);
+    const uncertain = pending.operation.uncertain || deliveryUncertain(e);
+    recoverSend(m, thId, pending.operation, uncertain);
+    const where = activeThread(m) === thId ? '' : ` in ${agentById(m, id)?.name ?? id} (${cid})`;
+    toast(m, `${uncertain ? 'Delivery uncertain' : 'Not sent'}${where}: ${errText(e)}`, 'error');
   });
 }
 
-const KNOWN_SLASH_CMDS = new Set(['/clear', '/retry', '/copy', '/chat', '/chats', '/tasks', '/stop', '/cancel', '/steer', '/task', '/help', '/theme', '/attach']);
+const WORKSPACE_CMDS = ['/operator', '/search', '/repo', '/btw'];
+const KNOWN_SLASH_CMDS = new Set(['/clear', '/retry', '/copy', '/chat', '/chats', '/tasks', '/stop', '/cancel', '/steer', '/task', '/help', '/theme', '/attach', ...WORKSPACE_CMDS]);
 
 function slash(m: Model, s: string, ctx: Ctx): boolean {
-  const [cmd, ...rest] = s.trim().split(/\s+/);
-  const arg = rest.join(' ');
-  const clear = () => { m.input = ed(); };
+  const [name] = s.split(/\s+/, 1);
+  const cmd = WORKSPACE_CMDS.includes(name.toLowerCase()) ? name.toLowerCase() : name;
+  const arg = s.slice(cmd.length).trim();
+  const clear = () => { m.input = ed(); m.histIdx = null; m.composerPopup = { idx: 0, dismissed: null }; };
   switch (cmd) {
+    case '/operator': clear(); openOperator(m, ctx); return true;
+    case '/search':
+      if (operatorAvailable(m) && arg.length > 200) { toast(m, 'Use up to 200 characters.', 'error'); return true; }
+      clear();
+      if (arg) openOperator(m, ctx, arg);
+      else openOperatorSearch(m, ctx);
+      return true;
+    case '/repo': clear(); openRepoTasks(m, ctx, m.openId); return true;
     case '/clear': clear(); act(m, 'clear-chat', ctx); return true;
     case '/retry': clear(); act(m, 'retry', ctx); return true;
     case '/copy': clear(); act(m, 'copy-last', ctx); return true;
@@ -954,14 +1215,23 @@ function stop(m: Model, ctx: Ctx): boolean {
   const thId = threadForChat(id, cid);
   if (!m.running.has(thId)) return false;
   const req = cid === MAIN_CHAT_ID ? ctx.api.stop(id) : ctx.api.stop(id, cid);
-  run(ctx, req, (m) => toast(m, 'Stopped.', 'info'));
+  run(ctx, req, (m, r) => toast(m, r?.stopped === true ? 'Stopped.' : r?.stopped === false ? 'Nothing was running.' : 'Stop not confirmed.', 'info'));
   return true;
 }
 
 function attachPath(m: Model, p: string, ctx: Ctx) {
-  run(ctx, ctx.readImage(p.replace(/^['"]|['"]$/g, '').replace(/\\ /g, ' ')), (m, img) => {
-    if (m.attachments.length >= 4) { toast(m, 'At most 4 images per message.', 'error'); return; }
-    m.attachments.push(img); toast(m, `Attached ${img.name}`, 'ok');
+  const threadId = activeThread(m), attachments = m.attachments;
+  if (!threadId) return;
+  const owns = () => (activeThread(m) === threadId ? m.attachments : m.draftAttachments[threadId]) === attachments;
+  attachmentsReading.set(attachments, (attachmentsReading.get(attachments) ?? 0) + 1);
+  const image = ctx.readImage(p.replace(/^['"]|['"]$/g, '').replace(/\\ /g, ' ')).finally(() => {
+    attachmentsReading.set(attachments, attachmentsReading.get(attachments)! - 1);
+  });
+  run(whileCurrent(ctx, owns), image, (m, img) => {
+    const active = activeThread(m) === threadId;
+    if (attachments.length >= 4) { toast(m, 'At most 4 images per message.', 'error'); return; }
+    attachments.push(img);
+    if (active) toast(m, `Attached ${img.name}`, 'ok');
   });
 }
 
@@ -969,7 +1239,24 @@ function attachPath(m: Model, p: string, ctx: Ctx) {
 export function field(key: string, label: string, value = '', more: Partial<FormField> = {}): FormField { return { key, label, value: ed(value), ...more }; }
 
 export function form(m: Model, title: string, fields: FormField[], submit: (v: Record<string, string>) => void, submitLabel?: string) {
-  m.overlays.push({ kind: 'form', title, fields, idx: 0, submit, submitLabel });
+  const dialog: Extract<Overlay, { kind: 'form' }> = { kind: 'form', title, fields, idx: 0, submitLabel,
+    submit: (values) => { if (!dialog.saving && m.overlays.at(-1) === dialog) submit(values); },
+  };
+  m.overlays.push(dialog);
+}
+
+export function submitForm<T>(m: Model, ctx: Ctx, request: () => Promise<T>, saved: (m: Model, value: T) => void, failed?: (m: Model, e: unknown) => void) {
+  const dialog = m.overlays.at(-1);
+  if (dialog?.kind !== 'form' || dialog.saving || !writable(m)) return;
+  dialog.saving = true;
+  run(whileCurrent(ctx, () => m.overlays.at(-1) === dialog), request(), (m, value) => {
+    m.overlays.pop();
+    saved(m, value);
+  }, (m, e) => {
+    dialog.saving = false;
+    if (failed) failed(m, e);
+    else dialog.error = errText(e);
+  });
 }
 
 function agentForm(m: Model, ctx: Ctx, a?: Agent) {
@@ -1029,7 +1316,7 @@ function setSection(m: Model, a: Agent, s: string, ctx: Ctx) {
 }
 
 // ---- actions ---------------------------------------------------------------------------------------------
-function targetAgent(m: Model): Agent | undefined { return agentById(m, m.focus === 'bots' ? m.botCursor : m.openId ?? m.botCursor); }
+function targetAgent(m: Model): Agent | undefined { return agentById(m, focusedBotId(m)); }
 
 /** Server lists are checked at the boundary: anything that isn't an array (or { items: [] }) is empty. */
 function asList<T>(x: T): T { const v = x as unknown as { items?: unknown }; return (Array.isArray(x) ? x : Array.isArray(v?.items) ? v.items : []) as T; }
@@ -1040,8 +1327,8 @@ function refreshRunOverlays(m: Model) {
 
 export function loadContextUsage(m: Model, id: string, thId: string, ctx: Ctx) {
   if (typeof ctx.api.context !== 'function') return;
-  run(ctx, ctx.api.context(id, thId), (m, view) => {
-    if (view?.usage && typeof view.usage.threadId === 'string') {
+  run(whileCurrent(ctx, claim(m.contextUsage, thId)), ctx.api.context(id, thId), (m, view) => {
+    if (view?.usage?.threadId === thId) {
       m.contextUsage[view.usage.threadId] = view.usage;
     }
   }, () => { /* optional on older Maestro servers */ });
@@ -1050,13 +1337,14 @@ export function loadContextUsage(m: Model, id: string, thId: string, ctx: Ctx) {
 export function loadRun(m: Model, id: string, ctx: Ctx) {
   const thId = activeThread(m, id) ?? thread(id);
   loadContextUsage(m, id, thId, ctx);
-  run(ctx, fetchRun(ctx.api, id, m.runSettings[id]?.scope, thId), (m, r) => {
-    if ((activeThread(m, id) ?? thread(id)) !== thId) return;
+  const scope = m.runSettings[id]?.scope ?? 'agent';
+  const current = claim(m.runSettings, id);
+  m.runSettings[id] = { ...emptyRun(), scope, threadId: thId };
+  run(whileCurrent(ctx, () => current() && activeThread(m, id) === thId), fetchRun(ctx.api, id, scope, thId), (m, r) => {
     m.runSettings[id] = r;
     refreshRunOverlays(m);
   }, (m, e) => {
-    if ((activeThread(m, id) ?? thread(id)) !== thId) return;
-    m.runSettings[id] = { ...emptyRun(), loaded: true, error: errText(e) };
+    m.runSettings[id] = { ...emptyRun(), scope, threadId: thId, loaded: true, error: errText(e) };
     refreshRunOverlays(m);
   });
 }
@@ -1090,6 +1378,7 @@ function runMenuContent(m: Model, a: Agent) {
 function runMenu(m: Model, a: Agent, ctx: Ctx) {
   const r = m.runSettings[a.id];
   if (!r?.loaded) { loadRun(m, a.id, ctx); toast(m, 'Loading model settings…', 'info'); return; }
+  if (r.error) { toast(m, r.error, 'error'); loadRun(m, a.id, ctx); return; }
   const existing = m.overlays.find((o): o is Extract<Overlay, { kind: 'picker' }> => o.kind === 'picker' && o.id === 'run-settings');
   if (existing) { existing.refresh?.(); return; }
   const content = runMenuContent(m, a);
@@ -1111,7 +1400,7 @@ function runMenu(m: Model, a: Agent, ctx: Ctx) {
     },
     pick: (v) => {
       const cur = m.runSettings[a.id];
-      if (!cur) return;
+      if (!cur?.loaded || cur.saving || cur.threadId !== activeThread(m) || m.openId !== a.id) return;
       if (v === 'scope') {
         cur.scope = cur.scope === 'chat' ? 'agent' : 'chat';
         overlay.refresh?.();
@@ -1127,7 +1416,9 @@ function runMenu(m: Model, a: Agent, ctx: Ctx) {
 
 function needRun(m: Model, a: Agent, ctx: Ctx, ok: (r: RunInfo) => boolean, what: string): RunInfo | null {
   const r = m.runSettings[a.id];
-  if (!r?.loaded) { loadRun(m, a.id, ctx); toast(m, 'Loading model settings…', 'info'); return null; }
+  if (!r?.loaded || r.threadId !== activeThread(m)) { loadRun(m, a.id, ctx); toast(m, 'Loading model settings…', 'info'); return null; }
+  if (r.saving) { toast(m, 'Saving model settings…'); return null; }
+  if (r.error) { toast(m, r.error, 'error'); return null; }
   if (!ok(r)) { toast(m, `${what} can't be changed on this server (${unsupported}).`, 'error'); return null; }
   return r;
 }
@@ -1194,38 +1485,42 @@ function rollbackRun(m: Model, agentId: string, expected: RunInfo, snap: RunInfo
   else toast(m, errText(e), 'error');
 }
 
-function putLlm(m: Model, a: Agent, body: Record<string, unknown>, ctx: Ctx, what: string) {
-  if (!writable(m)) return;
-  const r = m.runSettings[a.id];
+function ownsRun(m: Model, a: Agent, r: RunInfo) {
+  return m.runSettings[a.id] === r && m.openId === a.id && activeThread(m) === r.threadId;
+}
+
+function putLlm(m: Model, a: Agent, r: RunInfo, body: Record<string, unknown>, ctx: Ctx, what: string) {
+  if (!writable(m) || !ownsRun(m, a, r) || !r.loaded || r.saving) return;
   const where = r?.layered && r.scope === 'chat' ? 'this chat' : a.name;
   const savedMsg = `Saved for ${where}: ${what}`;
-  const snap = r ? cloneRun(r) : null;
-  const onErr = (m: Model, e: unknown) => {
-    if (r && snap) rollbackRun(m, a.id, r, snap, e);
-    else if (e instanceof ApiError && e.offline) toast(m, 'Offline: the server is unreachable. Changes need a connection.', 'error');
-    else toast(m, errText(e), 'error');
-  };
-  if (r?.layered) {
+  const snap = cloneRun(r);
+  r.saving = true;
+  const onErr = (m: Model, e: unknown) => rollbackRun(m, a.id, r, snap, e);
+  const request = whileCurrent(ctx, () => m.runSettings[a.id] === r);
+  if (r.layered) {
     // PUT replaces the layer's whole override: start from that layer, drop cleared fields.
     const full: Record<string, unknown> = { ...layerOf(r), ...body };
     for (const k of Object.keys(full)) if (full[k] === undefined || full[k] === null || full[k] === '') delete full[k];
     applyOptimisticLlm(r, body, full);
     refreshRunOverlays(m);
-    const path = r.scope === 'chat' ? threadLlmPath(a.id, activeThread(m, a.id) ?? thread(a.id)) : `/api/agents/${encodeURIComponent(a.id)}/llm`;
-    run(ctx, ctx.api.put(path, full), (m) => { toast(m, savedMsg, 'ok'); loadRun(m, a.id, ctx); }, onErr);
+    const path = r.scope === 'chat' ? threadLlmPath(a.id, r.threadId) : `/api/agents/${encodeURIComponent(a.id)}/llm`;
+    run(request, ctx.api.put(path, full), (m) => { toast(m, savedMsg, 'ok'); loadRun(m, a.id, ctx); }, onErr);
     return;
   }
   // PUT replaces the whole override, so carry the other fields along.
   const full: Record<string, unknown> = { provider: r?.overrideProvider || undefined, model: r?.overrideModel || undefined, ...(r?.effortSupported && r.effort ? { effort: r.effort } : {}), ...(r?.contextPerBot && r.contextOverride ? { contextWindow: r.contextOverride } : {}), ...body };
   if (r) { applyOptimisticLlm(r, body, full); refreshRunOverlays(m); }
-  run(ctx, ctx.api.put(`/api/agents/${encodeURIComponent(a.id)}/llm`, full), (m) => { toast(m, savedMsg, 'ok'); loadRun(m, a.id, ctx); }, onErr);
+  run(request, ctx.api.put(`/api/agents/${encodeURIComponent(a.id)}/llm`, full), (m) => { toast(m, savedMsg, 'ok'); loadRun(m, a.id, ctx); }, onErr);
 }
 
 function pickModel(m: Model, a: Agent, ctx: Ctx) {
   const r = needRun(m, a, ctx, (r) => r.modelSupported, 'The model');
   if (!r) return;
   const clis = r.layered ? ctx.api.get<{ clis?: { id: string; installed?: boolean; install?: string; auth?: { state?: string } }[] }>('/api/cli').catch(() => ({ clis: [] })) : Promise.resolve({ clis: [] });
-  run(ctx, Promise.all([ctx.api.providers(), clis]), (m, [pv, cl]) => {
+  const parent = m.overlays.at(-1), scope = r.scope, view = m.view;
+  const current = claim(r, 'model-picker');
+  const valid = () => current() && m.overlays.at(-1) === parent && m.view === view && ownsRun(m, a, r) && r.scope === scope;
+  run(whileCurrent(ctx, valid), Promise.all([ctx.api.providers(), clis]), (m, [pv, cl]) => {
     const provs = pv.providers ?? [];
     const cliById = new Map((cl.clis ?? []).map((c) => [c.id, c]));
     const inherited = r.layered ? !layerOf(r).model && !layerOf(r).provider : !r.overrideModel;
@@ -1245,8 +1540,9 @@ function pickModel(m: Model, a: Agent, ctx: Ctx) {
     const missing = ordered.filter((p) => p.kind === 'cli' && cliById.get(p.id)?.installed === false).map((p) => cliById.get(p.id)?.install).filter(Boolean);
     const note = r.layered ? `API keys and CLI sign-in live in 7 Settings.${missing.length ? ` Install a CLI with e.g. ${missing[0]}` : ''}` : undefined;
     m.overlays.push({ kind: 'picker', title: `Model for ${a.name}`, note, idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (v) => {
-      if (v === '\u0000default') return putLlm(m, a, { provider: undefined, model: undefined }, ctx, r.layered && r.scope === 'chat' ? 'bot default model' : 'server default model');
-      if (v === '\u0000custom') return form(m, `Model for ${a.name}`, [field('model', 'Model id', r.model, { placeholder: 'e.g. grok-4' })], (res) => { m.overlays.pop(); const mod = res.model.trim(); putLlm(m, a, { provider: r.provider || undefined, model: mod || undefined }, ctx, mod ? (r.provider && r.provider !== mod ? `${r.provider} · ${mod}` : mod) : 'default model'); });
+      if (!valid()) return;
+      if (v === '\u0000default') return putLlm(m, a, r, { provider: undefined, model: undefined }, ctx, r.layered && r.scope === 'chat' ? 'bot default model' : 'server default model');
+      if (v === '\u0000custom') return form(m, `Model for ${a.name}`, [field('model', 'Model id', r.model, { placeholder: 'e.g. grok-4' })], (res) => { m.overlays.pop(); const mod = res.model.trim(); putLlm(m, a, r, { provider: r.provider || undefined, model: mod || undefined }, ctx, mod ? (r.provider && r.provider !== mod ? `${r.provider} · ${mod}` : mod) : 'default model'); });
       const [provider, model] = v.split('\u0001');
       const cur = m.runSettings[a.id] ?? r;
       const sameProvider = !!cur.provider && provider === cur.provider;
@@ -1258,7 +1554,7 @@ function pickModel(m: Model, a: Agent, ctx: Ctx) {
       }
       const clearedNote = cleared.length ? ` (cleared ${cleared.join(' & ')})` : '';
       const label = model && model !== provider ? `${provider} · ${model}` : provider;
-      putLlm(m, a, { provider, model: model || undefined, ...(cur.layered && !sameProvider ? { effort: undefined, contextWindow: undefined } : {}) }, ctx, `${label}${clearedNote}`);
+      putLlm(m, a, r, { provider, model: model || undefined, ...(cur.layered && !sameProvider ? { effort: undefined, contextWindow: undefined } : {}) }, ctx, `${label}${clearedNote}`);
     } });
   });
 }
@@ -1270,10 +1566,11 @@ function pickContext(m: Model, a: Agent, ctx: Ctx) {
   const current = r.contextOverride;
   const items = [{ label: 'Automatic', value: 'auto', hint: current ? '' : 'current' }, ...CONTEXT_CHOICES.map((n) => ({ label: `${tokens(n)} tokens`, value: String(n), hint: current === n ? 'current' : '' })), { label: 'Custom…', value: 'custom' }];
   const apply = (n: number | null) => {
-    if (!writable(m)) return;
+    if (!writable(m) || !ownsRun(m, a, r) || r.saving) return;
     const label = n ? `${tokens(n)} tokens` : 'automatic';
-    if (r.contextPerBot) return putLlm(m, a, { contextWindow: n ?? undefined }, ctx, `context ${n ? tokens(n) : 'auto'}`);
+    if (r.contextPerBot) return putLlm(m, a, r, { contextWindow: n ?? undefined }, ctx, `context ${n ? tokens(n) : 'auto'}`);
     const snap = cloneRun(r);
+    r.saving = true;
     r.contextOverride = n;
     if (n) r.window = n;
     refreshRunOverlays(m);
@@ -1298,7 +1595,7 @@ function pickEffort(m: Model, a: Agent, ctx: Ctx) {
   const r = needRun(m, a, ctx, (r) => r.effortSupported, 'Reasoning effort');
   if (!r) return;
   const items = [{ label: 'Model default', value: '', hint: r.effort ? '' : 'current' }, ...r.efforts.map((e) => ({ label: e, value: e, hint: r.effort === e ? 'current' : '' }))];
-  m.overlays.push({ kind: 'picker', title: `Reasoning effort for ${a.name}`, idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (v) => putLlm(m, a, { effort: v || undefined }, ctx, `effort ${v || 'default'}`) });
+  m.overlays.push({ kind: 'picker', title: `Reasoning effort for ${a.name}`, idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (v) => putLlm(m, a, r, { effort: v || undefined }, ctx, `effort ${v || 'default'}`) });
 }
 
 export function act(m: Model, a: Action | string, ctx: Ctx) {
@@ -1311,7 +1608,11 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'quit': ctx.quit(0); return;
     case 'palette': m.overlays.push({ kind: 'palette', query: ed(), idx: 0 }); return;
     case 'help': m.overlays.push({ kind: 'help', scroll: 0 }); return;
-    case 'approvals': m.overlays.push({ kind: 'approvals', idx: 0 }); return;
+    case 'approvals': openRequests(m); return;
+    case 'operator': openOperator(m, ctx); return;
+    case 'operator-search': openOperatorSearch(m, ctx); return;
+    case 'repo-tasks': openRepoTasks(m, ctx); return;
+    case 'focus-secret': focusSecret(m); return;
     case 'rooms': openRooms(m, ctx); return;
     case 'tables': openSharedTables(m, ctx); return;
     case 'usage': openUsage(m, ctx); return;
@@ -1338,6 +1639,8 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'pause-all': togglePauseAll(m, ctx); return;
     case 'answer-secret': answerFirstSecret(m, ctx); return;
     case 'chains': openChains(m, ctx); return;
+    case 'peer-groups': case 'bot-connections': case 'bot-messaging': case 'messaging-limits': openMessaging(m, ctx, a); return;
+    case 'run-setup': runSetupAgain(m, ctx); return;
     case 'chats': openChatsOverlay(m, ctx); return;
     case 'prev-chat': cycleChat(m, -1, ctx); return;
     case 'next-chat': cycleChat(m, 1, ctx); return;
@@ -1348,23 +1651,23 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
       if (!rec) { toast(m, 'Select a bot message card first ([ ]).', 'info'); return; }
       cancelMessage(m, rec.id, ctx); return;
     }
-    case 'answer-question': {
-      const b = selectedBlock(m);
-      const rec = (b ? m.agentMessages.find((r) => r.intent === 'question' && (r.targetMessageId === b.msgId || r.replyMessageId === b.msgId || r.senderMessageId === b.msgId)) : undefined) ?? m.agentMessages.filter((r) => r.intent === 'question' && r.toAgentId === m.openId && isLive(r)).at(-1);
-      if (!rec) { toast(m, 'No bot is waiting on an answer here.', 'info'); return; }
-      answerQuestion(m, rec, ctx); return;
-    }
+    case 'answer-question': answerInChat(m, ctx, selectedBlock(m)?.msgId); return;
     case 'browser-view': {
       const id = agent?.id;
       if (!id) { toast(m, 'Pick a bot first.', 'info'); return; }
       openViewer(m, ctx, id);
       return;
     }
-    case 'attach-pane':
+    case 'attach-pane': {
       m.attachPane = !m.attachPane;
-      if (m.attachPane && (layout(m).right?.w ?? 0) < 70 && !layout(m).attach) toast(m, 'The attach pane needs a wider terminal (about 130 columns).', 'info');
-      if (m.attachPane) run(ctx, ctx.api.tasks(), (m, t) => { m.panels.tasks = asList(t); }, () => {});
+      if (!m.attachPane) return;
+      const L = layout(m);
+      if (!L.attach) toast(m, !m.openId || !L.right || m.view !== 'chat'
+        ? 'Open a chat to see the attach pane.'
+        : `Attach needs ${MIN_ATTACH_WIDTH} chat columns. Widen the terminal.`);
+      if (m.view !== 'tasks') loadTasks(m, ctx);
       return;
+    }
     case 'theme': setTheme(m, nextTheme(m), ctx); return;
     case 'focus-next': cycleFocus(m, 1); return;
     case 'focus-prev': cycleFocus(m, -1); return;
@@ -1378,19 +1681,22 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
       return;
     }
     case 'update-auto': {
-      const order = ['apply', 'notify', 'off'] as const;
-      const cur = m.cfg.autoUpdate ?? 'apply';
-      const next = order[(order.indexOf(cur) + 1) % order.length];
-      m.cfg = { ...m.cfg, autoUpdate: next };
+      const { nextMode, modeLock } = updateSettings(m.cfg);
+      if (modeLock) return toast(m, `Auto-update controlled by ${modeLock}.`);
+      m.cfg = { ...m.cfg, autoUpdate: nextMode };
       ctx.saveConfig(m.cfg);
-      toast(m, `Auto-update: ${next}`, 'ok');
+      if (nextMode === 'off' && m.update?.status !== 'rolled-back') m.update = null;
+      else if (nextMode === 'notify' && m.update?.status === 'staged') m.update = { ...m.update, status: 'available' };
+      toast(m, `Auto-update: ${nextMode} on next start`, 'ok');
       return;
     }
     case 'update-channel': {
-      const next = m.cfg.updateChannel === 'latest' ? 'stable' : 'latest';
-      m.cfg = { ...m.cfg, updateChannel: next };
+      const { nextChannel, channelLock } = updateSettings(m.cfg);
+      if (channelLock) return toast(m, `Update channel controlled by ${channelLock}.`);
+      m.cfg = { ...m.cfg, updateChannel: nextChannel };
       ctx.saveConfig(m.cfg);
-      toast(m, `Update channel: ${next}`, 'ok');
+      if (m.update?.status !== 'rolled-back') m.update = null;
+      toast(m, `Update channel: ${nextChannel} on next start`, 'ok');
       return;
     }
     case 'stop': if (!stop(m, ctx)) toast(m, 'Nothing is running.', 'info'); return;
@@ -1399,6 +1705,11 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     const v = a.slice(5) as View;
     if (!VIEWS.includes(v)) return;
     if (v === 'identity' && !m.features.identity) { toast(m, 'This server has no bot identity files. Update Maestro to use 8 Identity.', 'info'); return; }
+    if (v === 'files' && m.focus === 'bots') {
+      if (!agent) return toast(m, 'Select a bot to browse its files.');
+      if (agent.id !== m.openId) openAgent(m, agent.id, ctx, false);
+      if (m.openId !== agent.id) return;
+    }
     if (!m.openId && v !== 'chat' && m.botCursor) openAgent(m, m.botCursor, ctx, false);
     m.view = v;
     m.panels.idx = 0; m.panels.scroll = 0;
@@ -1417,30 +1728,8 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'delete-agent': if (agent) confirm(m, `Delete ${agent.name}?`, `This deletes ${agent.name}'s chat history, tasks and routines on the server. It can't be undone.`, () => {
       if (!writable(m)) return;
       run(ctx, ctx.api.deleteAgent(agent.id), (m) => {
-        m.agents = m.agents.filter((x) => x.id !== agent.id);
-        pruneRoutesForThread(m, thread(agent.id));
-        delete m.threads[thread(agent.id)];
-        delete m.chat[thread(agent.id)];
-        delete m.drafts[thread(agent.id)];
-        delete m.chatTasks[thread(agent.id)];
-        delete m.contextUsage[thread(agent.id)];
-        for (const c of m.chats[agent.id] ?? []) {
-          pruneRoutesForThread(m, c.threadId);
-          delete m.threads[c.threadId];
-          delete m.chat[c.threadId];
-          delete m.drafts[c.threadId];
-          delete m.chatTasks[c.threadId];
-          delete m.contextUsage[c.threadId];
-        }
-        for (const [thId, snap] of Object.entries(m.contextUsage)) {
-          if (snap?.agentId === agent.id || thId.startsWith(`${thread(agent.id)}:`)) {
-            delete m.contextUsage[thId];
-          }
-        }
-        delete m.chats[agent.id];
-        delete m.local.selectedChat[agent.id];
-        if (m.openId === agent.id) { m.openId = null; m.focus = 'bots'; }
-        m.botCursor = firstVisible(m);
+        invalidate(m, 'agents');
+        setAgents(m, m.agents.filter((x) => x.id !== agent.id), ctx);
         toast(m, `Deleted ${agent.name}.`, 'ok');
       });
     }, true); return;
@@ -1465,36 +1754,48 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
       toast(m, next.primary ? `${agent.name} is your primary bot ★` : 'No primary bot.', 'ok');
     } return;
     case 'section': if (agent) pickSection(m, agent, ctx); return;
-    case 'retry': {
-      const u = lastUser(m);
-      if (!u) { toast(m, 'Nothing to retry.', 'info'); return; }
-      send(m, ctx, u.content); return;
-    }
+    case 'retry': return retryMessage(m, ctx);
     case 'copy-last': {
       const r = lastReply(m);
       if (!r) { toast(m, 'No reply to copy yet.', 'info'); return; }
       ctx.copy(r.content); toast(m, 'Copied the last reply.', 'ok'); return;
     }
     case 'clear-chat': if (m.openId) { const id = m.openId; const cid = selectedChatId(m, id); const thId = threadForChat(id, cid); const name = agentById(m, id)?.name ?? 'this bot'; confirm(m, 'Clear chat history?', `Deletes every message in this chat with ${name} on the server.`, () => {
-      if (!writable(m)) return;
+      if (!writable(m) || activeThread(m) !== thId || m.clearing.has(thId)) return;
+      m.clearing.add(thId);
       const req = cid === MAIN_CHAT_ID ? ctx.api.clear(id) : ctx.api.clear(id, cid);
-      run(ctx, req, (m) => { pruneRoutesForThread(m, thId); const t = m.threads[thId]; if (t) { t.messages = []; t.hasMore = false; t.oldestId = null; } delete m.chatTasks[thId]; delete m.contextUsage[thId]; if (cid === MAIN_CHAT_ID) delete m.previews[id]; loadContextUsage(m, id, thId, ctx); toast(m, 'Chat cleared.', 'ok'); });
+      run(ctx, req, (m) => {
+        if (!m.clearing.delete(thId)) return;
+        pruneRoutesForThread(m, thId);
+        m.threads[thId] = { messages: [], hasMore: false, oldestId: null, loaded: true, loading: false, loadingOlder: false };
+        delete m.chatTasks[thId]; delete m.contextUsage[thId]; delete m.failedSends[thId]; m.sending.delete(thId);
+        m.local.threadHistory = m.local.threadHistory?.filter((entry) => entry.threadId !== thId);
+        if (activeThread(m) === thId) m.histIdx = null;
+        ctx.persist();
+        m.overlays = m.overlays.filter((o) => o.kind !== 'chat-tasks' || o.threadId !== thId);
+        if (cid === MAIN_CHAT_ID) { invalidate(m.previews, id); delete m.previews[id]; }
+        loadContextUsage(m, id, thId, ctx);
+        toast(m, 'Chat cleared.', 'ok');
+      }, (m, e) => { if (m.clearing.delete(thId)) toast(m, errText(e), 'error'); });
     }, true); } return;
-    case 'attach-file': form(m, 'Attach an image', [field('path', 'File path', '', { placeholder: '~/Pictures/screenshot.png', hint: 'png, jpg, gif or webp · up to 8 MB' })], (v) => { m.overlays.pop(); if (v.path.trim()) attachPath(m, v.path.trim(), ctx); }, 'attach'); return;
+    case 'attach-file': {
+      const th = activeThread(m), owner = m.openId, generation = m.attachments;
+      if (!th) return toast(m, 'Open a chat first.');
+      form(m, 'Attach an image', [field('path', 'File path', '', { placeholder: '~/Pictures/screenshot.png', hint: 'png, jpg, gif or webp · up to 8 MB' })], (v) => {
+        m.overlays.pop();
+        if (m.openId !== owner || activeThread(m) !== th || m.attachments !== generation) return toast(m, 'Draft changed. Reopen Attach in the intended chat.');
+        if (v.path.trim()) attachPath(m, v.path.trim(), ctx);
+      }, 'attach');
+      return;
+    }
     case 'editor': {
-      const id = m.openId;
-      run(ctx, ctx.edit(m.input.text, 'md'), (m, text) => { if (text !== null && m.openId === id) { m.input = ed(text.replace(/\n$/, '')); m.focus = 'input'; } });
+      const th = activeThread(m), input = m.input;
+      run(ctx, ctx.edit(input.text, 'md'), (m, text) => { if (text !== null && activeThread(m) === th && m.input === input) { m.input = ed(text.replace(/\n$/, '')); m.focus = 'input'; } });
       return;
     }
     case 'new-task': if (m.openId) newTask(m, ctx); return;
     case 'new-routine': if (m.openId) newRoutine(m, ctx); return;
-    case 'add-memory': form(m, 'Remember', [field('content', 'Fact', '', { multiline: true, placeholder: 'e.g. I prefer window seats' }), field('scope', 'Only for this bot? (y/n)', 'n'), ...(m.features.identity ? [field('type', 'Type', 'fact', { hint: MEMORY_TYPES.join(' · ') })] : [])], (v) => {
-      if (!v.content.trim() || !writable(m)) return;
-      const type = m.features.identity ? MEMORY_TYPES.find((t) => t === (v.type ?? '').trim().toLowerCase()) : undefined;
-      if (m.features.identity && !type) { const o = m.overlays[m.overlays.length - 1]; if (o?.kind === 'form') o.error = `Type is one of: ${MEMORY_TYPES.join(', ')}.`; return; }
-      m.overlays.pop();
-      run(ctx, ctx.api.addMemory(v.content.trim(), /^y/i.test(v.scope) ? m.openId : null, type), (m) => { toast(m, 'Remembered.', 'ok'); if (m.view === 'memory') loadPanel(m, ctx); });
-    }, 'save'); return;
+    case 'add-memory': return addMemory(m, ctx);
   }
 }
 
@@ -1535,7 +1836,7 @@ function newRoutine(m: Model, ctx: Ctx) {
       if (!resolved.ok) { const o = m.overlays[m.overlays.length - 1]; if (o?.kind === 'form') o.error = resolved.error; return; }
       chatId = resolved.chatId;
     }
-    run(ctx, ctx.api.createRoutine({ agentId: id, name: v.name.trim(), cron: v.cron.trim(), prompt: v.prompt, ...(chatId !== undefined ? { chatId } : {}) }), (m) => { m.overlays.pop(); toast(m, 'Routine saved.', 'ok'); m.view = 'routines'; loadPanel(m, ctx); }, (m, e) => { const o = m.overlays[m.overlays.length - 1]; if (o?.kind === 'form') o.error = errText(e); });
+    submitForm(m, ctx, () => ctx.api.createRoutine({ agentId: id, name: v.name.trim(), cron: v.cron.trim(), prompt: v.prompt, ...(chatId !== undefined ? { chatId } : {}) }), (m) => { toast(m, 'Routine saved.', 'ok'); m.view = 'routines'; loadPanel(m, ctx); });
   }, 'save');
 }
 
@@ -1565,6 +1866,15 @@ function runCode(m: Model, ctx: Ctx) {
 export function update(m: Model, ev: InputEvent, ctx: Ctx) {
   if (ev.type === 'focus') { m.termFocused = ev.focused; if (ev.focused && m.openId) { markRead(m, m.openId); markAgentRead(m, m.openId, ctx); } return; }
   if (ev.type === 'report') return report(m, ev);
+  syncRequests(m);
+  if (layout(m).tooSmall) {
+    if (ev.type === 'key' && ev.key.id === 'ctrl+c') ctx.quit();
+    else if (!m.browser && !m.overlays.length && m.focus === 'input' && m.view === 'chat') {
+      if (ev.type === 'paste') paste(m, ev.text);
+      else if (ev.type === 'key' && ev.key.text) m.input = insert(m.input, ev.key.text);
+    }
+    return;
+  }
   if (m.browser && !m.overlays.length) {
     if (ev.type === 'paste') return viewerPaste(m, ev.text, ctx);
     if (ev.type === 'mouse') return viewerMouse(m, ev, ctx);
@@ -1584,11 +1894,19 @@ function report(m: Model, ev: Extract<InputEvent, { type: 'report' }>) {
 
 function paste(m: Model, text: string) {
   const o = m.overlays[m.overlays.length - 1];
+  m.quitArmedAt = 0;
+  if (o?.kind === 'rooms' && o.room) {
+    o.room.input = insert(o.room.input, text);
+    o.room.popup = { idx: 0, dismissed: null };
+    return;
+  }
+  if (o?.kind === 'form' && o.saving) return;
   if (o?.kind === 'form') { const f = o.fields[o.idx]; f.value = insert(f.value, f.multiline ? text : text.replace(/\n/g, ' ')); return; }
   if (o?.kind === 'palette') { o.query = insert(o.query, text.replace(/\n/g, ' ')); o.idx = 0; return; }
   if (o) return;
   if (m.filter.active) { m.filter.text = insert(m.filter.text, text.replace(/\n/g, ' ')); return; }
   if (!m.openId) return;
+  m.requestFocus = null;
   m.focus = 'input';
   m.view = 'chat';
   m.input = insert(m.input, text);
@@ -1609,34 +1927,9 @@ function dispatchContextAction(m: Model, ctxName: ReturnType<typeof keyCtx>, a: 
     act(m, a, ctx);
     return;
   }
-  if (ctxName === 'takeover') {
-    if (a.startsWith('takeover-')) {
-      const t = takeoverForOpen(m);
-      if (t) takeoverAction(m, t, a.replace('takeover-', '') as TakeoverAction, ctx);
-      return;
-    }
-    act(m, a, ctx);
-    return;
-  }
-  if (ctxName === 'secret') {
-    const r = pendingSecretForOpen(m);
-    if (a === 'secret-answer') { if (r) answerSecret(m, r, ctx); return; }
-    if (a === 'secret-decline') { if (r) declineSecret(m, r, ctx); return; }
-    if (a === 'secret-later') { if (r) { m.dismissedSecrets.add(r.id); toast(m, 'Left pending. S answers it any time; the bot waits.', 'info'); } return; }
-    act(m, a, ctx);
-    return;
-  }
-  if (ctxName === 'approval') {
-    const p = pendingForOpen(m);
-    if (a === 'approve') { if (p) decideApproval(m, p, true, ctx); return; }
-    if (a === 'deny') { if (p) decideApproval(m, p, false, ctx); return; }
-    if (a === 'approve-bot') { if (p) decideApproval(m, p, true, ctx, 'agent'); return; }
-    if (a === 'approve-all-bots') { if (p) decideApproval(m, p, true, ctx, 'global'); return; }
-    if (a === 'approve-like') { if (p) decideLike(m, p, true, ctx); return; }
-    if (a === 'deny-like') { if (p) decideLike(m, p, false, ctx); return; }
-    if (a === 'later') { if (p) { m.dismissedApprovals.add(p.id); toast(m, 'Left pending. ^p shows every approval.', 'info'); } return; }
-    act(m, a, ctx);
-    return;
+  if (ctxName === 'takeover' || ctxName === 'secret' || ctxName === 'approval') {
+    if (a === 'palette' || a === 'help' || a === 'attach-pane') return act(m, a, ctx);
+    return cardAction(m, a, ctx);
   }
   if (ctxName === 'bots') return botsAction(m, a, ctx);
   if (ctxName === 'chat') return chatAction(m, a, ctx);
@@ -1646,19 +1939,25 @@ function dispatchContextAction(m: Model, ctxName: ReturnType<typeof keyCtx>, a: 
   }
 }
 
+function scrollBy(offset: number, delta: number, max: number) {
+  const start = Math.max(0, Math.min(offset, max));
+  return Math.max(0, Math.min(start + delta, max));
+}
+
 function mouse(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, ctx: Ctx) {
   if (ev.action === 'wheelup' || ev.action === 'wheeldown') {
     if (m.overlays.length) {
       const o = m.overlays[m.overlays.length - 1];
       const d = ev.action === 'wheelup' ? -3 : 3;
-      if (o.kind === 'help' || o.kind === 'detail') o.scroll = Math.max(0, o.scroll + d);
+      if (o.kind === 'help' || o.kind === 'detail') o.scroll = scrollBy(o.scroll, d, overlayScrollMax(m, o));
       else if (o.kind === 'chat-tasks' && o.detail) o.detailScroll = Math.max(0, o.detailScroll + d);
-      else if (o.kind === 'palette' || o.kind === 'picker' || o.kind === 'approvals' || o.kind === 'chats' || o.kind === 'chat-tasks') {
+      else if (o.kind === 'approvals') selectRequest(m, o, o.idx + Math.sign(d));
+      else if (o.kind === 'admin') overlayKey(m, mkKey(d > 0 ? 'down' : 'up'), ctx);
+      else if (o.kind === 'palette' || o.kind === 'picker' || o.kind === 'chats' || o.kind === 'chat-tasks') {
         const listLen = o.kind === 'palette' ? filteredCommands(m, o.query.text).length
           : o.kind === 'picker' ? o.items.length
-            : o.kind === 'approvals' ? m.approvals.length + (m.features.takeover ? m.takeovers.length : 0)
-              : o.kind === 'chats' ? (o.items ?? chatsForAgent(m, o.agentId)).length
-                : sortedTasksForThread(m, o.threadId).length;
+            : o.kind === 'chats' ? (o.items ?? chatsForAgent(m, o.agentId)).length
+              : sortedTasksForThread(m, o.threadId).length;
         o.idx = Math.max(0, Math.min(Math.max(0, listLen - 1), o.idx + Math.sign(d)));
       }
       return;
@@ -1669,13 +1968,19 @@ function mouse(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, ctx: Ctx) {
     if (inside(L.left)) {
       const bl = botsLayout(m, botsListWidth(m));
       const h = botsListHeight(m);
-      let next = m.botScroll + d * 3;
-      if (d < 0 && m.botScroll > 0 && m.botScroll <= bl.pinnedHeight) next = Math.max(0, Math.floor((m.botScroll - 1) / TILE_H) * TILE_H);
-      else if (d > 0 && m.botScroll < bl.pinnedHeight) next = Math.min(bl.pinnedHeight, (Math.floor(m.botScroll / TILE_H) + 1) * TILE_H);
+      const start = effectiveBotScroll(bl, m.botScroll, h);
+      let next = start + d * 3;
+      if (d < 0 && start > 0 && start <= bl.pinnedHeight) next = start - TILE_H;
+      else if (d > 0 && start < bl.pinnedHeight) next = start + TILE_H;
       m.botScroll = effectiveBotScroll(bl, next, h);
+      if (m.focus === 'bots') {
+        const visible = bl.entries.filter(e => e.y >= m.botScroll && e.y + e.h <= m.botScroll + h);
+        if (visible.length && !visible.some(e => e.id === m.botCursor)) m.botCursor = visible.at(d > 0 ? 0 : -1)!.id;
+      } else if (m.botScroll !== start) m.scrolledPastBot = m.botCursor;
     }
     else if (inside(L.right)) {
       if (m.view === 'chat') chatScroll(m, -d * 3, ctx);
+      else if (m.view === 'files' && m.panels.files?.type === 'file') m.panels.scroll = scrollBy(m.panels.scroll, d * 3, fileScrollMax(m));
       else { const items = panelItems(m); m.panels.idx = stepPanelIdx(items, clampPanelIdx(items, m.panels.idx, 1), d); }
     }
     return;
@@ -1700,6 +2005,12 @@ function mouse(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, ctx: Ctx) {
     case 'overlay-row': {
       const o = m.overlays[m.overlays.length - 1];
       if (!o || o.kind !== h.overlayKind) return;
+      if (o.kind === 'approvals') {
+        const wasSelected = o.idx === h.idx;
+        selectRequest(m, o, h.idx);
+        if (wasSelected) overlayKey(m, mkKey('enter'), ctx);
+        return;
+      }
       if (h.immediate) {
         o.idx = h.idx;
         m.lastClick = undefined;
@@ -1718,10 +2029,10 @@ function mouse(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, ctx: Ctx) {
     case 'bot': m.botCursor = h.agentId; openAgent(m, h.agentId, ctx, true); return;
     case 'bots-area': m.focus = 'bots'; return;
     case 'header-model': act(m, 'run-settings', ctx); return;
-    case 'header-chats': act(m, 'chats', ctx); return;
-    case 'header-tasks': case 'task-strip': act(m, 'chat-tasks', ctx); return;
+    case 'header-chats': openChatsOverlay(m, ctx, m.openId); return;
+    case 'header-tasks': case 'task-strip': openChatTasksOverlay(m, ctx, undefined, m.openId); return;
     case 'header-approvals': act(m, 'approvals', ctx); return;
-    case 'chat-input': if (m.openId) m.focus = 'input'; return;
+    case 'chat-input': if (m.openId) { m.requestFocus = null; m.focus = 'input'; } return;
     case 'chat-body': if (m.openId) m.focus = 'chat'; return;
     case 'panel-row': {
       if (h.immediate) {
@@ -1755,14 +2066,17 @@ function key(m: Model, k: Key, ctx: Ctx) {
     return;
   }
   if (k.id === 'ctrl+c') return ctrlC(m, ctx);
-  // ESC and the next key can arrive in one read when we were busy (a big render, a slow terminal link):
-  // the terminal can't tell that apart from alt+key. An unbound alt+char is ESC followed by that char.
+  // A single read can combine Esc with a printable key or Tab. Explicit CSI Alt+Tab is unambiguous.
   const alt = /^alt\+(.)$/u.exec(k.id);
-  if (alt && !isBound(k.id)) { key(m, mkKey('escape'), ctx); key(m, printable(alt[1]), ctx); return; }
+  if ((alt || (k.escPrefixed && k.id === 'alt+tab')) && !isBound(k.id)) {
+    key(m, mkKey('escape'), ctx);
+    return key(m, alt ? printable(alt[1]) : mkKey('tab'), ctx);
+  }
   m.quitArmedAt = 0;
   if (m.overlays.length) return overlayKey(m, k, ctx);
   if (m.filter.active) return filterKey(m, k, ctx);
   const ctxName = keyCtx(m);
+  if (k.id === 'ctrl+p' && (m.approvals.length || m.takeovers.length)) return openRequests(m);
   if (ctxName === 'input') {
     const pop = activeComposerPopup(m);
     if (pop) {
@@ -1793,7 +2107,7 @@ function key(m: Model, k: Key, ctx: Ctx) {
   }
   const typing = ctxName === 'input' || ctxName === 'approval' || ctxName === 'takeover' || ctxName === 'secret';
   const globalA = lookup('global', k.id);
-  if (globalA && !(typing && k.id === 'tab' && false)) return act(m, globalA, ctx);
+  if (globalA) return act(m, globalA, ctx);
   if (ctxName === 'panel') {
     const pa = lookup('panel', k.id, m.view);
     if (pa) return panelAction(m, pa, ctx);
@@ -1801,44 +2115,39 @@ function key(m: Model, k: Key, ctx: Ctx) {
   if (!typing) { const na = lookupNotTyping(k.id); if (na) return act(m, na, ctx); }
   const a = lookup(ctxName, k.id, m.view);
   if (ctxName === 'input') return inputKey(m, k, a, ctx);
-  if (!a) return;
-  if (ctxName === 'takeover') {
-    const t = takeoverForOpen(m);
-    if (t) takeoverAction(m, t, a.replace('takeover-', '') as TakeoverAction, ctx);
-    return;
-  }
-  if (ctxName === 'secret') {
-    const r = pendingSecretForOpen(m);
-    if (!r) return;
-    if (a === 'secret-answer') answerSecret(m, r, ctx);
-    else if (a === 'secret-decline') declineSecret(m, r, ctx);
-    else if (a === 'secret-later') { m.dismissedSecrets.add(r.id); toast(m, 'Left pending. S answers it any time; the bot waits.', 'info'); }
-    return;
-  }
-  if (ctxName === 'approval') {
-    const p = pendingForOpen(m);
-    if (!p) return;
-    if (a === 'approve') decideApproval(m, p, true, ctx);
-    else if (a === 'deny') decideApproval(m, p, false, ctx);
-    else if (a === 'approve-bot') decideApproval(m, p, true, ctx, 'agent');
-    else if (a === 'approve-all-bots') decideApproval(m, p, true, ctx, 'global');
-    else if (a === 'approve-like') decideLike(m, p, true, ctx);
-    else if (a === 'deny-like') decideLike(m, p, false, ctx);
-    else if (a === 'later') { m.dismissedApprovals.add(p.id); toast(m, 'Left pending. ^p shows every approval.', 'info'); }
-    return;
-  }
-  if (ctxName === 'bots') return botsAction(m, a, ctx);
-  if (ctxName === 'chat') return chatAction(m, a, ctx);
-  if (ctxName === 'panel') return panelAction(m, a, ctx);
+  if (a) dispatchContextAction(m, ctxName, a, ctx);
 }
 
 function ctrlC(m: Model, ctx: Ctx) {
-  if (m.overlays.length) { m.overlays.pop(); m.quitArmedAt = m.now; return; }
-  if (stop(m, ctx)) { m.quitArmedAt = m.now; return; }
-  if (m.focus === 'input' && m.input.text) { m.input = ed(); m.quitArmedAt = m.now; toast(m, 'Cleared. ^c again to quit.', 'info'); return; }
+  if (m.overlays.length) {
+    const closed = m.overlays.pop();
+    if (closed?.kind === 'confirm' && closed.quitWithDraft && m.quitArmedAt && m.now - m.quitArmedAt < 1500) return ctx.quit(0);
+    if (closed?.kind === 'picker') closed.cancel?.();
+    if (closed?.kind === 'rooms') leaveRoom(m, closed);
+    m.quitArmedAt = m.now;
+    return;
+  }
+  if (m.requestFocus) { m.requestFocus = null; return; }
   if (m.filter.active || m.filter.text.text) { m.filter = { active: false, text: ed() }; m.quitArmedAt = m.now; return; }
   if (m.quitArmedAt && m.now - m.quitArmedAt < 1500) { ctx.quit(0); return; }
   m.quitArmedAt = m.now;
+  if (m.focus !== 'bots' && m.view === 'chat' && stop(m, ctx)) return;
+  const th = activeThread(m);
+  if (m.focus === 'input' && (m.input.text || m.attachments.length || attachmentsReading.get(m.attachments) || (th && m.localDrafts?.requiredImages.has(th)))) {
+    const input = m.input;
+    const clear = () => {
+      if (activeThread(m) !== th || m.input !== input) return;
+      m.input = ed(); m.attachments = []; m.histIdx = null;
+      if (th) m.localDrafts?.clear(m, th);
+      toast(m, m.localDrafts?.enabled ? 'Draft cleared.' : 'Cleared. ^c again to quit.', 'info');
+    };
+    if (m.localDrafts?.enabled) {
+      m.overlays.push({ kind: 'confirm', title: 'Discard this draft?', danger: true, quitWithDraft: true, yes: clear,
+        body: 'Press ^c again to quit without clearing. Only unsent text can be recovered. Press y to clear text and images instead.' });
+      return;
+    }
+    return clear();
+  }
   toast(m, 'Press ^c again to quit.', 'info');
 }
 
@@ -1882,6 +2191,15 @@ function chatAction(m: Model, a: Action, ctx: Ctx) {
     case 'bottom': if (m.openId) { const cs = chatOf(m, activeThread(m)!); cs.scroll = 0; cs.sel = null; } return;
     case 'prev-block': return selectBlock(m, -1);
     case 'next-block': return selectBlock(m, 1);
+    case 'inspect-image': case 'save-image':
+      return receivedImage(m, ctx, a, () => selectedBlock(m)?.msgId, id => {
+        const body = currentChatGeom(m)?.body;
+        if (!body || !m.openId) return;
+        const chat = chatOf(m, activeThread(m)!);
+        const tr = transcriptOf(m, m.openId, body.w);
+        const block = tr.blocks.find(b => b.msgId === id);
+        if (block) { chat.lastTotal = tr.lines.length; chat.scroll = tr.lines.length - block.end; }
+      });
     case 'toggle-block': {
       const b = selectedBlock(m);
       if (!b || !m.openId) { selectBlock(m, -1); return; }
@@ -1904,7 +2222,7 @@ function inputKey(m: Model, k: Key, a: Action | null, ctx: Ctx) {
     case 'newline': m.input = insert(m.input, '\n'); return;
     case 'page-up': case 'page-down': return chatAction(m, a, ctx);
     case 'run-code': return runCode(m, ctx);
-    case 'editor': case 'attach-file': return act(m, a, ctx);
+    case 'editor': case 'attach-file': case 'focus-secret': case 'help': return act(m, a, ctx);
   }
   if (k.id === 'up' || k.id === 'down') {
     const v = vertical(m.input, k.id === 'up' ? -1 : 1);
@@ -1927,14 +2245,15 @@ function inputKey(m: Model, k: Key, a: Action | null, ctx: Ctx) {
 }
 
 function history(m: Model, dir: -1 | 1) {
-  const h = m.local.history;
+  const th = activeThread(m);
+  const h = (m.local.threadHistory ?? []).filter((entry) => entry.threadId === th);
   if (!h.length) return;
   if (m.histIdx === null) { if (dir > 0) return; m.histDraft = m.input.text; m.histIdx = h.length; }
   const n = m.histIdx + dir;
   if (n < 0) return;
   if (n >= h.length) { m.histIdx = null; m.input = ed(m.histDraft); return; }
   m.histIdx = n;
-  m.input = ed(h[n]);
+  m.input = ed(h[n].text);
 }
 
 const TYPE_HINT: Record<MemoryType, string> = { fact: 'stable facts', preference: 'how you like things done', workstream: 'ongoing projects', journal: 'dated notes (newest 5 in the prompt)' };
@@ -1991,13 +2310,35 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
   m.panels.idx = curIdx;
   const sel = items[curIdx];
   const v = m.view;
+  const snapshot = m.panels.snapshot;
+  const valid = () => panelCurrent(m, snapshot) && m.view === v && !m.panels.loading && !m.panels.error;
+  const sameVisit = () => m.view === v && m.panels.snapshot?.visit === snapshot?.visit && panelCurrent(m, m.panels.snapshot);
+  const saved = (what: string) => (m: Model) => { toast(m, what, 'ok'); loadPanel(m, ctx, 'live'); };
   switch (a) {
     case 'escape':
       if (v === 'files' && m.panels.files?.type === 'file') return panelAction(m, 'panel-up-dir', ctx);
-      m.view = 'chat'; m.focus = m.cols >= 100 ? 'input' : 'input'; return;
-    case 'up': if (v === 'files' && m.panels.files?.type === 'file') { m.panels.scroll = Math.max(0, m.panels.scroll - 1); return; } m.panels.idx = stepPanelIdx(items, curIdx, -1); return;
-    case 'down': if (v === 'files' && m.panels.files?.type === 'file') { m.panels.scroll++; return; } m.panels.idx = stepPanelIdx(items, curIdx, 1); return;
-    case 'panel-refresh': if (v === 'settings' && m.openId) loadRun(m, m.openId, ctx); loadPanel(m, ctx); return;
+      m.view = 'chat'; m.focus = m.openId ? 'input' : 'bots'; return;
+    case 'up': case 'down': {
+      const delta = a === 'up' ? -1 : 1;
+      if (v === 'files' && m.panels.files?.type === 'file') m.panels.scroll = scrollBy(m.panels.scroll, delta, fileScrollMax(m));
+      else m.panels.idx = stepPanelIdx(items, curIdx, delta);
+      return;
+    }
+    case 'panel-refresh':
+      if (v === 'skills' && m.identityError) return loadAll(m, ctx);
+      if (v === 'settings' && m.openId && m.runSettings[m.openId]?.loaded) loadRun(m, m.openId, ctx);
+      loadPanel(m, ctx); return;
+  }
+  if (v === 'settings' && sel?.key === ':local-drafts' && m.localDrafts) {
+    if (a !== 'open') return;
+    const drafts = m.localDrafts, enabled = drafts.enabled;
+    return confirm(m, enabled ? 'Turn off and erase saved drafts?' : 'Recover text drafts on this terminal?',
+      enabled ? 'Erase local copies for this server. Open editors keep their text.'
+        : 'Save unsent chat and group text in plain text on this device for this server. No images, commands, failed sends or automatic delivery.',
+      () => drafts.setEnabled(m, !enabled), true);
+  }
+  if ((v === 'skills' || v === 'files' || v === 'identity' || v === 'settings') && !valid() && a !== 'panel-up-dir') {
+    return toast(m, m.panels.error ?? 'Wait for the current view to load.');
   }
   if (a === 'memory-type' || a === 'memory-scope') {
     if (v !== 'memory') return;
@@ -2006,7 +2347,7 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
     m.panels.idx = 0; m.panels.scroll = 0;
     return;
   }
-  if (!sel && a !== 'panel-new' && a !== 'panel-up-dir' && a !== 'memory-upkeep' && a !== 'memory-export' && a !== 'memory-import' && a !== 'memory-recall') return;
+  if (!sel && a !== 'panel-new' && a !== 'panel-upload' && a !== 'panel-up-dir' && a !== 'memory-upkeep' && a !== 'memory-export' && a !== 'memory-import' && a !== 'memory-recall') return;
   switch (v) {
     case 'tasks':
       if (a === 'panel-new') return newTask(m, ctx);
@@ -2037,7 +2378,7 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
             if (!resolved.ok) { const o = m.overlays[m.overlays.length - 1]; if (o?.kind === 'form') o.error = resolved.error; return; }
             chatId = resolved.chatId;
           }
-          run(ctx, ctx.api.updateRoutine(r.id, { name: vals.name.trim(), cron: vals.cron.trim(), prompt: vals.prompt, ...(chatId !== undefined ? { chatId } : {}) }), (m) => { m.overlays.pop(); toast(m, 'Saved.', 'ok'); loadPanel(m, ctx); }, (m, e) => { const o = m.overlays[m.overlays.length - 1]; if (o?.kind === 'form') o.error = errText(e); });
+          submitForm(m, ctx, () => ctx.api.updateRoutine(r.id, { name: vals.name.trim(), cron: vals.cron.trim(), prompt: vals.prompt, ...(chatId !== undefined ? { chatId } : {}) }), (m) => { toast(m, 'Saved.', 'ok'); loadPanel(m, ctx); });
         });
       }
       return;
@@ -2049,38 +2390,53 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
       if (a === 'memory-import') return importMemoryMd(m, ctx);
       if (a === 'memory-recall') return toggleMemoryRecall(m, ctx);
       const mem = m.panels.memory?.find((x) => x.id === sel?.key);
-      if (!mem) return;
+      if (!mem || !valid()) return;
       if (a === 'open') { m.overlays.push({ kind: 'detail', title: `Memory${mem.type ? ` · ${mem.type}` : ''}`, text: mem.content, scroll: 0 }); return; }
       if (!writable(m)) return;
-      const changed = (what: string) => (m: Model) => { toast(m, what, 'ok'); loadPanel(m, ctx); };
-      if (a === 'panel-delete') confirm(m, 'Forget this?', mem.content.slice(0, 200), () => run(ctx, ctx.api.deleteMemory(mem.id), changed('Forgotten.')), true);
-      if (a === 'panel-edit') run(ctx, ctx.edit(mem.content, 'md'), (m, text) => { if (text?.trim()) run(ctx, ctx.api.editMemory(mem.id, text.trim()), changed('Saved.')); });
+      const typed = m.features.identity;
+      const { memType, memScope } = m.panels;
+      const current = () => sameVisit() && typed === m.features.identity && memType === m.panels.memType && memScope === m.panels.memScope;
+      const change = (request: () => Promise<unknown>, what: string) => {
+        if (!valid() || !current() || m.agentsStale || m.identityPending || m.identityError
+          || m.panels.idx !== curIdx || panelItems(m)[curIdx]?.key !== mem.id
+          || (mem.agentId && !agentById(m, mem.agentId)) || !m.panels.memory?.includes(mem)) {
+          return toast(m, 'Memory changed. Refresh and select the note again.');
+        }
+        mutate(m, whileCurrent(ctx, current), `memory:${mem.id}`, request, saved(what));
+      };
+      if (a === 'panel-delete') confirm(m, 'Forget this?', mem.content.slice(0, 200), () => change(() => ctx.api.deleteMemory(mem.id), 'Forgotten.'), true);
+      if (a === 'panel-edit') run(ctx, ctx.edit(mem.content, 'md'), (m, text) => { if (text?.trim()) change(() => ctx.api.editMemory(mem.id, text.trim()), 'Saved.'); });
       if (a === 'memory-set-type') {
         if (!m.features.identity) return void toast(m, 'This server has untyped memory. Update Maestro for fact / preference / workstream / journal.', 'info');
         const items = MEMORY_TYPES.map((t) => ({ label: t, value: t, hint: t === mem.type ? 'current' : TYPE_HINT[t] }));
-        m.overlays.push({ kind: 'picker', title: 'Memory type', idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (t) => run(ctx, ctx.api.patchMemory(mem.id, { type: t as MemoryType }), changed(`Now a ${t}.`)) });
+        m.overlays.push({ kind: 'picker', title: 'Memory type', idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (t) => change(() => ctx.api.patchMemory(mem.id, { type: t as MemoryType }), `Now a ${t}.`) });
       }
       if (a === 'memory-move') {
         if (!m.features.identity) return void toast(m, 'This server has no per-bot memory scope. Update Maestro.', 'info');
         const to: string | null = mem.agentId ? null : m.openId; // null = shared with every bot
-        if (!mem.agentId && !to) return void toast(m, 'Open a bot first: it becomes the owner of this memory.', 'info');
-        run(ctx, ctx.api.patchMemory(mem.id, { agentId: to }), changed(to ? `Only ${agentById(m, to)?.name ?? 'this bot'} sees it now.` : 'Shared with every bot.'));
+        if (!mem.agentId && !agentById(m, to)) return void toast(m, 'Open a bot first: it becomes the owner of this memory.', 'info');
+        change(() => ctx.api.patchMemory(mem.id, { agentId: to }), to ? `Only ${agentById(m, to)?.name ?? 'this bot'} sees it now.` : 'Shared with every bot.');
       }
       return;
     }
     case 'skills': {
       const id = m.openId, scoped = m.features.identity && !!id;
-      const reload = (what: string) => (m: Model) => { toast(m, what, 'ok'); loadPanel(m, ctx); };
+      if (!m.panels.skills || m.identityPending || m.identityError) return;
+      const sameScope = () => sameVisit() && m.openId === id && scoped === (m.features.identity && !!id);
+      const owns = () => valid() && sameScope();
+      const feedback = whileCurrent(ctx, sameScope);
       if (a === 'panel-new') return form(m, 'New skill', [field('name', 'Name', '', { hint: 'letters, digits, - and _' }), field('description', 'Description'), ...(scoped ? [field('own', 'Only for this bot? (y/n)', 'y', { hint: 'n = shared with every bot' })] : [])], (vals) => {
+        if (!owns() || !writable(m)) return;
         if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(vals.name.trim())) { const o = m.overlays[m.overlays.length - 1]; if (o?.kind === 'form') o.error = 'Use letters, digits, - and _ (max 64).'; return; }
         const own = scoped && !/^n/i.test(vals.own ?? 'y');
         m.overlays.pop();
         run(ctx, ctx.edit(`# ${vals.name.trim()}\n\nSteps the bot should follow…\n`, 'md'), (m, body) => {
-          const text = body ?? `# ${vals.name.trim()}\n`;
-          run(ctx, own ? ctx.api.saveBotSkill(id!, vals.name.trim(), vals.description.trim(), text) : ctx.api.saveSkill(vals.name.trim(), vals.description.trim(), text), reload(own ? 'Skill saved for this bot.' : 'Skill saved.'));
+          if (body === null || !owns() || !writable(m)) return;
+          const text = body;
+          run(feedback, own ? ctx.api.saveBotSkill(id!, vals.name.trim(), vals.description.trim(), text) : ctx.api.saveSkill(vals.name.trim(), vals.description.trim(), text), saved(own ? 'Skill saved for this bot.' : 'Skill saved.'));
         });
       }, 'next');
-      const s = m.panels.skills?.find((x) => x.name === sel?.key);
+      const s = m.panels.skills[curIdx];
       if (!s) return;
       if (a === 'open') { m.overlays.push({ kind: 'detail', title: `${s.name}${s.scope ? ` · ${s.scope === 'bot' ? 'this bot' : 'shared'}` : ''}`, text: s.body, markdown: true, scroll: 0 }); return; }
       if (!writable(m)) return;
@@ -2088,11 +2444,27 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
       if (a === 'panel-toggle') {
         if (!scoped) return;
         if (own) return void toast(m, 'This is the bot\'s own skill: it is always on. x deletes it.', 'info');
-        run(ctx, ctx.api.setSharedSkill(id!, s.name, s.enabled === false), reload(s.enabled === false ? `${s.name} is on for this bot.` : `${s.name} is off for this bot.`));
+        const enabled = s.enabled === false;
+        const latest = claim(m, 'skill-toggle');
+        const current = () => {
+          const selected = m.panels.skills?.[curIdx];
+          return latest() && sameScope() && m.panels.idx === curIdx
+            && (m.panels.loading || (selected?.name === s.name && selected.scope === s.scope));
+        };
+        run(whileCurrent(ctx, current), ctx.api.setSharedSkill(id!, s.name, enabled), (m) => {
+          toast(m, `${s.name} is ${enabled ? 'on' : 'off'} for this bot.`, 'ok');
+          if (m.panels.snapshot === snapshot) loadPanel(m, ctx, 'live');
+        });
         return;
       }
-      if (a === 'panel-delete') confirm(m, `Delete skill ${s.name}?`, own ? 'Only this bot loses it.' : 'Bots can no longer load it.' + (scoped ? ' It is shared: every bot loses it. To only switch it off for this bot, press space.' : ''), () => run(ctx, own ? ctx.api.deleteBotSkill(id!, s.name) : ctx.api.deleteSkill(s.name), reload('Deleted.')), true);
-      if (a === 'panel-edit') run(ctx, ctx.edit(s.body, 'md'), (m, body) => { if (body !== null) run(ctx, own ? ctx.api.saveBotSkill(id!, s.name, s.description, body) : ctx.api.saveSkill(s.name, s.description, body), reload(own || !scoped ? 'Saved.' : 'Saved (shared: every bot gets the change).')); });
+      if (a === 'panel-delete') confirm(m, `Delete skill ${s.name}?`, own ? 'Only this bot loses it.' : 'Bots can no longer load it.' + (scoped ? ' It is shared: every bot loses it. To only switch it off for this bot, press space.' : ''), () => {
+        if (!owns() || !writable(m)) return;
+        run(feedback, own ? ctx.api.deleteBotSkill(id!, s.name) : ctx.api.deleteSkill(s.name), saved('Deleted.'));
+      }, true);
+      if (a === 'panel-edit') run(ctx, ctx.edit(s.body, 'md'), (m, body) => {
+        if (body === null || body === s.body || !owns() || !writable(m)) return;
+        run(feedback, own ? ctx.api.saveBotSkill(id!, s.name, s.description, body) : ctx.api.saveSkill(s.name, s.description, body), saved(own || !scoped ? 'Saved.' : 'Saved (shared: every bot gets the change).'));
+      });
       return;
     }
     case 'identity': {
@@ -2134,101 +2506,64 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
     case 'files': {
       const cur = m.panels.filesPath;
       const view = m.panels.files;
+      const agentId = m.openId, url = m.conn.url;
+      if (!agentId || !agentById(m, agentId)) return toast(m, 'Open a bot to browse its files.');
       if (a === 'panel-up-dir') {
         if (cur === '.' || cur === '') return;
         m.panels.filesPath = cur.includes('/') ? cur.slice(0, cur.lastIndexOf('/')) || '.' : '.';
         m.panels.idx = 0; m.panels.scroll = 0; loadPanel(m, ctx); return;
       }
-      const saveFileText = (dir: string, name: string, text: string, overwrite: boolean, okMsg: string, onDone?: (m: Model) => void) => {
+      if (!view || (view.path || '.') !== (cur || '.')) return;
+      const dir = workspaceDirectory(view);
+      if (!dir.ok) return toast(m, dir.error, 'error');
+      const entry = view.type === 'dir' ? view.entries[curIdx] : undefined;
+      const owns = () => valid() && ctx.current?.() !== false && m.focus === 'chat' && m.conn.url === url && m.openId === agentId && !!agentById(m, agentId)
+        && view === m.panels.files && cur === m.panels.filesPath && view.path === cur
+        && m.panels.idx === curIdx && (view.type === 'file' || (view.entries[curIdx] === entry && entry?.name === sel?.key));
+      const scope = { agentId, dir: dir.value, owns, refresh: () => loadPanel(m, ctx) };
+      if (a === 'panel-new' || a === 'panel-upload') {
         if (!writable(m)) return;
-        const safe = isSafeTextContent(text);
-        if (!safe.ok) { toast(m, safe.reason, 'error'); return; }
-        run(ctx, ctx.api.uploadFile({ dir, name, dataBase64: Buffer.from(text, 'utf8').toString('base64'), overwrite }), (m) => {
-          toast(m, okMsg, 'ok');
-          if (onDone) onDone(m);
-          else loadPanel(m, ctx);
-        });
-      };
+        return a === 'panel-upload' ? uploadLocal(m, ctx, scope) : newTextFile(m, ctx, scope);
+      }
+      if (!sel) return;
+      const folder = entry?.dir;
+      const p = view.type === 'file' || cur === '.' ? sel.key : `${cur}/${sel.key}`;
+      const parts = splitDirAndName(p);
+      if (!parts.ok) return toast(m, parts.error, 'error');
+      if (a === 'open' && view.type === 'dir') {
+        m.panels.filesPath = p; m.panels.idx = 0; m.panels.scroll = 0; loadPanel(m, ctx); return;
+      }
+      if (!writable(m)) return;
+      if (a === 'panel-download') {
+        if (folder) return toast(m, 'Select a file to download. Enter opens this folder.');
+        return saveLocal(m, ctx, `Download ${p}`, owns, () => ctx.api.downloadFile(p, agentId));
+      }
       const editLoadedFile = (fileView: Extract<NonNullable<Model['panels']['files']>, { type: 'file' }>) => {
         const editable = canEditWorkspaceFile(fileView);
         if (!editable.ok) { toast(m, editable.reason, 'error'); return; }
-        const parts = splitDirAndName(fileView.path);
-        if (!parts.ok) { toast(m, parts.error, 'error'); return; }
-        const { dir, name } = parts.value;
-        run(ctx, ctx.edit(fileView.content, extOf(name)), (m, text) => {
+        const { name } = parts.value;
+        run(whileCurrent(ctx, owns), ctx.edit(fileView.content, extOf(name)), (m, text) => {
           if (text === null || text === fileView.content) return;
-          saveFileText(dir, name, text, true, `Saved ${name}.`);
+          saveTextEdit(m, ctx, scope, name, fileView.content, text);
         });
       };
-      if (a === 'panel-new') {
-        if (!writable(m)) return;
-        const targetDirRes = view?.type === 'file' ? splitDirAndName(view.path) : null;
-        const targetDirRaw = targetDirRes?.ok ? targetDirRes.value.dir : (cur || '.');
-        const dirCheck = validateWorkspacePath(targetDirRaw);
-        if (!dirCheck.ok) { toast(m, dirCheck.error, 'error'); return; }
-        const dir = dirCheck.value;
-        form(m, 'New workspace file', [
-          field('name', 'File name', '', { placeholder: 'notes.md', hint: `in ${dir} · no / or ..` }),
-          field('content', 'Content', '', { multiline: true, hint: 'optional · ^o opens $EDITOR' }),
-        ], (vals) => {
-          const top = m.overlays[m.overlays.length - 1];
-          const nameCheck = validateFileName(vals.name);
-          if (!nameCheck.ok) { if (top?.kind === 'form') top.error = nameCheck.error; return; }
-          const textCheck = isSafeTextContent(vals.content);
-          if (!textCheck.ok) { if (top?.kind === 'form') top.error = textCheck.reason; return; }
-          if (!writable(m)) return;
-          m.overlays.pop();
-          saveFileText(dir, nameCheck.value, vals.content, false, `Created ${nameCheck.value}.`);
-        }, 'create');
-        return;
-      }
-      if (!view) return;
-      if (view.type === 'file') {
-        if (a === 'panel-edit') {
-          if (!writable(m)) return;
-          editLoadedFile(view);
-          return;
-        }
-        if (a === 'panel-delete') {
-          if (!writable(m)) return;
-          const parts = splitDirAndName(view.path);
-          if (!parts.ok) { toast(m, parts.error, 'error'); return; }
-          const { dir } = parts.value;
-          const delPath = view.path;
-          confirm(m, `Delete ${delPath}?`, 'The file is deleted from the workspace.', () => {
-            if (!writable(m)) return;
-            run(ctx, ctx.api.deleteFile(delPath), (m) => {
-              toast(m, 'Deleted.', 'ok');
-              m.panels.filesPath = dir;
-              m.panels.idx = 0; m.panels.scroll = 0;
-              loadPanel(m, ctx);
-            });
-          }, true);
-        }
-        return;
-      }
-      if (!sel) return;
-      const entry = view.entries.find((e) => e.name === sel.key);
-      if (!entry) return;
-      const p = cur === '.' ? sel.key : `${cur}/${sel.key}`;
-      if (a === 'open') { m.panels.filesPath = p; m.panels.idx = 0; m.panels.scroll = 0; loadPanel(m, ctx); return; }
       if (a === 'panel-edit') {
-        if (!writable(m)) return;
-        if (entry.dir) { toast(m, 'Folders cannot be edited. Press enter to open.', 'info'); return; }
-        const parts = splitDirAndName(p);
-        if (!parts.ok) { toast(m, parts.error, 'error'); return; }
-        run(ctx, ctx.api.workspace(p), (m, loaded) => {
-          if (loaded.type !== 'file') { toast(m, 'Not a regular file.', 'error'); return; }
+        if (folder) return toast(m, 'Folders cannot be edited. Press enter to open.');
+        if (view.type === 'file') return editLoadedFile(view);
+        run(whileCurrent(ctx, owns), ctx.api.workspace(p, agentId), (m, loaded) => {
+          if (loaded.type !== 'file' || loaded.path !== p) { toast(m, 'Not the requested file.', 'error'); return; }
           editLoadedFile(loaded);
         });
         return;
       }
-      if (a === 'panel-delete' && writable(m)) {
-        const parts = splitDirAndName(p);
-        if (!parts.ok) { toast(m, parts.error, 'error'); return; }
-        confirm(m, `Delete ${p}${entry.dir ? '/' : ''}?`, entry.dir ? 'Only empty folders can be deleted from the workspace.' : 'The file is deleted from the workspace.', () => {
-          if (!writable(m)) return;
-          run(ctx, ctx.api.deleteFile(p), (m) => { toast(m, 'Deleted.', 'ok'); loadPanel(m, ctx); });
+      if (a === 'panel-delete') {
+        confirm(m, `Delete ${p}${folder ? '/' : ''}?`, folder ? 'Only empty folders can be deleted from the workspace.' : 'The file is deleted from the workspace.', () => {
+          if (!owns() || !writable(m)) return;
+          run(whileCurrent(ctx, owns), ctx.api.deleteFile(p, agentId), (m) => {
+            toast(m, 'Deleted.', 'ok');
+            if (view.type === 'file') { m.panels.filesPath = dir.value; m.panels.idx = 0; m.panels.scroll = 0; }
+            loadPanel(m, ctx);
+          });
         }, true);
       }
       return;
@@ -2242,7 +2577,7 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
         if (sel.key === ':bot-effort' && a === 'open') { pickEffort(m, bot, ctx); return; }
         if (sel.key === ':bot-scope' && a === 'open') {
           const r = m.runSettings[bot.id];
-          if (r?.layered) {
+          if (r?.loaded && r.layered && !r.saving && r.threadId === activeThread(m)) {
             r.scope = r.scope === 'chat' ? 'agent' : 'chat';
             refreshRunOverlays(m);
             toast(m, `Applies to: ${r.scope === 'chat' ? 'this chat only' : `${bot.name} (all chats)`}`, 'info');
@@ -2252,10 +2587,12 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
         return;
       }
       if (sel?.key === ':mem-embeddings') {
+        if (!m.features.hybridMemory || !m.panels.memSettings?.embeddings) return toast(m, 'Memory embeddings unavailable on this server.');
         if (a === 'open') pickMemoryEmbeddings(m, ctx, () => loadPanel(m, ctx));
         return;
       }
       if (sel?.key === ':mem-helper') {
+        if (!m.features.hybridMemory || !m.panels.memSettings?.helperModel) return toast(m, 'Memory helper settings unavailable on this server.');
         if (a === 'open') editUpkeepHelperModel(m, ctx, {
           currentProvider: m.panels.memSettings?.helperModel?.provider ?? '',
           currentModel: m.panels.memSettings?.helperModel?.model ?? '',
@@ -2281,34 +2618,57 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
       const prov = m.panels.providers?.providers.find((x) => x.id === sel?.key);
       if (!prov) return;
       if (!writable(m)) return;
-      if (a === 'panel-provider' || a === 'open') run(ctx, ctx.api.putSettings({ provider: prov.id }), (m) => { toast(m, `Default provider: ${prov.label}`, 'ok'); loadPanel(m, ctx); run(ctx, ctx.api.health(), (m, h) => { m.conn.health = h; }, () => {}); });
+      const saveDefault = (model?: string) => {
+        if (!valid() || !writable(m)) return;
+        m.panels.loading = true;
+        const current = claim(m, 'global-default');
+        const result = whileCurrent(ctx, current);
+        run(result, ctx.api.putSettings({ provider: prov.id, ...(model !== undefined ? { model } : {}) }), (m, saved) => {
+          if (m.conn.health && saved?.provider) m.conn.health = { ...m.conn.health, provider: saved.provider, model: saved.model };
+          if (panelCurrent(m, snapshot)) {
+            toast(m, model === undefined ? `Default provider: ${prov.label}` : `Default model: ${model || 'provider default'}`, 'ok');
+            loadPanel(m, ctx);
+          }
+          for (const id of Object.keys(m.runSettings)) loadRun(m, id, ctx);
+        }, (m, e) => {
+          if (!panelCurrent(m, snapshot)) return;
+          m.panels.loading = false;
+          toast(m, errText(e), 'error');
+        });
+      };
+      if (a === 'panel-provider' || a === 'open') return saveDefault();
       if (a === 'panel-model') {
         const models = (prov.models as string[] | undefined) ?? [];
-        const setModel = (model: string) => run(ctx, ctx.api.putSettings({ model }), (m) => { toast(m, `Default model: ${model || 'provider default'}`, 'ok'); loadPanel(m, ctx); run(ctx, ctx.api.health(), (m, h) => { m.conn.health = h; }, () => {}); });
-        run(ctx, ctx.api.providerModels(prov.id), (m, r) => {
-          const list = Array.isArray(r) ? r : r.models ?? models;
+        const current = claim(m.panels, 'provider-models');
+        const owns = () => current() && valid() && m.panels.idx === curIdx && !m.overlays.length;
+        const custom = () => form(m, `Default model for ${prov.label}`, [field('model', 'Model name', m.panels.settings?.model ?? '')], (vals) => {
+          m.overlays.pop();
+          if (owns()) saveDefault(vals.model.trim());
+        });
+        run(whileCurrent(ctx, owns), ctx.api.providerModels(prov.id), (m, r) => {
+          const list = Array.isArray(r) ? r : r?.models ?? models;
           if (list.length) m.overlays.push({ kind: 'picker', title: `${prov.label} models`, items: [...list.slice(0, 200).map((x) => ({ label: x, value: x })), { label: 'Type a model name…', value: '\u0000custom' }], idx: 0, pick: (v) => {
-            if (v === '\u0000custom') form(m, 'Model', [field('model', 'Model name', m.panels.settings?.model ?? '')], (vals) => { m.overlays.pop(); setModel(vals.model.trim()); });
-            else setModel(v);
+            if (!owns()) return;
+            if (v === '\u0000custom') custom();
+            else saveDefault(v);
           } });
-          else form(m, 'Model', [field('model', 'Model name', m.panels.settings?.model ?? '')], (vals) => { m.overlays.pop(); setModel(vals.model.trim()); });
-        }, () => form(m, 'Model', [field('model', 'Model name', m.panels.settings?.model ?? '')], (vals) => { m.overlays.pop(); setModel(vals.model.trim()); }));
+          else custom();
+        }, custom);
       }
       if (a === 'panel-key') {
         if (!prov.needsKey) { toast(m, `${prov.label} does not use an API key.`, 'info'); return; }
         form(m, `${prov.label} API key`, [field('key', 'API key', '', { mask: true, placeholder: prov.keySet ? 'Enter new key (blank clears)' : 'Paste API key', hint: 'write-only · stored on server, never shown again' })], (vals) => {
           const top = m.overlays[m.overlays.length - 1];
           if (top?.kind === 'form') for (const fl of top.fields) fl.value = ed('');
-          if (!writable(m)) return;
+          if (!valid() || !writable(m)) return;
           m.overlays.pop();
           const rawKey = vals.key;
           const patch = providerKeyPatch(rawKey);
-          const prevProviders = m.panels.providers ? structuredClone(m.panels.providers) : undefined;
           run(
-            ctx,
+            whileCurrent(ctx, valid),
             ctx.api.putProvider(prov.id, patch),
             (m) => { toast(m, 'apiKey' in patch ? `${prov.label} key saved.` : `${prov.label} key cleared.`, 'ok'); loadPanel(m, ctx); },
-            (m, e) => { if (prevProviders) m.panels.providers = prevProviders; toast(m, redactSecret(errText(e), rawKey), 'error'); },
+            (m, e) => toast(m, redactSecret(errText(e), rawKey), 'error'),
           );
         }, 'save');
       }
@@ -2316,13 +2676,12 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
         const check = canClearProviderKey(prov);
         if (!check.ok) { toast(m, check.reason, 'info'); return; }
         confirm(m, `Clear ${prov.label} API key?`, 'The stored API key will be removed from the server.', () => {
-          if (!writable(m)) return;
-          const prevProviders = m.panels.providers ? structuredClone(m.panels.providers) : undefined;
+          if (!valid() || !writable(m)) return;
           run(
-            ctx,
+            whileCurrent(ctx, valid),
             ctx.api.putProvider(prov.id, { clearApiKey: true }),
             (m) => { toast(m, `${prov.label} key cleared.`, 'ok'); loadPanel(m, ctx); },
-            (m, e) => { if (prevProviders) m.panels.providers = prevProviders; toast(m, errText(e), 'error'); },
+            (m, e) => toast(m, errText(e), 'error'),
           );
         }, true);
       }
@@ -2335,7 +2694,11 @@ function overlayKey(m: Model, k: Key, ctx: Ctx) {
   const o = m.overlays[m.overlays.length - 1];
   const close = () => { m.overlays.pop(); };
   // forms handle esc themselves; the chain tree, an open room, and task detail step back to their list first
-  if (k.id === 'escape' && o.kind !== 'form' && !(o.kind === 'chains' && o.chain) && !(o.kind === 'rooms' && o.room) && !(o.kind === 'chat-tasks' && o.detail)) return close();
+  if (k.id === 'escape' && o.kind !== 'form' && !(o.kind === 'chains' && o.chain) && !(o.kind === 'rooms' && o.room) && !(o.kind === 'chat-tasks' && o.detail)) {
+    close();
+    if (o.kind === 'picker') o.cancel?.();
+    return;
+  }
   switch (o.kind) {
     case 'chains': chainsKey(m, o, k, ctx, close); return;
     case 'rooms': roomsKey(m, o, k, ctx, close); return;
@@ -2346,12 +2709,13 @@ function overlayKey(m: Model, k: Key, ctx: Ctx) {
     case 'qr': if (k.id === 'q' || k.id === 'enter') close(); else if (k.id === 'y') { ctx.copy(o.url); toast(m, 'Copied the link.', 'ok'); } return;
     case 'help': case 'detail': {
       const page = m.rows - 6;
-      if (k.id === 'down' || k.id === 'j') o.scroll++;
-      else if (k.id === 'up' || k.id === 'k') o.scroll = Math.max(0, o.scroll - 1);
-      else if (k.id === 'pagedown' || k.id === 'space') o.scroll += page;
-      else if (k.id === 'pageup') o.scroll = Math.max(0, o.scroll - page);
+      const scroll = (delta: number) => { o.scroll = scrollBy(o.scroll, delta, overlayScrollMax(m, o)); };
+      if (k.id === 'down' || k.id === 'j') scroll(1);
+      else if (k.id === 'up' || k.id === 'k') scroll(-1);
+      else if (k.id === 'pagedown' || k.id === 'space') scroll(page);
+      else if (k.id === 'pageup') scroll(-page);
       else if (k.id === 'g' || k.id === 'home') o.scroll = 0;
-      else if (k.id === 'G' || k.id === 'end') o.scroll = 1e6;
+      else if (k.id === 'G' || k.id === 'end') o.scroll = overlayScrollMax(m, o);
       else if (k.id === 'y' && o.kind === 'detail') { ctx.copy(o.text); toast(m, 'Copied.', 'ok'); }
       else if (k.id === 'q' || k.id === '?' || k.id === 'enter') close();
       return;
@@ -2370,47 +2734,13 @@ function overlayKey(m: Model, k: Key, ctx: Ctx) {
       if (e) { o.query = e; o.idx = 0; }
       return;
     }
-    case 'approvals': {
-      const list = m.approvals;
-      const total = list.length + (m.features.takeover ? m.takeovers.length : 0);
-      if (o.idx >= list.length && m.features.takeover) {
-        const tk = m.takeovers[o.idx - list.length];
-        if (k.id === 'up' || k.id === 'k') o.idx = Math.max(0, o.idx - 1);
-        else if (k.id === 'down' || k.id === 'j') o.idx = Math.min(total - 1, o.idx + 1);
-        else if (k.id === 'q') close();
-        else if (tk && k.id === 'enter') { close(); m.dismissedTakeovers.delete(tk.id); openAgent(m, tk.agentId, ctx); }
-        else if (tk && CARD_KEYS[k.id] && k.id !== 'escape') {
-          const act = CARD_KEYS[k.id];
-          if (act === 'view' || act === 'done' || act === 'cancel') close();
-          takeoverAction(m, tk, act, ctx);
-          const left = m.approvals.length + m.takeovers.length;
-          const top = m.overlays[m.overlays.length - 1];
-          if (top?.kind === 'approvals') { if (!left) m.overlays.pop(); else top.idx = Math.min(top.idx, left - 1); }
-        }
-        return;
-      }
-      const a = list[Math.min(o.idx, list.length - 1)];
-      if (k.id === 'up' || k.id === 'k') o.idx = Math.max(0, o.idx - 1);
-      else if (k.id === 'down' || k.id === 'j') o.idx = Math.min(total - 1, o.idx + 1);
-      else if (m.features.approvalPolicy && (k.id === 'B' || k.id === 'D')) { decideAll(m, k.id === 'B', ctx); if (!m.approvals.length && !(m.features.takeover && m.takeovers.length)) close(); else o.idx = 0; }
-      else if (a && ['y', 'a', 'n', 'd', 'A', 'g', 'Y', 'N'].includes(k.id)) {
-        if (k.id === 'Y' || k.id === 'N') decideLike(m, a, k.id === 'Y', ctx);
-        else decideApproval(m, a, k.id === 'y' || k.id === 'a' || k.id === 'A' || k.id === 'g', ctx, k.id === 'A' ? 'agent' : k.id === 'g' ? 'global' : undefined);
-        const left = m.approvals.length + (m.features.takeover ? m.takeovers.length : 0); if (!left) close(); else o.idx = Math.min(o.idx, left - 1);
-      }
-      else if (a && k.id === 'enter') {
-        close();
-        m.dismissedApprovals.delete(a.id);
-        const targetChatId = chatIdForApprovalOrSecret(a);
-        if (m.features.multipleChats) switchChat(m, a.agentId, targetChatId, ctx, true);
-        else openAgent(m, a.agentId, ctx);
-        if (a.taskId && a.taskNumber == null) { m.view = 'tasks'; m.focus = 'chat'; loadPanel(m, ctx); }
-      }
-      else if (k.id === 'q') close();
-      return;
-    }
+    case 'approvals': return requestsKey(m, o, k, ctx, close);
     case 'confirm':
       if (k.id === 'y' || (k.id === 'enter' && !o.danger)) { close(); o.yes(); }
+      else if (k.id === 'i') {
+        if (o.inspect) o.inspect();
+        else m.overlays.push({ kind: 'detail', title: o.title, text: o.body, scroll: 0 });
+      }
       else if (k.id === 'n' || k.id === 'q') close();
       return;
     case 'picker':
@@ -2423,6 +2753,7 @@ function overlayKey(m: Model, k: Key, ctx: Ctx) {
     case 'form': {
       const f = o.fields[o.idx];
       if (k.id === 'escape') return close();
+      if (o.saving) return;
       if (k.id === 'tab' || (k.id === 'down' && !f.multiline)) { o.idx = (o.idx + 1) % o.fields.length; return; }
       if (k.id === 'shift+tab' || (k.id === 'up' && !f.multiline)) { o.idx = (o.idx - 1 + o.fields.length) % o.fields.length; return; }
       if (k.id === 'enter') {
@@ -2430,7 +2761,13 @@ function overlayKey(m: Model, k: Key, ctx: Ctx) {
         o.submit(Object.fromEntries(o.fields.map((x) => [x.key, x.value.text])));
         return;
       }
-      if (k.id === 'ctrl+o' && f.multiline && !f.mask) { run(ctx, ctx.edit(f.value.text, 'md'), (_m, text) => { if (text !== null) f.value = ed(text.replace(/\n$/, '')); }); return; }
+      if (k.id === 'ctrl+o' && f.multiline && !f.mask) {
+        const value = f.value;
+        run(ctx, ctx.edit(value.text, 'md'), (m, text) => {
+          if (text !== null && m.overlays.at(-1) === o && !o.saving && f.value === value) f.value = ed(text.replace(/\n$/, ''));
+        });
+        return;
+      }
       if (f.multiline && (k.id === 'up' || k.id === 'down')) { const v = vertical(f.value, k.id === 'up' ? -1 : 1); if (v) f.value = v; return; }
       const e = editKey(f.value, k.id, k.text, !!f.multiline);
       if (e) { f.value = e; o.error = undefined; }

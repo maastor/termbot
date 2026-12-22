@@ -602,6 +602,7 @@ describe('5. Review hardening: rollback, offline guard, mouse button filter, sen
     // Approval bar active in input context -> footer renders "y a approve" but NOT as a clickable hit
     t.m.focus = 'input';
     t.m.approvals = [{ id: 'ap1', agentId: A.id, threadId: `agent:${A.id}`, tool: 'shell', args: { command: 'rm -rf /tmp/x' }, reason: 'danger', createdAt: NOW, expiresAt: NOW + 60_000 }];
+    t.press('ctrl+p', 'enter');
     const fAppr = view(t.m);
     expect(fAppr.toText()).toContain('y a approve');
     expect(fAppr.hits.regions.some((r) => r.action.kind === 'footer-hint' && r.action.action === 'approve')).toBe(false);

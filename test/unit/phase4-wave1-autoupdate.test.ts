@@ -5,12 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_CONFIG } from '../../src/config.js';
-import { emptyLocal } from '../../src/localstate.js';
-import { createModel, act } from '../../src/state/update.js';
-import { detectCaps } from '../../src/term/caps.js';
-import { Logger } from '../../src/log.js';
-import { Api } from '../../src/api/client.js';
+import { parse, reexecUpdate } from '../../src/cli.js';
+import { DEFAULT_CONFIG, loadConfig, migrateConfig, saveConfig, type Config } from '../../src/config.js';
+import { act, update } from '../../src/state/update.js';
+import { key } from '../../src/term/input.js';
+import { agent, fakeCtx, onlineModel } from '../helpers/fixtures.js';
+import { serverPaths } from '../../src/server.js';
 import { panelItems } from '../../src/ui/panels.js';
 import { commands } from '../../src/state/commands.js';
 import { view } from '../../src/ui/view.js';
@@ -18,7 +18,7 @@ import { applyStagedUpdate } from '../../src/update/apply.js';
 import { CHECK_INTERVAL_MS, stageBackgroundUpdate } from '../../src/update/background.js';
 import { compareVersions, keyIdOf, type Feed, type Release, type TrustedKey } from '../../src/update/core.js';
 import { resolveUpdatePolicy, selectCandidateRelease, type InstallKind } from '../../src/update/policy.js';
-import { readInstallRecord, runUpdate } from '../../src/update/service.js';
+import { readInstallRecord, runUpdate, type ServerLifecycle } from '../../src/update/service.js';
 import { acquireUpdateLock, readStagedUpdate, readUpdateState, stagingRoot, writeStagedUpdate, writeUpdateState } from '../../src/update/state.js';
 
 const tmps: string[] = [];
@@ -150,6 +150,13 @@ const fakeServer = {
 };
 
 describe('MT-16 update policy & candidate selection properties', () => {
+  it('only notifies for an unconfigured binary install; apply is explicit', () => {
+    const defaults = { env: {}, config: DEFAULT_CONFIG, installKind: 'binary' as const };
+    expect(resolveUpdatePolicy(defaults)).toMatchObject({ mode: 'notify', shouldCheck: true, shouldStage: false, shouldApply: false });
+    expect(resolveUpdatePolicy({ ...defaults, config: { ...DEFAULT_CONFIG, autoUpdate: 'apply' } })).toMatchObject({ shouldStage: true, shouldApply: true });
+    expect(resolveUpdatePolicy({ ...defaults, env: { TERMBOT_AUTO_UPDATE: 'apply' } })).toMatchObject({ shouldStage: true, shouldApply: true });
+  });
+
   it('property: selectCandidateRelease enforces channel monotonicity and never downgrades or retries failedVersion', () => {
     const verArb = fc.tuple(
       fc.nat({ max: 3 }),
@@ -334,8 +341,7 @@ describe('MT-16 tamper rejection, lockfile, lifecycle & rollback', () => {
     expect(rApply2.status).toBe('rolled-back');
     if (rApply2.status === 'rolled-back') expect(rApply2.failedVersion).toBe('0.4.1');
     expect(readUpdateState(root).failedVersion).toBe('0.4.1');
-    expect(fs.existsSync(path.join(root, 'previous'))).toBe(false);
-    await expect(runUpdate({ root, rollback: true, platform: 'linux', arch: 'x64', server: fakeServer })).rejects.toMatchObject({ code: 'none' });
+    expect(readInstallRecord(path.join(root, 'previous'))?.version).toBe('0.3.0');
     expect(fs.readFileSync(path.join(root, 'data', 'maestro.db')).equals(dataBefore)).toBe(true);
 
     // 4. Subsequent stable check skips failedVersion 0.4.1 (no boot loop)
@@ -493,9 +499,11 @@ describe('MT-16 tamper rejection, lockfile, lifecycle & rollback', () => {
 
             if (isEligible(stagedVersion)) {
               expect(res).toEqual({ status: 'staged', channel, version: stagedVersion, reused: true });
-              expect(compareVersions(res.version, current)).toBeGreaterThan(0);
-              if (failedVersion) expect(compareVersions(res.version, failedVersion)).not.toBe(0);
-              if (channel === 'stable') expect(res.version).not.toContain('-');
+              if (res.status === 'staged') {
+                expect(compareVersions(res.version, current)).toBeGreaterThan(0);
+                if (failedVersion) expect(compareVersions(res.version, failedVersion)).not.toBe(0);
+                if (channel === 'stable') expect(res.version).not.toContain('-');
+              }
             } else {
               expect(res.status).toBe('throttled');
               if (res.status === 'throttled') {
@@ -528,7 +536,7 @@ describe('MT-16 tamper rejection, lockfile, lifecycle & rollback', () => {
     await fc.assert(
       fc.asyncProperty(
         fc.constantFrom<'full' | 'half-empty'>('full', 'half-empty'),
-        fc.integer({ min: 1, max: 8 }),
+        fc.integer({ min: 1, max: 11 }),
         fc.integer({ min: 0, max: 3 }),
         fc.stringMatching(/^data-[a-z0-9]{6,12}$/),
         async (stalePrevLayout, failAtRename, patchOffset, sentinel) => {
@@ -598,9 +606,7 @@ describe('MT-16 tamper rejection, lockfile, lifecycle & rollback', () => {
             expect(fs.readFileSync(path.join(root, 'data', 'maestro.db'), 'utf8')).toBe(sentinel);
             expect(readUpdateState(root).failedVersion).toBe(stagedVer);
             expect(readStagedUpdate(root)).toBeNull();
-            if (failAtRename >= 7) {
-              expect(fs.existsSync(prevDir)).toBe(false);
-            }
+            expect(readInstallRecord(prevDir)?.version).toBe(stalePrevVer);
           } finally {
             fs.rmSync(root, { recursive: true, force: true });
           }
@@ -630,35 +636,265 @@ describe('MT-16 tamper rejection, lockfile, lifecycle & rollback', () => {
   });
 });
 
-describe('MT-16 TUI update status badge and Settings/palette controls', () => {
-  it('renders 80x24 and 120x36 footer badges, 7 Settings Updates rows, and palette commands', () => {
-    const saved: unknown[] = [];
-    const ctx = {
-      api: new Api({ baseUrl: 'http://127.0.0.1:7777' }),
-      dispatch: () => {},
-      persist: () => {},
-      saveConfig: (c: unknown) => saved.push(c),
-      copy: () => {},
-      edit: async () => null,
-      page: async () => {},
-      notify: () => {},
-      quit: () => {},
-      connect: () => {},
-      reconnectNow: () => {},
-      readImage: async () => ({ name: '', dataUrl: '', size: 0 }),
-      readText: async () => '',
-      readBytes: async () => Buffer.alloc(0),
-      writeBytes: async () => '',
-      log: new Logger(path.join(mkTmp('tui-log-'), 'test.log'), 'error'),
-      openUrl: async () => {},
-      host: { display: false, ssh: false },
-      browser: { open: () => {}, send: () => {}, close: () => {} },
-    };
+describe('binary update and recovery lifecycle', () => {
+  const policy = { mode: 'apply', channel: 'stable', shouldCheck: true, shouldStage: true, shouldApply: true } as const;
+  function setup(version = '0.4.0', prerelease = false) {
+    const key = makeKeyPair();
+    const root = makeInstalledRoot('0.3.0', 'unchanged');
+    fs.writeFileSync(path.join(root, 'server', 'maestro'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const bundle = makeSignedBundle({ version, prerelease, binScript: `#!/bin/sh\necho "${version}"\n`, key });
+    const opts = { root, env: { TERMBOT_ROOT: root, TERMBOT_HOME: root }, feed: makeMemoryFeed([bundle]), keys: [key.trusted], platform: 'linux' as const, arch: 'x64' };
+    return { ...opts, policy, forceCheck: true };
+  }
 
+  function runningServer(root: string, fail?: 'start' | 'health' | 'compatibility' | 'stop') {
+    let running = true;
+    const events: string[] = [];
+    const server: ServerLifecycle = {
+      async status(env) {
+        const next = readInstallRecord(root)?.version === '0.4.0';
+        return {
+          running, healthy: running && !(next && fail === 'health'), compatible: !(next && fail === 'compatibility'),
+          url: 'http://127.0.0.1:7781', port: 7781, dataDir: serverPaths(env).data,
+        };
+      },
+      async stop(env) {
+        events.push(`stop:${serverPaths(env).launch.kind}`);
+        if (fail === 'stop') throw new Error('still running');
+        const was = running;
+        running = false;
+        return was;
+      },
+      async start(env) {
+        const p = serverPaths(env);
+        expect(p.data).toBe(path.join(root, 'data'));
+        expect(fs.readFileSync(path.join(p.data, 'maestro.db'), 'utf8')).toBe('unchanged');
+        events.push(`start:${p.launch.kind}:${env.TERMBOT_SERVER_PORT}`);
+        if (p.launch.kind === 'multicall') {
+          expect(p.launch.cmd).toBe(path.join(root, 'app', 'bin', 'termbot'));
+          expect(p.launch.args).toEqual(['__maestro-server']);
+          if (fail === 'start') throw new Error('failed to start candidate');
+        }
+        running = true;
+        return 'http://127.0.0.1:7781';
+      },
+    };
+    return { events, server, running: () => running };
+  }
+
+  it.each(['manual', 'staged'])('migrates a running separate server to multicall and back (%s)', async (mode) => {
+    const opts = setup();
+    const { root } = opts;
+    const svc = runningServer(root);
+    if (mode === 'manual') {
+      expect(await runUpdate({ ...opts, server: svc.server })).toMatchObject({ changed: true, restarted: true });
+    } else {
+      expect((await stageBackgroundUpdate(opts)).status).toBe('staged');
+      expect(await applyStagedUpdate({ ...opts, server: svc.server })).toMatchObject({ status: 'applied', restarted: true });
+    }
+    expect(svc.events).toEqual(['stop:legacy-binary', 'start:multicall:7781']);
+    expect(svc.running()).toBe(true);
+    expect(await runUpdate({ ...opts, rollback: true, server: svc.server })).toMatchObject({ to: '0.3.0', restarted: true });
+    expect(svc.events.slice(2)).toEqual(['stop:multicall', 'start:legacy-binary:7781']);
+    expect(svc.running()).toBe(true);
+    expect((await stageBackgroundUpdate(opts)).status).toBe('up-to-date');
+    expect((await applyStagedUpdate(opts)).status).toBe('none');
+    expect(readInstallRecord(root)?.version).toBe('0.3.0');
+  });
+
+  it.each(['start', 'health', 'compatibility'] as const)('restores the running old service after failed %s, with no false success or retry', async (failure) => {
+    const opts = setup();
+    const svc = runningServer(opts.root, failure);
+    await stageBackgroundUpdate(opts);
+    const res = await applyStagedUpdate({ ...opts, server: svc.server });
+    expect(res).toMatchObject({ status: 'rolled-back', restarted: true, failedVersion: '0.4.0' });
+    expect(svc.events.at(-1)).toBe('start:legacy-binary:7781');
+    expect(svc.running()).toBe(true);
+    expect(readInstallRecord(opts.root)?.version).toBe('0.3.0');
+    expect(readUpdateState(opts.root).lastApplied).toBeUndefined();
+    expect((await stageBackgroundUpdate(opts)).status).toBe('up-to-date');
+    expect(readStagedUpdate(opts.root)).toBeNull();
+  });
+
+  it.each(['stop', 'start', 'health', 'compatibility'] as const)('fails a manual update on %s and preserves the launchable pair', async (failure) => {
+    const opts = setup();
+    const svc = runningServer(opts.root, failure);
+    const shim = path.join(opts.root, 'bin', 'termbot');
+    fs.mkdirSync(path.dirname(shim));
+    fs.writeFileSync(shim, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    await expect(runUpdate({ ...opts, server: svc.server })).rejects.toMatchObject({ code: 'io' });
+    expect(svc.running()).toBe(true);
+    expect(svc.events.at(-1)).toBe(failure === 'stop' ? 'stop:legacy-binary' : 'start:legacy-binary:7781');
+    expect(fs.readFileSync(shim, 'utf8')).toBe('#!/bin/sh\nexit 0\n');
+    expect(readInstallRecord(opts.root)?.version).toBe('0.3.0');
+    expect(readUpdateState(opts.root).lastApplied).toBeUndefined();
+    expect(fs.existsSync(path.join(opts.root, 'update.lock'))).toBe(false);
+  });
+
+  it('reports a failed recovery instead of claiming the previous service restarted', async () => {
+    const opts = setup();
+    const svc = runningServer(opts.root);
+    svc.server.start = async () => { throw new Error('port unavailable'); };
+    expect((await stageBackgroundUpdate(opts)).status).toBe('staged');
+    await expect(applyStagedUpdate({ ...opts, server: svc.server })).rejects.toMatchObject({
+      code: 'io', recovered: false, restarted: false, message: expect.stringContaining('Recovery failed'),
+    });
+    expect(readInstallRecord(opts.root)?.version).toBe('0.3.0');
+    expect(svc.running()).toBe(false);
+    expect(readUpdateState(opts.root).lastApplied).toBeUndefined();
+    expect(readUpdateState(opts.root).failedVersion).toBe('0.4.0');
+    expect(fs.existsSync(path.join(opts.root, 'update.lock'))).toBe(false);
+  });
+
+  it('rejects an obsolete stage if the install has been replaced since download', async () => {
+    const opts = setup();
+    const file = path.join(opts.root, 'install.json');
+    const initial = readInstallRecord(opts.root)!;
+    fs.writeFileSync(file, JSON.stringify({ ...initial, installedAt: '2026-12-01T10:00:00Z' }));
+    await stageBackgroundUpdate(opts);
+    fs.writeFileSync(file, JSON.stringify({ ...initial, installedAt: '2026-12-02T10:00:00Z' }));
+    const svc = runningServer(opts.root);
+    expect(await applyStagedUpdate({ ...opts, server: svc.server })).toMatchObject({ status: 'skipped' });
+    expect(svc.events).toEqual([]);
+    expect(readStagedUpdate(opts.root)).toBeNull();
+  });
+
+  it('clears a previously staged update on manual install and on intentional rollback', async () => {
+    const opts = setup();
+    await stageBackgroundUpdate(opts);
+    await runUpdate({ ...opts, server: fakeServer });
+    expect(readStagedUpdate(opts.root)).toBeNull();
+    expect(readUpdateState(opts.root).lastApplied?.to).toBe('0.4.0');
+    const newer = setup('0.5.0');
+    expect((await stageBackgroundUpdate({ ...newer, root: opts.root, env: opts.env })).status).toBe('staged');
+    await runUpdate({ ...opts, server: fakeServer, rollback: true });
+    expect(readStagedUpdate(opts.root)).toBeNull();
+    expect(readUpdateState(opts.root).failedVersion).toBe('0.4.0');
+    expect(readUpdateState(opts.root).lastApplied).toBeUndefined();
+  });
+
+  it.runIf(process.platform !== 'win32')('reports a failed re-exec and restores only the just-applied install', async () => {
+    const opts = setup();
+    await stageBackgroundUpdate(opts);
+    const result = await applyStagedUpdate({ ...opts, server: fakeServer });
+    if (result.status !== 'applied') throw new Error(`expected applied, got ${result.status}`);
+    const missing = { ...result, newBin: path.join(opts.root, 'missing-client') };
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      expect(await reexecUpdate(opts.root, { ...missing, installedAt: 'stale' }, [])).toBe(1);
+      expect(readInstallRecord(opts.root)?.version).toBe('0.4.0');
+      expect(await reexecUpdate(opts.root, missing, [])).toBe(1);
+      expect(readInstallRecord(opts.root)?.version).toBe('0.3.0');
+      expect(readUpdateState(opts.root).failedVersion).toBe('0.4.0');
+      expect(stderr.mock.calls.flat().join('')).toContain('Rolled back termBot');
+    } finally { stderr.mockRestore(); }
+  });
+
+  it('rejects a version mismatch and missing staged server before stopping the running service', async () => {
+    for (const bad of ['version', 'server']) {
+      const opts = setup();
+      const svc = runningServer(opts.root);
+      await stageBackgroundUpdate(opts);
+      if (bad === 'server') fs.rmSync(path.join(stagingRoot(opts.root), '0.4.0', 'server'), { recursive: true });
+      const res = await applyStagedUpdate({
+        ...opts, server: svc.server,
+        ...(bad === 'version' ? { probe: async () => ({ ok: false, actual: '0.3.0', reason: 'version mismatch' }) } : {}),
+      });
+      expect(res.status).not.toBe('applied');
+      expect(svc.events).toEqual([]);
+      expect(readInstallRecord(opts.root)?.version).toBe('0.3.0');
+    }
+  });
+
+  it('restores the live multicall app and previous legacy rollback target after rollback restart failure', async () => {
+    const opts = setup();
+    const svc = runningServer(opts.root);
+    await runUpdate({ ...opts, server: svc.server });
+    const start = svc.server.start;
+    svc.server.start = async (env) => {
+      if (serverPaths(env).launch.kind === 'legacy-binary') throw new Error('old service failed');
+      return start(env);
+    };
+    await expect(runUpdate({ ...opts, rollback: true, server: svc.server })).rejects.toMatchObject({ code: 'io' });
+    expect(svc.running()).toBe(true);
+    expect(readInstallRecord(opts.root)?.version).toBe('0.4.0');
+    expect(readInstallRecord(path.join(opts.root, 'previous'))?.version).toBe('0.3.0');
+    expect(svc.events.at(-1)).toBe('start:multicall:7781');
+  });
+
+  it('uses the UI config for manual checks, and rejects a previously staged latest release after switching to stable', async () => {
+    const opts = setup('0.4.0', true);
+    const config = path.join(opts.root, 'config.json');
+    fs.writeFileSync(config, JSON.stringify({ ...DEFAULT_CONFIG, updateChannel: 'latest' }));
+    expect(await runUpdate({ ...opts, checkOnly: true })).toMatchObject({ channel: 'latest', available: true });
+    expect(await runUpdate({ ...opts, checkOnly: true, env: { ...opts.env, TERMBOT_UPDATE_CHANNEL: 'stable' } })).toMatchObject({ available: false });
+    expect(await stageBackgroundUpdate({ ...opts, policy: { ...policy, channel: 'latest' } })).toMatchObject({ status: 'staged' });
+    fs.writeFileSync(config, JSON.stringify(DEFAULT_CONFIG));
+    expect(await applyStagedUpdate({ ...opts, channel: 'stable', server: fakeServer })).toMatchObject({ status: 'skipped' });
+    expect(readStagedUpdate(opts.root)).toBeNull();
+    expect(readInstallRecord(opts.root)?.version).toBe('0.3.0');
+  });
+
+  it('serializes manual install, rollback, stage and apply before any changes, even with a long-running live lock', async () => {
+    const opts = setup();
+    await stageBackgroundUpdate(opts);
+    const lock = acquireUpdateLock(opts.root, { now: 1 })!;
+    try {
+      await expect(runUpdate({ ...opts, server: fakeServer })).rejects.toThrow(/lock|in progress/i);
+      await expect(runUpdate({ ...opts, rollback: true, server: fakeServer })).rejects.toThrow(/lock|in progress/i);
+      expect((await stageBackgroundUpdate(opts)).status).toBe('locked');
+      expect((await applyStagedUpdate({ ...opts, server: fakeServer, channel: 'latest' })).status).toBe('locked');
+      expect(readStagedUpdate(opts.root)?.version).toBe('0.4.0');
+      expect(readInstallRecord(opts.root)?.version).toBe('0.3.0');
+    } finally { lock.release(); }
+  });
+
+  it.each(['manual', 'staged'])('keeps a legacy client-only installation client-only across %s updates and rollback', async (mode) => {
+    const opts = setup();
+    const { root } = opts;
+    fs.rmSync(path.join(root, 'server'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'install.json'), JSON.stringify({ kind: 'binary', version: '0.3.0', server: { version: '', ref: 'release termbot-linux-x64.tar.gz' } }));
+    const server = { ...fakeServer, status: async () => { throw new Error('no server lifecycle for client-only install'); } };
+    if (mode === 'manual') {
+      expect((await runUpdate({ ...opts, server })).changed).toBe(true);
+    } else {
+      expect((await stageBackgroundUpdate(opts)).status).toBe('staged');
+      expect(readStagedUpdate(root)?.hasServer).toBe(false);
+      expect((await applyStagedUpdate({ ...opts, server })).status).toBe('applied');
+    }
+    expect(readInstallRecord(root)?.noServer).toBe(true);
+    expect(fs.existsSync(path.join(root, 'server'))).toBe(false);
+    expect((await runUpdate({ ...opts, server, rollback: true })).changed).toBe(true);
+    expect(readInstallRecord(root)?.noServer).toBe(true);
+    expect(fs.existsSync(path.join(root, 'server'))).toBe(false);
+    expect(fs.readFileSync(path.join(root, 'data', 'maestro.db'), 'utf8')).toBe('unchanged');
+  });
+});
+
+describe('MT-16 TUI update status badge and Settings/palette controls', () => {
+  const env = process.env;
+  afterEach(() => { process.env = env; });
+
+  function settings(kind: InstallKind, config: Config = { ...DEFAULT_CONFIG }, cols = 80, rows = 24) {
+    const root = mkTmp('tui-updates-');
+    process.env = { HOME: root, TERMBOT_ROOT: root };
+    if (kind !== 'git') fs.writeFileSync(path.join(root, 'install.json'), JSON.stringify({ kind, version: '0.3.0' }));
+    const bot = agent('Updates');
+    const m = onlineModel([bot], { cols, rows, open: bot.id });
+    m.cfg = config;
+    m.view = 'settings';
+    m.focus = 'chat';
+    m.panels.idx = panelItems(m).findIndex(row => row.key === ':upd-auto');
+    const file = path.join(root, 'config.json');
+    const ctx = fakeCtx(() => m);
+    ctx.saveConfig = c => saveConfig(file, c);
+    const enter = () => update(m, { type: 'key', key: key('enter') }, ctx);
+    return { root, m, ctx, enter, saved: () => loadConfig(file) };
+  }
+
+  it('renders 80x24 and 120x36 footer badges, 7 Settings Updates rows, and palette commands', () => {
     for (const [cols, rows] of [[80, 24], [120, 36]] as const) {
-      const m = createModel({ cfg: { ...DEFAULT_CONFIG }, caps: detectCaps({ TERM: 'xterm-256color', COLORTERM: 'truecolor' }), cols, rows, local: emptyLocal(), url: 'http://127.0.0.1:7777', firstRun: false });
-      m.conn.state = 'online';
-      m.conn.everOnline = true;
+      const { m } = settings('binary', { ...DEFAULT_CONFIG, autoUpdate: 'apply' }, cols, rows);
       m.update = { latest: '0.4.1', status: 'staged', channel: 'stable' };
       const text = view(m).toText();
       expect(text).toContain('↑ v0.4.1 ready');
@@ -678,7 +914,7 @@ describe('MT-16 TUI update status badge and Settings/palette controls', () => {
       expect(updAutoItem!.cols.map((c) => c.text).join('')).toContain('(! rollback)');
     }
 
-    const m = createModel({ cfg: { ...DEFAULT_CONFIG }, caps: detectCaps({}), cols: 80, rows: 24, local: emptyLocal(), url: 'http://127.0.0.1:7777', firstRun: false });
+    const { m, ctx, saved } = settings('git');
     const cmds = commands(m);
     expect(cmds.some((c) => c.id === 'update-auto')).toBe(true);
     expect(cmds.some((c) => c.id === 'update-channel')).toBe(true);
@@ -687,6 +923,102 @@ describe('MT-16 TUI update status badge and Settings/palette controls', () => {
     expect(m.cfg.autoUpdate).toBe('notify');
     act(m, 'update-channel', ctx);
     expect(m.cfg.updateChannel).toBe('latest');
-    expect(saved.length).toBe(2);
+    expect(saved().config).toMatchObject({ autoUpdate: 'notify', updateChannel: 'latest' });
+  });
+
+  it.each([
+    ['binary', undefined, 'notify', 'off', 'apply'],
+    ['binary', 'apply', 'apply', 'notify', 'off'],
+    ['source', undefined, 'notify', 'off', 'notify'],
+    ['source', 'apply', 'notify', 'off', 'notify'],
+    ['git', undefined, 'off', 'notify', 'off'],
+    ['git', 'apply', 'notify', 'off', 'notify'],
+  ] as const)('shows and saves effective %s settings (older autoUpdate=%s)', (installKind, autoUpdate, current, next, following) => {
+    const { m, ctx, enter, saved } = settings(installKind, migrateConfig({ autoUpdate }).config);
+    expect(view(m).toText()).toContain(`Auto-update ${current}`);
+    expect(view(m).toText()).toContain(`enter: ${next}`);
+    expect(saved().exists).toBe(false);
+    enter();
+    expect(saved().config.autoUpdate).toBe(next);
+    expect(view(m).toText()).toContain(`Auto-update ${next}`);
+    act(m, 'update-auto', ctx);
+    const config = saved().config;
+    expect(config.autoUpdate).toBe(following);
+    expect(resolveUpdatePolicy({ installKind, config, env: {} })).toMatchObject({
+      mode: following, shouldCheck: following !== 'off', shouldApply: following === 'apply',
+    });
+  });
+
+  it.each([
+    [{ CI: '1' }, 'off', 'CI'],
+    [{ TERMBOT_NO_UPDATE_CHECK: '1' }, 'off', 'TERMBOT_NO_UPDATE_CHECK'],
+    [{ TERMBOT_AUTO_UPDATE: 'off' }, 'off', 'TERMBOT_AUTO_UPDATE'],
+    [{ TERMBOT_AUTO_UPDATE: 'notify' }, 'notify', 'TERMBOT_AUTO_UPDATE'],
+    [{ TERMBOT_AUTO_UPDATE: 'apply' }, 'apply', 'TERMBOT_AUTO_UPDATE'],
+  ] as const)('honors temporary overrides without writing them to config (%j)', (overrides, mode, reason) => {
+    const { m, ctx, enter, saved } = settings('binary');
+    Object.assign(process.env, overrides, { TERMBOT_UPDATE_CHANNEL: 'latest' });
+    const screen = view(m).toText();
+    expect(screen).toContain(`Auto-update ${mode}  (${reason})`);
+    expect(screen).toMatch(/Channel\s+latest  \(TERMBOT_UPDATE_CHANNEL\)/);
+    enter();
+    act(m, 'update-auto', ctx);
+    act(m, 'update-channel', ctx);
+    expect(saved().exists).toBe(false);
+  });
+
+  it('does not quietly opt a legacy disabled config back in', () => {
+    const { m, enter, saved } = settings('binary', migrateConfig({ updateCheck: false, autoUpdate: 'apply' }).config);
+    expect(view(m).toText()).toContain('Auto-update off  (config.updateCheck=false)');
+    enter();
+    expect(saved().exists).toBe(false);
+  });
+
+  it.each(['--no-auto-update', '--no-update-check'])('does not persist the one-run %s override', flag => {
+    const { m, ctx, enter, saved, root } = settings('binary');
+    const args = process.argv;
+    try {
+      process.argv = [...args, flag];
+      m.cfg = parse([flag], { TERMBOT_HOME: root }).cfg;
+      expect(view(m).toText()).toContain(`Auto-update off  (${flag})`);
+      enter();
+      act(m, 'update-channel', ctx);
+      expect(saved().exists).toBe(false);
+    } finally {
+      process.argv = args;
+    }
+  });
+
+  it('only stages a binary after the user selects apply and saves the setting', async () => {
+    const { m, root, enter, saved } = settings('binary');
+    const key = makeKeyPair();
+    const release = makeSignedBundle({ version: '0.4.0', key, binScript: '#!/bin/sh\necho 0.4.0\n' });
+    const feed = makeMemoryFeed([release]);
+    const check = () => stageBackgroundUpdate({
+      root, feed, keys: [key.trusted], platform: 'linux', arch: 'x64', forceCheck: true,
+      policy: resolveUpdatePolicy({ env: {}, config: saved().config, installKind: 'binary' }),
+    });
+    expect(view(m).toText()).toContain('Auto-update notify');
+    expect(await check()).toMatchObject({ status: 'available', version: '0.4.0' });
+    expect(readStagedUpdate(root)).toBeNull();
+    enter();
+    expect(view(m).toText()).toContain('Auto-update off');
+    expect(await check()).toMatchObject({ status: 'disabled' });
+    expect(readStagedUpdate(root)).toBeNull();
+    enter();
+    expect(view(m).toText()).toContain('Auto-update apply');
+    expect(await check()).toMatchObject({ status: 'staged', version: '0.4.0' });
+    expect(readStagedUpdate(root)?.version).toBe('0.4.0');
+    expect(readInstallRecord(root)?.version).toBe('0.3.0');
+  });
+
+  it('drops stale ready and wrong-channel notices when switching the delivery policy', () => {
+    const { m, enter, ctx } = settings('binary', { ...DEFAULT_CONFIG, autoUpdate: 'apply' });
+    m.update = { latest: '0.4.1', status: 'staged', channel: 'stable' };
+    enter();
+    expect(view(m).toText()).not.toContain('v0.4.1 ready');
+    expect(view(m).toText()).toContain('v0.4.1');
+    act(m, 'update-channel', ctx);
+    expect(view(m).toText()).not.toContain('v0.4.1');
   });
 });

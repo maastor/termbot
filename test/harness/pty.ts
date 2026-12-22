@@ -28,6 +28,7 @@ export class Pty {
   readonly proc: ChildProcess;
   raw = '';
   exitCode: number | null = null;
+  private processError?: Error;
   readonly exited: Promise<number>;
   cols: number; rows: number;
   constructor(o: PtyOpts = {}) {
@@ -42,7 +43,17 @@ export class Pty {
     this.proc = spawn('python3', [path.join(HERE, 'ptyhost.py'), String(this.cols), String(this.rows), ...cmd], { env, stdio: ['pipe', 'pipe', 'inherit'] });
     const dec = new TextDecoder('utf-8');
     this.proc.stdout!.on('data', (d: Buffer) => { const s = dec.decode(d, { stream: true }); this.raw += s; this.term.write(s); });
-    this.exited = new Promise((r) => this.proc.on('exit', (code) => { this.exitCode = code ?? -1; r(this.exitCode); }));
+    this.proc.stdin!.on('error', error => { this.processError ??= error; });
+    this.exited = new Promise(resolve => {
+      this.proc.on('error', error => {
+        this.processError ??= error;
+        if (!this.proc.pid) {
+          this.exitCode = -1;
+          resolve(this.exitCode);
+        }
+      });
+      this.proc.once('exit', code => { this.exitCode = code ?? -1; resolve(this.exitCode); });
+    });
   }
   send(s: string) { this.proc.stdin!.write(JSON.stringify({ write: s }) + '\n'); }
   async keys(...seq: string[]) { for (const s of seq) { this.send(s); await sleep(60); } }
@@ -61,6 +72,7 @@ export class Pty {
     const t0 = Date.now();
     for (;;) {
       await flush(this.term);
+      if (this.processError) throw this.processError;
       const s = this.screen();
       if (typeof pat === 'string' ? s.includes(pat) : pat.test(s)) return s;
       if (this.exitCode !== null) throw new Error(`process exited (${this.exitCode}) while waiting for ${pat}\n--- screen ---\n${s}`);
@@ -72,6 +84,7 @@ export class Pty {
     const t0 = Date.now();
     for (;;) {
       await flush(this.term);
+      if (this.processError) throw this.processError;
       const s = this.screen();
       if (!(typeof pat === 'string' ? s.includes(pat) : pat.test(s))) return s;
       if (Date.now() - t0 > timeoutMs) throw new Error(`timed out waiting for ${pat} to disappear\n--- screen ---\n${s}`);
@@ -91,7 +104,17 @@ export class Pty {
     }
     return null;
   }
-  async kill() { if (this.exitCode === null) { this.signal('KILL'); this.proc.stdin!.end(); await Promise.race([this.exited, sleep(2000)]); } this.term.dispose(); }
+  async kill() {
+    if (this.proc.pid && this.proc.exitCode === null && this.proc.signalCode === null) {
+      if (this.proc.stdin!.writable) {
+        this.signal('KILL');
+        this.proc.stdin!.end();
+      }
+      await Promise.race([this.exited, sleep(2000)]);
+      if (this.exitCode === null && this.proc.kill('SIGKILL')) await this.exited;
+    }
+    this.term.dispose();
+  }
 }
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

@@ -1,0 +1,264 @@
+import assert from 'node:assert/strict';
+import type { OperatorPage } from '../../src/api/operator.js';
+import type { ChatSummary, ChatTask, ChatTaskDetail, Message, RepositoryReview } from '../../src/api/types.js';
+import { pairedJourney, until } from '../harness/journey.js';
+import { KEYS } from '../harness/pty.js';
+
+// Standalone so missing Chrome, a stale receipt, or a missing sibling checkout fails rather than skips.
+await pairedJourney(async ({ server, terminal: p, web, repo, grok, nova, action, capture, restart, save }) => {
+  const get = <T>(path: string) => server.api<T>('GET', path);
+  const main = `/api/agents/${grok}`;
+  const other = `/api/agents/${nova}`;
+  const messages = (owner: string) => get<Message[]>(`${owner}/messages`);
+  const users = (list: Message[]) => list.filter(m => m.role === 'user' && !m.meta?.internalWake);
+  const button = (name: string) => web.getByRole('button', { name, exact: true });
+  const composer = (name: string) => web.getByRole('combobox', { name: `Message ${name}`, exact: true });
+  const workspace = web.getByRole('dialog', { name: 'Operator workspace' });
+  const selectNova = async () => {
+    await web.locator('aside nav').getByRole('button', { name: /^Nova(,|$)/ }).click();
+    await composer('Nova').waitFor();
+  };
+  async function send(name: string, owner: string, text: string) {
+    action(`Web Send to ${name} ${owner}: ${text.slice(0, 48)}`);
+    const input = composer(name);
+    assert.equal(await input.inputValue(), '');
+    await input.fill(text);
+    const [result] = await Promise.all([web.waitForResponse(`**${owner}/messages`), button('Send').click()]);
+    assert.equal(result.status(), 202);
+  }
+  async function command(text: string, title: string) {
+    action(`PTY ${text} → ${title}`);
+    await p.type(text);
+    await p.waitFor(`│ ${text} `);
+    await p.keys(KEYS.enter);
+    await p.waitFor(title);
+  }
+
+  action('PTY create Grok / Atlas while Web is on Main');
+  await command('/chat', 'Chats · Grok');
+  await p.keys('n');
+  await p.waitFor('New chat with Grok');
+  await p.type('Atlas');
+  await p.keys(KEYS.enter);
+  await p.waitFor('Grok · Atlas');
+  const chats = await get<ChatSummary[]>(`${main}/chats`);
+  assert.equal(chats.length, 2);
+  const side = chats.find(c => !c.main);
+  assert(side && side.title === 'Atlas' && side.agentId === grok && side.threadId === `chat:${side.id}`);
+  const owner = `${main}/chats/${side.id}`;
+  const activeSide = web.locator(`[data-chat-id="${side.id}"] button[aria-current=true]`);
+  await button('Atlas').click();
+  await activeSide.waitFor();
+  const greeting = 'Hello cobalt52';
+  await send('Grok', owner, greeting);
+  await p.waitFor(`▎ ${greeting}`);
+  const initial = await until('stored reply to Web', async () => {
+    const rows = await messages(owner);
+    return rows[1]?.content.includes(greeting) && !rows[1].meta?.streaming ? rows : undefined;
+  });
+  assert.deepEqual(initial.map(m => m.role), ['user', 'assistant']);
+  assert.equal(initial[0].content, greeting);
+  assert(initial.every(m => m.id && m.threadId === side.threadId && m.agentId === grok));
+  save('side.json', { owner, side, initial });
+  await capture('side');
+
+  action('Web start demo on Atlas, inspect diff and save one review note');
+  const prompt = 'write code.txt: paired edit';
+  const note = 'Reviewed on Web';
+  await button('New repo task').click();
+  await web.getByLabel('Coding task').fill(prompt);
+  await button('Start repo task').click();
+  const review = web.getByRole('region', { name: 'Repository review' });
+  await review.getByLabel('Review note').waitFor();
+  await review.getByText('View diff', { exact: true }).click();
+  await review.locator('pre', { hasText: '+paired edit' }).waitFor();
+  await review.getByLabel('Review note').fill(note);
+  await button('Save note').click();
+  await review.getByText(note, { exact: true }).waitFor();
+  const tasks = await get<ChatTask[]>(`${owner}/tasks`);
+  assert.equal(tasks.length, 1);
+  const task = tasks[0];
+  assert.equal(task.status, 'done');
+  assert.equal(task.agentId, grok);
+  assert.equal(task.parentThreadId, side.threadId);
+  assert.equal(task.prompt, prompt);
+  assert.deepEqual(task.repository, { id: 'demo', baseCommit: repo.baseCommit, branch: `maestro/${task.id}` });
+  const taskPath = `${owner}/tasks/${task.id}`;
+  async function checkout() {
+    const { task, messages } = await get<ChatTaskDetail>(taskPath);
+    const evidence = await get<RepositoryReview>(`${taskPath}/review`);
+    const local = repo.snapshot(task.workspaceDir);
+    const notes = messages.filter(m => m.meta?.kind === 'repository_review');
+    return { task, notes, evidence, local, source: repo.snapshot(repo.source) };
+  }
+  const before = await checkout();
+  save('checkout.json', before);
+  assert.equal(before.local.head, repo.baseCommit);
+  assert(before.local.branches.includes(`* maestro/${task.id}`));
+  assert.equal(before.local.remotes, '');
+  assert.equal(before.local.local, null);
+  assert.equal(before.local.code, 'paired edit');
+  assert.equal(before.evidence.taskId, task.id);
+  assert.deepEqual(before.evidence.changes, [{ status: 'M', path: 'code.txt' }]);
+  assert.match(before.evidence.diff!, /-original\n\+paired edit/);
+  assert.deepEqual(before.evidence.commands, []);
+  assert.equal(before.evidence.pullRequest, null);
+  assert.equal(before.evidence.checks, 'unknown');
+  assert.deepEqual(before.notes.map(m => [m.threadId, m.content]), [[`ptask:${task.id}`, note]]);
+  await capture('review');
+  await button('Close task drawer').click();
+
+  await command('/operator', 'Operator workspace');
+  await p.waitFor('review Grok/Atlas');
+  await p.keys('i');
+  const frame = await p.waitFor(`/#operator=task:${task.id}`);
+  assert(frame.includes(`Grok (${grok}) · Atlas (${side.id})`));
+  const link = frame.match(/http:\/\/\S+\/#operator=task:[\w-]+/)?.[0];
+  assert.equal(link, `${server.url}/#operator=task:${task.id}`);
+  action(`Web follow PTY handoff from Nova: ${link}`);
+  await selectNova();
+  await web.goto(link);
+  await workspace.getByText(new RegExp(`task:${task.id}`)).waitFor();
+  const receipt = await workspace.locator('pre').textContent();
+  assert(receipt?.includes(`Grok (${grok}) · Atlas (${side.id})`));
+  save('handoff.json', { link, receipt });
+  await capture('handoff');
+  await button('Open task').click();
+  await activeSide.waitFor();
+  await review.getByText(note, { exact: true }).waitFor();
+  assert((await review.textContent())?.includes(`maestro/${task.id}`));
+  await button('Close task drawer').click();
+  await p.keys(KEYS.esc, KEYS.esc);
+  await p.waitFor('Message Grok');
+
+  action('Keep a PTY draft on Atlas while Nova receives two overlapping offline echoes');
+  const draft = 'Hello from PTY';
+  const keys = 'yYnNpP';
+  await p.type(draft);
+  await p.waitFor(`│ ${draft} `);
+  await selectNova();
+  // The mock streams each word. Keep both tasks live long enough for a real clarification.
+  const prompts = ['Amber', 'Indigo'].map(color => `/task ${color}. ${'sky '.repeat(620).trim()}`);
+  for (const text of prompts) await send('Nova', other, text);
+  await send('Nova', other, '/stop');
+  const question = 'Stop #1, #2 or all?';
+  await web.locator('main').getByText(question, { exact: true }).waitFor();
+  const queue = () => get<OperatorPage>('/api/operator');
+  const pending = await queue();
+  save('overlap.json', pending);
+  const choice = pending.items.find(i => i.kind === 'question');
+  assert(choice && choice.text === question && choice.agentId === nova && choice.chatId === 'main');
+  const running = pending.items.filter(i => i.kind === 'task' && i.lane === 'active');
+  assert.equal(running.length, 2);
+  assert(running.every(t => t.agentId === nova && t.chatId === 'main'));
+  action('Type decision-like keys in both composers. Only explicit Enter on Nova may answer.');
+  await composer('Nova').pressSequentially(keys);
+  await p.keys(...keys);
+  const outgoing = draft + keys;
+  await p.waitFor(`│ ${outgoing} `);
+  assert.equal(await composer('Nova').inputValue(), keys);
+  assert.deepEqual((await queue()).items.find(i => i.key === choice.key), choice);
+  assert.deepEqual(users(await messages(other)).map(m => m.content), [...prompts, '/stop']);
+  assert.deepEqual(users(await messages(owner)).map(m => m.content), [greeting, prompt]);
+  await capture('typing');
+  action(`PTY open ${choice.key} in Operator and answer no in Nova / Main`);
+  await p.keys(KEYS.esc);
+  await p.waitFor('enter open · / filter');
+  await p.keys('O');
+  await p.waitFor('!question Nova/Main');
+  await p.keys('i');
+  await p.waitFor(`/#operator=${choice.key}`);
+  await capture('question');
+  await p.keys(KEYS.esc, KEYS.enter);
+  await p.waitFor('Nova · Main chat');
+  await p.waitFor(question);
+  await p.type('no');
+  await p.waitFor('│ no ');
+  await p.keys(KEYS.enter);
+  await web.locator('main').getByText(/leaving active tasks running/).waitFor();
+  assert(!(await queue()).items.some(i => i.key === choice.key));
+  assert.equal(await composer('Nova').inputValue(), keys);
+
+  await command('/search cobalt52', 'Operator · Transcript search');
+  await p.waitFor('user Grok/Atlas');
+  await p.keys(KEYS.down, KEYS.enter);
+  await p.waitFor(`/#operator=message:${initial[0].id}`);
+  await capture('search');
+  await p.keys(KEYS.esc);
+  await p.waitFor('Grok · Atlas');
+  await p.waitFor(`│ ${outgoing} `);
+  const completed = await until('both Nova results in Main', async () => {
+    const tasks = await get<ChatTask[]>(`${other}/chats/main/tasks`);
+    return tasks.length === 2 && tasks.every(t => t.status === 'done' && t.wakeStatus === 'sent') ? tasks : undefined;
+  });
+  assert.deepEqual(completed.map(t => t.id).sort(), running.map(t => t.id).sort());
+  const stored = async () => ({ main: await messages(main), side: await messages(owner), nova: await messages(other) });
+  const previous = await stored();
+  save('before-restart.json', { previous, completed });
+  assert.deepEqual(previous.main, []);
+  assert.deepEqual(users(previous.nova).map(m => m.content), [...prompts, '/stop', 'no']);
+  assert.equal(users(previous.side)[1].id, task.originMessageId);
+  assert(previous.nova.some(m => m.id === choice.messageId && m.content === question));
+  await p.waitFor('esc bots');
+  await restart();
+  await p.waitFor('Grok · Atlas');
+  await p.waitFor(`│ ${outgoing} `);
+  assert.equal(await composer('Nova').inputValue(), keys);
+  assert.deepEqual(await stored(), previous);
+  const restored = await checkout();
+  save('restored.json', restored);
+  assert.deepEqual(restored, before);
+  await capture('reconnected');
+
+  action('Web search from Nova, open the original Atlas message and observe a fresh PTY send');
+  await button('Operator workspace').click();
+  const search = workspace.getByRole('searchbox', { name: 'Search transcripts' });
+  await search.fill('cobalt52');
+  await search.press('Enter');
+  await workspace.locator(`[data-operator-key="message:${initial[0].id}"]`).click();
+  await button('Open in chat').click();
+  await activeSide.waitFor();
+  await web.locator(`main [data-message-id="${initial[0].id}"].msg-highlight`).waitFor();
+  assert.equal(await composer('Grok').inputValue(), '');
+  action(`PTY Enter on restored ${owner} draft`);
+  const reconnected = await p.waitFor(`│ ${outgoing} `);
+  await p.keys(KEYS.enter);
+  // Defer the focus assertion until after the independent delivery and repository checks.
+  if (reconnected.includes('enter open · / filter')) {
+    await p.waitFor('esc bots');
+    assert(p.screen().includes(`│ ${outgoing} `));
+    const unsent = await stored();
+    save('focus-loss.json', unsent);
+    assert.deepEqual(unsent, previous);
+    await capture('focus-loss');
+    action('FAIL: restart moved focus to the bot list. Enter only reopened Atlas. Send from the now-focused composer.');
+    await p.keys(KEYS.enter);
+  }
+  await web.locator('main blockquote').getByText(outgoing, { exact: true }).waitFor();
+  await p.waitFor(`▎ ${outgoing}`);
+  await capture('delivered');
+  await command('/repo', `Repository tasks · Grok / ${side.id}`);
+  await p.waitFor(`#${task.taskNumber} done · demo @ ${repo.baseCommit.slice(0, 8)}`);
+  await p.keys(KEYS.enter);
+  const result = await p.waitFor('+paired edit');
+  for (const text of [note, `${grok} / ${side.threadId}`, `Branch: maestro/${task.id}`, `Base: ${repo.baseCommit}`, '-original', 'PR not linked', 'Checks unknown']) {
+    assert(result.includes(text), `Missing ${text} in PTY review`);
+  }
+  await selectNova();
+  assert.equal(await composer('Nova').inputValue(), keys);
+  const final = await until('persisted reply to PTY', async () => {
+    const rows = await stored();
+    const last = rows.side.at(-1);
+    return last?.role === 'assistant' && last.content.includes(outgoing) && !last.meta?.streaming ? rows : undefined;
+  });
+  save('stored.json', final);
+  assert.deepEqual(final.main, []);
+  assert.deepEqual(final.nova, previous.nova);
+  assert.deepEqual(final.side.slice(0, -2), previous.side);
+  assert.deepEqual(users(final.side).map(m => m.content), [greeting, prompt, outgoing]);
+  assert(final.side.every(m => m.id && m.threadId === side.threadId && m.agentId === grok));
+  assert(final.nova.every(m => m.id && m.threadId === `agent:${nova}` && m.agentId === nova));
+  await capture('repo');
+  await p.keys(KEYS.esc, KEYS.esc);
+  assert(reconnected.includes('esc bots'), 'PTY lost composer focus on restart. The first Enter reopened the bot instead of sending the restored draft.');
+});

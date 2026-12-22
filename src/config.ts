@@ -18,7 +18,7 @@ export interface Config {
   links: 'auto' | 'on' | 'off';
   updateCheck: boolean;
   updateChannel: UpdateChannel;
-  /** Undefined means install-kind default ('apply' for binary installs, 'off' for git checkouts). */
+  /** Defaults to notify for binary and source installs, off for Git. Only binaries can apply. */
   autoUpdate?: AutoUpdateMode;
   /** Where the update check looks for the latest release (GitHub "latest release" API shape). */
   updateUrl: string;

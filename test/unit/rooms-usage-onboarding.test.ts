@@ -60,6 +60,25 @@ describe('group chats', () => {
     s.press('escape');
     expect(roomsOverlay(s.m)!.room).toBeNull();
   });
+  it.each([50, 80, 120])('advertises room controls only when they work at %i columns', async cols => {
+    const s = setup();
+    s.m.cols = cols;
+    s.press('M'); await settle(s.ctx); s.press('enter'); await settle(s.ctx);
+    expect(s.screen()).toContain('^x stop');
+    expect(s.screen()).toContain('^k stop');
+    expect(s.screen()).not.toContain('^t tasks');
+    s.m.features.unifiedOrchestration = true;
+    s.type('red blue');
+    expect(s.screen()).toContain('^t tasks');
+    expect(s.screen()).toContain('^k cut to end');
+    expect(s.screen()).not.toContain('^k stop');
+    s.press('alt+b', 'ctrl+k');
+    expect(roomsOverlay(s.m)?.room?.input.text).toBe('red ');
+    expect(s.ctx.calls.some(c => c.name === 'stopRoom')).toBe(false);
+    s.press('ctrl+x');
+    expect(s.ctx.calls.filter(c => c.name === 'stopRoom').map(c => c.args)).toEqual([[ROOM.id]]);
+    expect(roomsOverlay(s.m)?.room?.input.text).toBe('red ');
+  });
   it('new group: resolves names, rejects unknown bots and a lead outside the group', async () => {
     expect(resolveMembers(onlineModel([A, B, C]), 'ana, B, zed')).toEqual({ ids: [A.id, B.id], unknown: ['zed'] });
     const s = setup(); s.press('M'); await settle(s.ctx); s.press('n');
@@ -89,6 +108,34 @@ describe('group chats', () => {
 const USAGE: Usage = { today: { tokens: 12_400, usd: 0.31, calls: 9 }, month: { tokens: 2_100_000, usd: 14.5, calls: 400 }, byBot: { [A.id]: { tokens: 1_900_000, usd: 13, calls: 300, name: 'Ana' }, [B.id]: { tokens: 200_000, usd: 1.5, calls: 100 } }, caps: { global: { dailyUsd: 5 }, bots: { [B.id]: { monthlyTokens: 500_000 } } }, pause: { all: false, bots: [] } };
 
 describe('usage, caps and pause', () => {
+  it('shows the actual daily and monthly bot totals; a legacy missing count is unknown', async () => {
+    const s = setup({ usage: { ...USAGE, byBot: [
+      { agentId: A.id, today: { tokens: 205, usd: 0.05, calls: 2 }, month: { tokens: 910, usd: 1.50, calls: 17 } },
+      { agentId: B.id, today: { tokens: 230, usd: 0.02 }, month: { tokens: 303, usd: 0.70 } },
+    ] } });
+    s.press('U'); await settle(s.ctx);
+    expect(s.screen()).toMatch(/Ana.+205.+2 calls.+910.+17 calls/);
+    expect(s.screen()).toMatch(/Bo.+230.+303/);
+    expect(s.screen()).not.toMatch(/undefined|NaN/);
+  });
+  it('does not open empty caps before the first read finishes or after an error', async () => {
+    const s = setup({ usage: new ApiError(503, 'offline', 'Unavailable') });
+    s.press('U', 'c');
+    expect(s.m.overlays.at(-1)?.kind).toBe('usage');
+    await settle(s.ctx);
+    s.press('c');
+    expect(s.m.overlays.at(-1)?.kind).toBe('usage');
+    expect(s.ctx.calls.some(c => c.name === 'setCaps')).toBe(false);
+  });
+  it('pauses the highlighted bot instead of the hidden open chat', async () => {
+    const s = setup({ setAgentPause: { all: false, bots: [B.id] } });
+    s.m.cols = 80;
+    s.m.openId = A.id;
+    s.m.botCursor = B.id;
+    s.m.focus = 'bots';
+    s.press('P'); await settle(s.ctx);
+    expect(s.ctx.calls.find(c => c.name === 'setAgentPause')?.args).toEqual([B.id, true]);
+  });
   it('shows totals, per-bot rows and caps', async () => {
     const s = setup({ usage: USAGE }); s.press('U'); await settle(s.ctx);
     const t = s.screen();
@@ -105,6 +152,9 @@ describe('usage, caps and pause', () => {
     expect(s.ctx.calls.find((c) => c.name === 'setCaps')?.args[0]).toEqual({ global: { dailyTokens: 1_000_000, monthlyTokens: null, dailyUsd: 5, monthlyUsd: null } });
     s.press('down', 'b'); const g = s.m.overlays.at(-1) as any; for (const x of g.fields) x.value = { text: '', cursor: 0 };
     s.press('enter'); await settle(s.ctx);
+    expect(s.m.overlays.at(-1)).toMatchObject({ kind: 'confirm', danger: true });
+    expect(s.ctx.calls.filter(c => c.name === 'setCaps')).toHaveLength(1);
+    s.press('y'); await settle(s.ctx);
     expect(s.ctx.calls.filter((c) => c.name === 'setCaps')[1].args[0]).toEqual({ bots: { [B.id]: null } });
   });
   it('pauses the open bot (P) and every bot; pause_changed drives the markers', async () => {
@@ -120,6 +170,25 @@ describe('usage, caps and pause', () => {
     s.press('U'); expect(usageOverlay(s.m)).toBeTruthy();
     s.press('P'); await settle(s.ctx);
     expect(s.ctx.calls.find((c) => c.name === 'setPause')?.args).toEqual([false]);
+  });
+  it('points to the open bot even when Esc would focus a different bot, and separates global resume', async () => {
+    const s = setup({ usage: USAGE, setAgentPause: { all: false, bots: [] } });
+    s.m.cols = 80;
+    s.m.focus = 'input';
+    s.m.botCursor = B.id;
+    s.m.pause = { all: false, bots: [A.id] };
+    expect(s.screen()).toContain('paused · S-tab then P');
+    s.press('shift+tab', 'P');
+    expect(s.ctx.calls.filter(c => c.name === 'setAgentPause').map(c => c.args)).toEqual([[A.id, false]]);
+    await settle(s.ctx);
+    onEvent(s.m, { type: 'pause_changed', all: true, bots: [A.id] }, s.ctx);
+    expect(s.screen()).toContain('U then P');
+    expect(commands(s.m).some(c => c.id === 'pause-bot')).toBe(false);
+    s.press('U'); await settle(s.ctx);
+    expect(s.screen()).toContain('P resume');
+    s.press('p');
+    expect(s.ctx.calls.filter(c => c.name === 'setAgentPause')).toHaveLength(1);
+    expect(s.screen()).toContain('P to resume');
   });
   it('a refused run explains itself; an older server hides it all', async () => {
     const s = setup(); s.m.openId = A.id; s.m.view = 'chat';

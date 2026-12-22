@@ -115,7 +115,7 @@ suite('first run: auto-start and provider onboarding', () => {
       await p.waitFor(/not installed/, 5000);
       expect(p.screen()).toContain('Welcome to termBot: pick a brain'); // still open
       await p.keys(KEYS.up, KEYS.enter);
-      await p.waitFor(/Your bots now use Claude Code/, 8000);
+      await p.waitFor('Default provider set to Claude Code.', 8000);
       s = p.screen();
       expect(s).not.toContain('pick a brain');
       const providers = await fetch(`http://127.0.0.1:${port}/api/providers`).then((r) => r.json()) as { default: { provider: string } };

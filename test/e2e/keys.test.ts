@@ -78,21 +78,31 @@ run('e2e: keymap and screens', () => {
     await idle('Shopping');
   });
 
-  it('approvals: inline bar y approves; n denies; ^p overlay lists pending', async () => {
-    await p.type('run: ls -la /'); await p.keys(KEYS.enter);
-    await p.waitFor('Approval needed', 15_000);
-    await p.keys(KEYS.ctrl('p'));
-    await p.waitFor(/approval/i);
-    expect(p.screen()).toContain('ls -la /');
-    await p.keys(KEYS.esc);
-    await p.keys('y');
-    await p.waitGone('Approval needed');
-    await idle('Shopping');
-    await p.type('run: cat /etc/hostname'); await p.keys(KEYS.enter);
-    await p.waitFor('Approval needed', 15_000);
-    await p.keys('n');
-    await p.waitFor(/denied/i, 15_000);
-    await idle('Shopping');
+  it('approvals: ^p lists pending; Enter focuses the card for y or n', async () => {
+    const { shellApproval } = await L.api('GET', '/api/settings');
+    await L.api('PUT', '/api/settings', { shellApproval: 'always' });
+    try {
+      await p.type('run: echo approve-me'); await p.keys(KEYS.enter);
+      await p.waitFor('Approval needed', 15_000);
+      await p.keys(KEYS.ctrl('p'));
+      await p.waitFor('wants to use');
+      expect(p.screen()).toContain('echo approve-me');
+      await p.keys(KEYS.enter);
+      await p.waitFor('n deny');
+      await p.keys('y');
+      await p.waitGone('Approval needed');
+      await p.waitFor('exit_code: 0', 15_000);
+      await idle('Shopping');
+      await p.type('run: echo decline-me'); await p.keys(KEYS.enter);
+      await p.waitFor('Approval needed', 15_000);
+      await p.keys(KEYS.ctrl('p'), KEYS.enter);
+      await p.waitFor('n deny');
+      await p.keys('n');
+      await p.waitFor(/denied/i, 15_000);
+      await idle('Shopping');
+    } finally {
+      await L.api('PUT', '/api/settings', { shellApproval });
+    }
   });
 
   it('chat focus: [ ] select blocks, enter expands a tool card, y copies (OSC 52), Y copies last reply', async () => {
@@ -213,12 +223,22 @@ run('e2e: keymap and screens', () => {
     // older servers: "needs a newer Maestro"; layered servers: the mock model has no effort levels
     expect(s).toMatch(/needs a newer Maestro|mock has no effort setting/);
     await p.keys(KEYS.down, KEYS.enter); // Context
-    await p.waitFor('Context window for');
+    const picker = await p.waitFor('Context window for');
+    const perBot = picker.includes('Context window for Shopping');
+    const agents = await L.api<{ id: string; name: string }[]>('GET', '/api/agents');
+    const shopping = agents.find((a) => a.name === 'Shopping')!;
+    const settings = () => L.api('GET', `/api/agents/${shopping.id}/llm`);
     await p.keys(KEYS.down, KEYS.down, KEYS.down, KEYS.enter); // 32k
-    await p.waitFor(/Context window 32k tokens/);
+    await p.waitFor(perBot ? 'Saved for Shopping: context 32k' : '(all bots): context 32k tokens');
     await p.waitFor(/32k ctx/);
-    await p.keys(KEYS.alt('m'), KEYS.down, KEYS.enter, KEYS.home, KEYS.enter); // back to automatic
-    await p.waitFor(/automatic/);
+    if (perBot) expect((await settings()).override.contextWindow).toBe(32_000);
+    // Saving returns to the model menu with Context still selected.
+    await p.keys(KEYS.enter);
+    await p.waitFor(/32k tokens\s+current/);
+    await p.keys(KEYS.home, KEYS.enter);
+    await p.waitFor(perBot ? 'Saved for Shopping: context auto' : '(all bots): context automatic');
+    if (perBot) expect((await settings()).override.contextWindow).toBeUndefined();
+    await p.keys(KEYS.esc);
   });
 
   it('pin, primary, section, new, edit, rename and delete a bot', async () => {

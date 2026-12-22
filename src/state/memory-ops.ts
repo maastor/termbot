@@ -13,13 +13,15 @@ import type {
   MemoryUpkeepView,
   UpkeepJournalEntry,
 } from '../api/types.js';
+import { MEMORY_TYPES } from '../api/types.js';
 import { ApiError } from '../api/client.js';
 import { sanitize, sanitizeInline } from '../term/width.js';
 import { ago, shortWhen } from '../ui/format.js';
 import { adminOverlay, loadRows, openAdmin } from './admin.js';
 import { oldServer, picker, yes } from './manage.js';
 import type { AdminRow, AdminState, Model, Overlay } from './model.js';
-import { agentById, confirm, errText, field, form, loadPanel, run, toast, type Ctx } from './update.js';
+import { claim, whileCurrent } from './ownership.js';
+import { agentById, confirm, errText, field, form, loadPanel, run, submitForm, toast, type Ctx } from './update.js';
 
 const MAX_MEMORY_MD_BYTES = 2 * 1024 * 1024;
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -28,6 +30,33 @@ const formError = (m: Model, f: Overlay, text: string) => { if (f.kind === 'form
 const popForm = (m: Model, f: Overlay) => { const i = m.overlays.indexOf(f); if (i >= 0) m.overlays.splice(i, 1); };
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'bot';
 const is404 = (e: unknown) => e instanceof ApiError && e.status === 404;
+
+export function addMemory(m: Model, ctx: Ctx) {
+  const bot = agentById(m, m.openId), typed = m.features.identity;
+  const current = claim(m, 'memory-add');
+  form(m, 'Remember', [
+    field('content', 'Fact', '', { multiline: true, placeholder: 'e.g. I prefer window seats' }),
+    field('scope', 'Only for this bot? (y/n)', 'n', { hint: bot ? `y = ${bot.name} only, n = all bots` : 'n = all bots' }),
+    ...(typed ? [field('type', 'Type', 'fact', { hint: MEMORY_TYPES.join(' · ') })] : []),
+  ], (v) => {
+    const top = m.overlays.at(-1);
+    if (top?.kind !== 'form' || !v.content.trim()) return;
+    const scope = v.scope.trim().toLowerCase();
+    if (!/^(y(es)?|no?)$/.test(scope)) return formError(m, top, 'Use y for this bot or n for all bots.');
+    const privateNote = scope.startsWith('y');
+    if (!current() || m.identityPending || m.identityError || typed !== m.features.identity
+      || (privateNote && (!bot || m.agentsStale || m.openId !== bot.id || !agentById(m, bot.id)))) {
+      return formError(m, top, 'Bot or settings unavailable. Reopen Remember in the intended bot.');
+    }
+    const type = typed ? MEMORY_TYPES.find(t => t === (v.type ?? '').trim().toLowerCase()) : undefined;
+    if (typed && !type) return formError(m, top, `Type is one of: ${MEMORY_TYPES.join(', ')}.`);
+    const agentId = privateNote ? bot!.id : null;
+    submitForm(m, ctx, () => ctx.api.addMemory(v.content.trim(), agentId, type), m => {
+      toast(m, 'Remembered.', 'ok');
+      if (m.view === 'memory') loadPanel(m, ctx);
+    });
+  }, 'save');
+}
 
 export function isMemoryBudget(x: unknown): x is MemoryBudget {
   if (!x || typeof x !== 'object' || Array.isArray(x)) return false;
@@ -47,8 +76,13 @@ export function cloudEmbeddingWarning(provider: 'openai' | 'gemini'): string {
 }
 
 export function pickMemoryEmbeddings(m: Model, ctx: Ctx, onSaved?: (s: MemorySettings) => void) {
-  run(ctx, ctx.api.memorySettings(), (m, cur) => {
-    const mode = cur.embeddings?.mode ?? 'local';
+  if (!m.features.hybridMemory || typeof ctx.api.memorySettings !== 'function') return oldServer(m, 'memory embeddings');
+  const current = claim(m, 'embedding-settings');
+  const parent = m.overlays.at(-1), snapshot = m.panels.snapshot, view = m.view;
+  const valid = () => current() && m.panels.snapshot === snapshot && m.view === view && m.features.hybridMemory;
+  run(whileCurrent(ctx, () => valid() && m.overlays.at(-1) === parent), ctx.api.memorySettings(), (m, cur) => {
+    if (!cur?.embeddings?.mode) return oldServer(m, 'memory embeddings');
+    const mode = cur.embeddings.mode;
     const items = [
       { label: 'Local (offline)', value: 'local', hint: mode === 'local' ? 'current · zero upload' : 'default · zero upload' },
       { label: 'Local HTTP (Ollama)', value: 'local-http', hint: mode === 'local-http' ? 'current · localhost' : 'localhost endpoint' },
@@ -58,7 +92,9 @@ export function pickMemoryEmbeddings(m: Model, ctx: Ctx, onSaved?: (s: MemorySet
     picker(m, 'Memory embeddings', items, (picked) => {
       const next = picked as EmbeddingMode;
       const save = (patch: Parameters<typeof ctx.api.putMemorySettings>[0]) => {
-        run(ctx, ctx.api.putMemorySettings(patch), (m, saved) => {
+        if (!valid() || m.conn.state !== 'online') return toast(m, 'Refresh memory settings before saving.');
+        run(whileCurrent(ctx, valid), ctx.api.putMemorySettings(patch), (m, saved) => {
+          if (saved?.embeddings?.mode !== next) return toast(m, 'The server did not confirm the embedding mode.', 'error');
           m.panels.memSettings = saved;
           toast(m, `Memory embeddings set to ${saved.embeddings?.mode ?? next}.`, 'ok');
           onSaved?.(saved);
@@ -101,6 +137,8 @@ export function editUpkeepHelperModel(
   ctx: Ctx,
   opts: { agentId?: string; currentProvider?: string; currentModel?: string; onSaved?: () => void } = {},
 ) {
+  if (!opts.agentId && (!m.features.hybridMemory || !m.panels.memSettings?.helperModel)) return oldServer(m, 'upkeep helper model');
+  const settings = m.panels.memSettings;
   const title = opts.agentId ? 'Upkeep helper model (bot)' : 'Upkeep helper model (global)';
   let f!: Overlay;
   form(m, title, [
@@ -109,11 +147,10 @@ export function editUpkeepHelperModel(
   ], (v) => {
     const provider = v.provider.trim();
     const model = v.model.trim();
-    const req: Promise<unknown> = opts.agentId
+    if (!opts.agentId && settings !== m.panels.memSettings) return formError(m, f, 'Settings changed. Reopen this form.');
+    submitForm<unknown>(m, ctx, () => opts.agentId
       ? ctx.api.putMemoryUpkeep(opts.agentId, { helperProvider: provider || null, helperModel: model || null })
-      : ctx.api.putMemorySettings({ helperModel: { provider, model } });
-    run(ctx, req, (m) => {
-      popForm(m, f);
+      : ctx.api.putMemorySettings({ helperModel: { provider, model } }), (m) => {
       toast(m, provider || model ? `Helper model saved (${[provider, model].filter(Boolean).join(' / ')}).` : 'Helper model reset to primary.', 'ok');
       opts.onSaved?.();
     }, (m, e) => (is404(e) ? oldServer(m, 'upkeep helper model') : formError(m, f, errText(e))));
@@ -122,9 +159,15 @@ export function editUpkeepHelperModel(
 }
 
 export function toggleMemoryRecall(m: Model, ctx: Ctx) {
-  run(ctx, ctx.api.memorySettings(), (m, cur) => {
+  if (m.conn.state !== 'online') return toast(m, 'Reconnect to change memory recall.');
+  if (typeof ctx.api.memorySettings !== 'function') return oldServer(m, 'memory recall settings');
+  const current = claim(m, 'memory-recall');
+  run(whileCurrent(ctx, current), ctx.api.memorySettings(), (m, cur) => {
+    if (typeof cur?.recall !== 'boolean' || typeof ctx.api.putMemorySettings !== 'function') return oldServer(m, 'memory recall settings');
+    if (m.conn.state !== 'online') return toast(m, 'Reconnect to change memory recall.');
     const next = !cur.recall;
-    run(ctx, ctx.api.putMemorySettings(next), (m, saved) => {
+    run(whileCurrent(ctx, current), ctx.api.putMemorySettings(next), (m, saved) => {
+      if (saved?.recall !== next) return toast(m, 'Recall change was not confirmed.', 'error');
       toast(m, `Automatic memory recall is now ${saved.recall ? 'on' : 'off'}.`, 'ok');
       const a = adminOverlay(m);
       if (a?.screen.startsWith('memory-upkeep:')) a.reload?.(m, ctx, a);
@@ -175,6 +218,10 @@ export function openMemoryUpkeep(m: Model, ctx: Ctx) {
     m, ctx, a,
     Promise.all([ctx.api.memorySettings(), ctx.api.memoryUpkeep(bot.id), safeJournal()]),
     ([settings, view, journal]: [MemorySettings, MemoryUpkeepView, { entries?: UpkeepJournalEntry[] }]) => {
+      if (typeof settings?.recall !== 'boolean' || !view?.config || view.config.agentId !== bot.id) {
+        pendingProp = null;
+        return { rows: [], head: ['Memory settings unavailable. Refresh to try again.'] };
+      }
       const cfg = view.config;
       pendingProp = view.pending;
       if (pendingProp) {
@@ -218,20 +265,24 @@ export function openMemoryUpkeep(m: Model, ctx: Ctx) {
         });
       }
 
-      const helperLabel = [cfg.helperProvider, cfg.helperModel].filter(Boolean).join(' / ') || 'primary model';
-      rows.push({
-        id: ':helper',
-        label: `Helper model: ${sanitizeInline(helperLabel)}`,
-        detail: 'enter edits helper provider/model',
-        data: { provider: cfg.helperProvider ?? '', model: cfg.helperModel ?? '' },
-      });
-      rows.push({
-        id: ':shared',
-        label: `Include shared memories: ${cfg.includeShared ? 'on' : 'off'}`,
-        checked: Boolean(cfg.includeShared),
-        detail: 'enter toggles shared scope',
-        data: { includeShared: Boolean(cfg.includeShared) },
-      });
+      if (m.features.hybridMemory && ('helperProvider' in cfg || 'helperModel' in cfg)) {
+        const helperLabel = [cfg.helperProvider, cfg.helperModel].filter(Boolean).join(' / ') || 'primary model';
+        rows.push({
+          id: ':helper',
+          label: `Helper model: ${sanitizeInline(helperLabel)}`,
+          detail: 'enter edits helper provider/model',
+          data: { provider: cfg.helperProvider ?? '', model: cfg.helperModel ?? '' },
+        });
+      }
+      if (m.features.hybridMemory && typeof cfg.includeShared === 'boolean') {
+        rows.push({
+          id: ':shared',
+          label: `Include shared memories: ${cfg.includeShared ? 'on' : 'off'}`,
+          checked: cfg.includeShared,
+          detail: 'enter toggles shared scope',
+          data: { includeShared: cfg.includeShared },
+        });
+      }
 
       const entries = Array.isArray(journal?.entries) ? journal.entries : [];
       for (const entry of entries) {
@@ -253,7 +304,7 @@ export function openMemoryUpkeep(m: Model, ctx: Ctx) {
   openAdmin(m, ctx, {
     screen,
     title: `Memory upkeep · ${sanitizeInline(bot.name)}`,
-    on: ['memory_changed'],
+    on: ['memory_changed', 'resync'],
     empty: 'No upkeep settings found.',
     keys: [
       {
@@ -276,8 +327,8 @@ export function openMemoryUpkeep(m: Model, ctx: Ctx) {
               const time = v.time.trim();
               if (!TIME_RE.test(time)) return formError(m, f, 'Time must be HH:MM (00:00–23:59).');
               const enabled = yes(v.enabled, cfg.enabled);
-              run(ctx, ctx.api.putMemoryUpkeep(bot.id, { enabled, time }), (m) => {
-                popForm(m, f);
+              if (a.loading || !a.rows.includes(row!)) return formError(m, f, 'Schedule changed. Reopen this form.');
+              submitForm(m, ctx, () => ctx.api.putMemoryUpkeep(bot.id, { enabled, time }), (m) => {
                 toast(m, enabled ? `Upkeep scheduled at ${time}.` : 'Upkeep switched off.', 'ok');
                 reload(m, ctx, a);
               }, (m, e) => formError(m, f, errText(e)));
@@ -343,7 +394,7 @@ export function openMemoryUpkeep(m: Model, ctx: Ctx) {
         },
       },
       {
-        keys: ['R'], label: 'R run',
+        keys: ['R'], label: 'R run', needsRow: true,
         run: (m, ctx, _row, a) => {
           toast(m, `Running memory upkeep for ${sanitizeInline(bot.name)}…`, 'info');
           run(ctx, ctx.api.runMemoryUpkeep(bot.id), (m, res) => {
@@ -354,13 +405,14 @@ export function openMemoryUpkeep(m: Model, ctx: Ctx) {
         },
       },
       {
-        keys: ['a'], label: 'a apply',
+        keys: ['a'], label: 'a apply', needsRow: true,
         run: (m, ctx, _row, a) => {
           if (!pendingProp) { toast(m, 'No pending proposal to apply.', 'info'); return; }
           const ops = Array.from(selected).sort((x, y) => x - y);
           if (!ops.length) { toast(m, 'Select at least one op with space.', 'info'); return; }
           const propId = pendingProp.id;
           confirm(m, `Apply ${ops.length} memory op(s)?`, `${ops.length} of ${pendingProp.ops.length} proposed changes will be applied to ${sanitizeInline(bot.name)}'s memory.`, () => {
+            if (a.loading || a.error || pendingProp?.id !== propId || !a.rows.length) return toast(m, 'Review the current proposal first.');
             run(ctx, ctx.api.applyMemoryProposal(propId, ops), (m) => {
               toast(m, `Applied ${ops.length} op(s).`, 'ok');
               if (m.view === 'memory') loadPanel(m, ctx);
@@ -370,11 +422,12 @@ export function openMemoryUpkeep(m: Model, ctx: Ctx) {
         },
       },
       {
-        keys: ['x'], label: 'x drop',
+        keys: ['x'], label: 'x drop', needsRow: true,
         run: (m, ctx, _row, a) => {
           if (!pendingProp) { toast(m, 'No pending proposal to dismiss.', 'info'); return; }
           const propId = pendingProp.id;
           confirm(m, 'Dismiss this proposal?', 'The pending memory upkeep proposal will be discarded without changing any memories.', () => {
+            if (a.loading || a.error || pendingProp?.id !== propId || !a.rows.length) return toast(m, 'Review the current proposal first.');
             run(ctx, ctx.api.dismissMemoryProposal(propId), (m) => {
               toast(m, 'Proposal dismissed.', 'ok');
               reload(m, ctx, a);
@@ -400,6 +453,7 @@ export function openMemoryUpkeep(m: Model, ctx: Ctx) {
             'Undo upkeep batch?',
             `Restore ${restore} previous memory row(s) and remove ${remove} added note(s) from "${sanitizeInline(entry.summary || 'Upkeep batch')}"? Manual edits after apply will be reverted.`,
             () => {
+              if (a.loading || !a.rows.includes(row!)) return toast(m, 'Review the current journal entry first.');
               run(ctx, ctx.api.undoUpkeepJournal(entry.id), (m, res) => {
                 toast(m, `Undone: restored ${res.restored}, removed ${res.removed}.`, 'ok');
                 if (m.view === 'memory') loadPanel(m, ctx);

@@ -1,4 +1,5 @@
-import type { Model } from './model.js';
+import { activeThread, focusedBotId, type Model } from './model.js';
+import { operatorAvailable } from './operator.js';
 
 export interface Command { id: string; label: string; key?: string; group: string }
 
@@ -7,6 +8,8 @@ export function commands(m: Model): Command[] {
   const out: Command[] = [];
   for (const a of m.agents) out.push({ id: `open:${a.id}`, label: `${a.name}${a.title ? ` — ${a.title}` : ''}`, group: 'Open bot' });
   const open = !!m.openId;
+  const target = focusedBotId(m);
+  const operator = operatorAvailable(m);
   const add = (id: string, label: string, key?: string, when = true) => { if (when) out.push({ id, label, key, group: 'Actions' }); };
   add('new-agent', 'New bot', 'n');
   add('edit-agent', 'Edit this bot', 'e', open);
@@ -20,7 +23,15 @@ export function commands(m: Model): Command[] {
   add('pick-context', 'Context window…', undefined, open);
   add('pick-effort', 'Effort…', undefined, open);
   add('approvals', 'Pending approvals', '^p');
+  add('operator', 'Operator workspace', 'O', operator);
+  add('operator-search', 'Search transcripts (Operator)', '/search', operator);
+  add('repo-tasks', 'Repository tasks for the selected bot', target === m.openId ? '/repo' : undefined, !!target);
   add('chains', 'Bot chains (who asked whom)', 'C', m.features.messagingV2);
+  add('peer-groups', 'Peer groups (@all, @idle, named groups)', undefined, m.features.messagingV2);
+  add('bot-connections', 'Bot connections (review requests)', undefined, m.features.messagingV2);
+  add('bot-messaging', 'Bot messaging settings (senders and chat readers)', undefined, m.features.messagingV2 && !!target);
+  add('messaging-limits', 'Global messaging limits (all bots)', undefined, m.features.messagingV2);
+  add('run-setup', 'Run setup again (Maestro server)');
   add('chats', 'Chats for this bot (switch, new, rename, archive)', 'c', m.features.multipleChats && open);
   add('prev-chat', 'Previous chat', '[', m.features.multipleChats && open);
   add('next-chat', 'Next chat', ']', m.features.multipleChats && open);
@@ -28,8 +39,8 @@ export function commands(m: Model): Command[] {
   add('rooms', `Group chats${Object.values(m.roomUnread).reduce((a, b) => a + b, 0) ? ` (${Object.values(m.roomUnread).reduce((a, b) => a + b, 0)} new)` : ''}`, 'M', m.features.rooms);
   add('tables', 'Shared tables (inspect, filter, delete)', 'T', m.features.sharedTables);
   add('usage', 'Usage and caps', 'U', m.features.usage);
-  add('pause-bot', m.pause.bots.includes(m.openId ?? '') ? 'Resume this bot' : 'Pause this bot', 'P', m.features.usage && open);
-  add('pause-all', m.pause.all ? 'Resume every bot' : 'Pause every bot', undefined, m.features.usage);
+  add('pause-bot', m.pause.bots.includes(target ?? '') ? 'Resume this bot' : 'Pause this bot', 'P', m.features.usage && !!target && !m.pause.all);
+  add('pause-all', m.pause.all ? 'Resume all except individually paused bots' : 'Pause every bot', 'U then P', m.features.usage);
   add('policy', 'Approval policy and rules (all bots)', undefined, m.features.approvalPolicy);
   add('policy-bot', 'Approval level for this bot', undefined, m.features.approvalPolicy && open);
   add('policy-chat', 'Approval level for this chat', undefined, m.features.approvalPolicy && open);
@@ -46,7 +57,8 @@ export function commands(m: Model): Command[] {
   add('answer-secret', 'Answer a secret request', 'S', m.features.secrets && m.secrets.length > 0);
   add('attach-pane', 'Toggle attach pane', '^g');
   add('stop', 'Stop the reply', '^c', open);
-  add('retry', 'Retry last message', 'R', open);
+  const chat = activeThread(m);
+  if (chat && target === m.openId) add('retry', m.failedSends[chat]?.length ? 'Retry failed message' : 'Retry last chat message', 'R');
   add('copy-last', 'Copy last reply', 'Y', open);
   add('clear-chat', 'Clear chat history', undefined, open);
   add('attach-file', 'Attach an image', '^x', open);

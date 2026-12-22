@@ -25,6 +25,8 @@ export type LlmOverride = { provider?: string; model?: string; effort?: string; 
 
 export interface RunInfo {
   loaded: boolean;
+  threadId?: string;
+  saving?: boolean;
   /** Server has chat/agent/global layering (feat: CLI providers). */
   layered: boolean;
   /** Which layer the pickers write to. */
@@ -195,13 +197,19 @@ export const threadLlmPath = (agentId: string, threadId?: string) => `/api/threa
 export async function fetchRun(api: RunApi, agentId: string, scope: Scope = 'agent', threadId?: string): Promise<RunInfo> {
   const r = emptyRun();
   r.scope = scope;
+  r.threadId = threadId ?? `agent:${agentId}`;
   const id = encodeURIComponent(agentId);
+  let layered = true;
   try {
     await api.get('/api/llm/capabilities');
-    readLayered(r, await api.get(threadLlmPath(agentId, threadId)));
+  } catch (e) { if (!notFound(e)) throw e; layered = false; }
+  if (layered) {
+    const body = await api.get<{ effective?: unknown }>(threadLlmPath(agentId, threadId));
+    if (!body?.effective || typeof body.effective !== 'object') throw new Error('Model settings unavailable for this chat.');
+    readLayered(r, body);
     r.loaded = true;
     return r;
-  } catch (e) { if (!notFound(e)) throw e; }
+  }
   const ctxQuery = threadId ? `agentId=${id}&threadId=${encodeURIComponent(threadId)}` : `agentId=${id}`;
   const [llm, ctx] = await Promise.allSettled([api.get(`/api/agents/${id}/llm`), api.get(`/api/context?${ctxQuery}`)]);
   if (llm.status === 'fulfilled') readLlm(r, llm.value);

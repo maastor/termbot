@@ -1,7 +1,9 @@
 import { Frame, type Rect } from '../term/frame.js';
+import type { BotTotals } from '../api/types.js';
 import type { Line, Style } from '../term/style.js';
-import { sanitize, sanitizeInline, truncate, width } from '../term/width.js';
+import { cursorWindow, sanitize, sanitizeInline, truncate, width } from '../term/width.js';
 import { filteredCommands } from '../state/commands.js';
+import { operatorAvailable } from '../state/operator.js';
 import { SETTINGS_SCREENS } from '../state/apikeys.js';
 import { KEYMAP, NOT_TYPING, type KeyCtx } from '../state/keymap.js';
 import type { Model, Overlay } from '../state/model.js';
@@ -9,6 +11,7 @@ import { avatarLines } from './avatar.js';
 import { ago, SPINNER, SPINNER_ASCII, toolSummary } from './format.js';
 import { renderMarkdown } from './markdown.js';
 import { ascii, spriteMode, summaryOf } from './view.js';
+import { screenAvailable } from './panels.js';
 import { kindsText, policyLine, digestOf } from '../state/approvals.js';
 import { adminFooter } from '../state/admin.js';
 import type { AdminState } from '../state/model.js';
@@ -29,7 +32,7 @@ const C = (c: string) => c || undefined;
 
 export function overlayRect(m: Model, w: number, h: number, top = false): Rect {
   const W = Math.min(w, m.cols - 4), H = Math.min(h, m.rows - 2);
-  return { x: Math.floor((m.cols - W) / 2), y: top ? Math.max(1, Math.floor(m.rows * 0.12)) : Math.floor((m.rows - H) / 2), w: W, h: H };
+  return { x: Math.floor((m.cols - W) / 2), y: top ? Math.min(m.rows - H - 1, Math.max(1, Math.floor(m.rows * 0.12))) : Math.floor((m.rows - H) / 2), w: W, h: H };
 }
 
 function panel(f: Frame, m: Model, r: Rect, title: string, footer?: string, accent?: string, top = false) {
@@ -44,9 +47,12 @@ function panel(f: Frame, m: Model, r: Rect, title: string, footer?: string, acce
 }
 
 export function drawOverlay(f: Frame, m: Model, o: Overlay, top: boolean) {
-  if (top) f.hits.add({ x: 0, y: 0, w: m.cols, h: m.rows }, { kind: 'overlay-backdrop' }, HIT_Z.overlayBackdrop);
+  if (top) {
+    f.cursor = null;
+    f.hits.add({ x: 0, y: 0, w: m.cols, h: m.rows }, { kind: 'overlay-backdrop' }, HIT_Z.overlayBackdrop);
+  }
   switch (o.kind) {
-    case 'help': return help(f, m, o.scroll, top);
+    case 'help': case 'detail': return scrollable(f, m, o, top);
     case 'palette': return palette(f, m, o, top);
     case 'approvals': return approvals(f, m, o.idx, top);
     case 'chains': return chains(f, m, o, top);
@@ -71,10 +77,16 @@ export function drawOverlay(f: Frame, m: Model, o: Overlay, top: boolean) {
     }
     case 'form': return form(f, m, o, top);
     case 'confirm': {
-      const r = overlayRect(m, 64, Math.min(m.rows - 4, Math.max(8, wrap([{ text: sanitize(o.body), style: {} }], 60).length + 5)));
+      const lines = wrap([{ text: sanitize(o.body) }], Math.min(60, m.cols - 8));
+      const r = overlayRect(m, 64, Math.max(8, lines.length + 5));
       const footer = 'y yes · n no · esc cancel';
       const bg = panel(f, m, r, truncate(o.title, r.w - 6), footer, o.danger ? m.theme.err : undefined, top);
-      wrap([{ text: sanitize(o.body), style: { fg: C(m.theme.fg), bg } }], r.w - 4).slice(0, r.h - 3).forEach((l, i) => f.line(r.x + 2, r.y + 2 + i, l, r.w - 4));
+      const clipped = lines.length > r.h - 3;
+      const shown = clipped ? r.h - 4 : lines.length;
+      for (let i = 0; i < shown; i++) f.line(r.x + 2, r.y + 2 + i, lines[i], r.w - 4, { fg: C(m.theme.fg), bg });
+      if (clipped) {
+        f.text(r.x + 2, r.y + r.h - 2, `+${lines.length - shown} more lines · i inspect full details`, { fg: C(m.theme.warn), bg, bold: true }, r.w - 4);
+      }
       if (top && r.w - 4 >= 4) {
         const fw = Math.min(footer.length + 2, r.w - 4);
         const fx = Math.max(r.x + 2, r.x + r.w - 2 - fw) + 1;
@@ -101,15 +113,9 @@ export function drawOverlay(f: Frame, m: Model, o: Overlay, top: boolean) {
       listInto(f, m, { x: r.x + 1, y: r.y + 2 + extra, w: r.w - 2, h: r.h - 3 - extra }, o.items.map((it) => ({ label: it.label, hint: it.disabled ?? it.hint, disabled: !!it.disabled })), o.idx, bg, top ? (idx, rect) => f.hits.add(rect, { kind: 'overlay-row', overlayKind: 'picker', idx, immediate: true }, HIT_Z.overlayControl) : undefined);
       return;
     }
-    case 'detail': {
-      const r = overlayRect(m, 100, m.rows - 2);
-      const bg = panel(f, m, r, truncate(o.title, r.w - 8), '↑↓ scroll · y copy · esc close', undefined, top);
-      const lines = o.markdown ? renderMarkdown(o.text, r.w - 4, { theme: m.theme, ascii: ascii(m), base: { fg: C(m.theme.fg), bg } }).lines : o.text.split('\n').flatMap((s) => wrap([{ text: s || ' ', style: { fg: C(m.theme.fg), bg } }], r.w - 4));
-      const h = r.h - 3;
-      const s = Math.max(0, Math.min(o.scroll, lines.length - h));
-      for (let i = 0; i < h && s + i < lines.length; i++) f.line(r.x + 2, r.y + 2 + i, lines[s + i], r.w - 4, { bg });
-      if (lines.length > h) f.text(r.x + r.w - 10, r.y, ` ${Math.round(((s + h) / lines.length) * 100)}% `, { fg: C(m.theme.dim), bg });
-      return;
+    default: {
+      const unknown: never = o;
+      return unknown;
     }
   }
 }
@@ -126,7 +132,7 @@ function listInto(f: Frame, m: Model, r: Rect, items: { label: string; hint?: st
     f.fill(rowRect, st);
     // Hints never take more than half the row and never draw outside it.
     const hint = it.hint ? truncate(it.hint, Math.max(0, Math.floor((r.w - 6) * 0.5))) : '';
-    f.text(r.x + 2, r.y + i, truncate(it.label, r.w - width(hint) - 6), it.disabled ? { ...st, fg: C(t.faint), bold: false } : { ...st, bold: sel });
+    f.text(r.x + 2, r.y + i, truncate(it.label, r.w - width(hint) - 6), it.disabled ? { ...st, fg: sel ? st.fg : C(t.faint), bold: false } : { ...st, bold: sel });
     if (hint) f.text(r.x + r.w - width(hint) - 2, r.y + i, hint, { ...st, fg: sel ? st.fg : C(t.dim) });
     onRow?.(itemIdx, rowRect);
   }
@@ -138,38 +144,71 @@ function palette(f: Frame, m: Model, o: Extract<Overlay, { kind: 'palette' }>, t
   const r = overlayRect(m, 72, Math.min(cmds.length + 5, 24), true);
   const bg = panel(f, m, r, 'Commands', '↑↓ · enter run · esc close', undefined, top);
   f.text(r.x + 2, r.y + 1, ascii(m) ? '>' : '❯', { fg: C(t.accent), bold: true, bg });
-  f.text(r.x + 4, r.y + 1, o.query.text || 'Type a command or a bot name…', o.query.text ? { fg: C(t.strong), bg } : { fg: C(t.faint), bg }, r.w - 6);
-  if (top) f.cursor = { x: r.x + 4 + width(o.query.text.slice(0, o.query.cursor)), y: r.y + 1 };
+  const query = cursorWindow(o.query.text, o.query.cursor, r.w - 6);
+  f.text(r.x + 4, r.y + 1, query.text || 'Type a command or a bot name…', o.query.text ? { fg: C(t.strong), bg } : { fg: C(t.faint), bg }, r.w - 6);
+  if (top) f.cursor = { x: r.x + 4 + query.x, y: r.y + 1 };
   f.text(r.x + 1, r.y + 2, (ascii(m) ? '-' : '─').repeat(r.w - 2), { fg: C(t.rule), bg });
   if (!cmds.length) { f.text(r.x + 3, r.y + 3, 'Nothing matches.', { fg: C(t.dim), bg }); return; }
   listInto(f, m, { x: r.x + 1, y: r.y + 3, w: r.w - 2, h: r.h - 4 }, cmds.map((c) => ({ label: c.group === 'Open bot' ? `${ascii(m) ? '@' : '◉'} ${c.label}` : c.label, hint: c.key ?? (c.group === 'Open bot' ? 'open' : '') })), Math.min(o.idx, cmds.length - 1), bg, top ? (idx, rect) => f.hits.add(rect, { kind: 'overlay-row', overlayKind: 'palette', idx, immediate: true }, HIT_Z.overlayControl) : undefined);
 }
 
-const CTX_TITLE: Record<KeyCtx, string> = { global: 'Everywhere', bots: 'Bots list', chat: 'Chat transcript', input: 'Message box', approval: 'Approval bar', secret: 'Secret request card', takeover: 'Browser takeover card', panel: 'Tasks · Routines · Memory · Skills · Files · Settings' };
+const CTX_TITLE: Record<KeyCtx, string> = { global: 'Main screen', bots: 'Bots list', chat: 'Chat transcript', input: 'Message box', approval: 'Approval bar (^p then enter)', secret: 'Secret request card (M-s)', takeover: 'Browser takeover card (^p then enter)', panel: 'Tasks · Routines · Memory · Skills · Files · Settings' };
 
 export function helpLines(m: Model, w: number): Line[] {
   const t = m.theme;
+  const operator = operatorAvailable(m);
   const out: Line[] = [];
   const groups: KeyCtx[] = ['global', 'bots', 'chat', 'input', 'approval', ...(m.features.secrets ? ['secret' as const] : []), ...(m.features.takeover ? ['takeover' as const] : []), 'panel'];
   for (const g of groups) {
     out.push([{ text: CTX_TITLE[g], style: { fg: C(t.accent), bold: true } }]);
     const rows = [...KEYMAP, ...(g === 'global' ? NOT_TYPING : [])].filter((b) =>
       b.ctx === g && b.label
+      && (b.action !== 'operator' || operator)
       && (b.action !== 'browser-view' || m.features.takeover)
       && (!['chats', 'prev-chat', 'next-chat'].includes(b.action) || m.features.multipleChats)
       && (b.action !== 'chat-tasks' || m.features.parallelTasks)
-      && (b.action !== 'tables' || m.features.sharedTables)
+      && (!['focus-secret', 'answer-secret'].includes(b.action) || m.features.secrets)
+      && (!['chains', 'cancel-message', 'answer-question'].includes(b.action) || m.features.messagingV2)
+      && (!['approve-bot', 'approve-all-bots', 'approve-like'].includes(b.action) || m.features.approvalPolicy)
+      && (!['memory-type', 'memory-set-type', 'memory-move'].includes(b.action) || m.features.identity)
+      && (b.action !== 'pause-bot' || m.features.usage)
+      && screenAvailable(m, b.action)
     );
     for (const b of rows) {
-      const view = b.views ? `  (${b.views.join(', ')})` : '';
-      out.push(clipLine([{ text: `  ${b.label.padEnd(12)}`, style: { fg: C(t.strong), bold: true } }, { text: b.desc, style: { fg: C(t.fg) } }, { text: view, style: { fg: C(t.faint) } }], w));
+      if (b === NOT_TYPING[0]) out.push([{ text: 'Outside the message box and request cards', style: { fg: C(t.accent), bold: true } }]);
+      const views = b.views?.filter(v => v !== 'identity' || m.features.identity);
+      if (views && !views.length) continue;
+      const view = views ? `  (${views.join(', ')})` : '';
+      const oldTabs = b.action === 'view-chat' && !m.features.identity;
+      const label = oldTabs ? '1–7' : b.label;
+      const desc = oldTabs ? b.desc.replace(', Identity', '')
+        : b.action === 'pause-bot' ? 'Pause / resume this bot · U then P for all bots'
+        : b.desc;
+      out.push([{ text: `  ${label.padEnd(12)}`, style: { fg: C(t.strong), bold: true } }, { text: desc, style: { fg: C(t.fg) } }, { text: view, style: { fg: C(t.faint) } }]);
+      if (b.action === 'memory-upkeep' && m.features.hybridMemory) {
+        out.push([{ text: '  z           Undo a selected upkeep journal entry (Memory → u)' }]);
+      }
     }
+    if (g === 'input') out.push([{ text: '  M-b M-f     Move one word backward / forward (also in forms)' }]);
+    out.push([]);
+  }
+  if (m.features.rooms) {
+    out.push([{ text: 'Group chat message box', style: { fg: C(t.accent), bold: true } }]);
+    out.push([{ text: '  ^x          Stop room tasks' }]);
+    out.push([{ text: '  ^r          Retry a failed room message' }]);
+    out.push([{ text: '  ^k          Cut to end of line. Stops room tasks only when empty.' }]);
+    if (m.features.unifiedOrchestration) out.push([{ text: '  ^t          Open room tasks' }]);
     out.push([]);
   }
   out.push([{ text: 'Slash commands in the message box', style: { fg: C(t.accent), bold: true } }]);
   const slashRows: [string, string][] = [
+    ...(operator ? [
+      ['/operator', 'Open the operator workspace'] as [string, string],
+      ['/search [text]', 'Find messages across chats (up to 200 characters)'] as [string, string],
+    ] : []),
+    ['/repo', 'Repository tasks for this chat'],
     ['/clear', 'Clear chat history'],
-    ['/retry', 'Send your last message again'],
+    ['/retry', 'Retry a failed message or the last ordinary chat message'],
     ['/copy', 'Copy the last reply'],
     ['/stop', 'Stop the reply'],
     ...(m.features.multipleChats ? [['/chat', 'Open Chats switcher'] as [string, string]] : []),
@@ -182,25 +221,43 @@ export function helpLines(m: Model, w: number): Line[] {
     ['/theme [navy|light|contrast]', 'Switch theme'],
     ['/help', 'This screen'],
   ];
-  for (const [k, d] of slashRows) out.push(clipLine([{ text: `  ${k.padEnd(30)}`, style: { fg: C(t.strong) } }, { text: d, style: { fg: C(t.fg) } }], w));
+  for (const [k, d] of slashRows) out.push([{ text: `  ${k.padEnd(30)}`, style: { fg: C(t.strong) } }, { text: d, style: { fg: C(t.fg) } }]);
   out.push([]);
   out.push([{ text: 'Admin & parity screens (7 Settings or ^k)', style: { fg: C(t.accent), bold: true } }]);
   for (const sc of SETTINGS_SCREENS) {
+    if (!screenAvailable(m, sc.cmd)) continue;
     const keyHint = sc.shortcut ? ` (${sc.shortcut})` : '';
-    out.push(clipLine([{ text: `  ${sc.label.padEnd(12)}`, style: { fg: C(t.strong), bold: true } }, { text: sc.desc, style: { fg: C(t.fg) } }, { text: keyHint, style: { fg: C(t.faint) } }], w));
+    out.push([{ text: `  ${sc.label.padEnd(12)}`, style: { fg: C(t.strong), bold: true } }, { text: sc.desc, style: { fg: C(t.fg) } }, { text: keyHint, style: { fg: C(t.faint) } }]);
   }
   out.push([]);
-  out.push([{ text: 'Mouse: wheel scrolls the pane under the pointer; click a bot to open it.', style: { fg: C(t.dim) } }]);
-  return out;
+  out.push([{ text: 'Diagnostics: termbot doctor · bundled server: termbot server logs', style: { fg: C(t.dim) } }]);
+  if (m.cfg.mouse) out.push([{ text: 'Mouse: wheel scrolls the pane under the pointer; click a bot to open it.', style: { fg: C(t.dim) } }]);
+  return out.flatMap(line => lineWidth(line) > w ? wrap(line, w, [], [{ text: '    ' }]) : [line]);
 }
 
-function help(f: Frame, m: Model, scroll: number, top: boolean) {
-  const r = overlayRect(m, 90, m.rows - 2);
-  const bg = panel(f, m, r, 'Keyboard shortcuts', '↑↓ scroll · esc close', undefined, top);
-  const lines = helpLines(m, r.w - 4);
+type Scrollable = Extract<Overlay, { kind: 'help' | 'detail' }>;
+
+function overlayPage(m: Model, o: Scrollable) {
+  const r = overlayRect(m, o.kind === 'help' ? 90 : 100, m.rows - 2);
+  const base = { fg: C(m.theme.fg), bg: C(m.theme.raised) ?? C(m.theme.bg) };
+  const lines = o.kind === 'help' ? helpLines(m, r.w - 4)
+    : o.markdown ? renderMarkdown(o.text, r.w - 4, { theme: m.theme, ascii: ascii(m), base }).lines
+    : wrap([{ text: sanitize(o.text), style: base }], r.w - 4);
   const h = r.h - 3;
-  const s = Math.max(0, Math.min(scroll, lines.length - h));
+  return { r, lines, h, max: Math.max(0, lines.length - h) };
+}
+
+export function overlayScrollMax(m: Model, o: Scrollable) {
+  return overlayPage(m, o).max;
+}
+
+function scrollable(f: Frame, m: Model, o: Scrollable, top: boolean) {
+  const { r, lines, h, max } = overlayPage(m, o);
+  const title = o.kind === 'help' ? 'Keyboard shortcuts' : truncate(o.title, r.w - (max ? 14 : 6));
+  const bg = panel(f, m, r, title, o.kind === 'help' ? '↑↓ scroll · pgup/pgdn · esc close' : '↑↓ scroll · y copy · esc close', undefined, top);
+  const s = Math.max(0, Math.min(o.scroll, max));
   for (let i = 0; i < h && s + i < lines.length; i++) f.line(r.x + 2, r.y + 2 + i, lines[s + i], r.w - 4, { bg });
+  if (max) f.text(r.x + r.w - 10, r.y, ` ${Math.floor(((s + h) / lines.length) * 100)}% `, { fg: C(m.theme.dim), bg });
 }
 
 function approvals(f: Frame, m: Model, idx: number, top: boolean) {
@@ -210,7 +267,10 @@ function approvals(f: Frame, m: Model, idx: number, top: boolean) {
   const r = overlayRect(m, 84, Math.min(Math.max(items.length * 4 + 4, 8), m.rows - 2));
   const sel0 = items[Math.min(idx, items.length - 1)];
   const pol = m.features.approvalPolicy;
-  const footer = sel0?.kind === 'takeover' ? 'o open · h window · v view · c link · d done · x cancel · enter chat' : pol ? 'y once · A always (bot) · g always (all) · Y/N all like this · B/D all · esc' : 'y approve · n deny · enter open chat · esc close';
+  const footer = !sel0 ? (items.length ? '↑↓ select · esc close' : 'esc close')
+    : sel0.kind === 'takeover' ? 'o open · h window · v view · c link · d done · x cancel · enter chat'
+    : pol ? 'y once · A always (bot) · g always (all) · Y/N all like this · B/D all · esc'
+    : 'y approve · n deny · enter focus · esc close';
   const bg = panel(f, m, r, `${m.features.takeover ? 'Waiting for you' : 'Pending approvals'} (${items.length})`, footer, t.warn, top);
   if (!items.length) { f.text(r.x + 3, r.y + 2, 'Nothing is waiting for you.', { fg: C(t.dim), bg }); return; }
   if (pol) {
@@ -257,17 +317,33 @@ function approvals(f: Frame, m: Model, idx: number, top: boolean) {
 
 function form(f: Frame, m: Model, o: Extract<Overlay, { kind: 'form' }>, top: boolean) {
   const t = m.theme;
-  const heights = o.fields.map((fl) => (fl.multiline ? 5 : 1) + 2);
-  const r = overlayRect(m, 70, heights.reduce((a, b) => a + b, 0) + 4 + (o.error ? 1 : 0));
-  const bg = panel(f, m, r, o.title, `tab next field · enter ${o.submitLabel ?? 'save'} · esc cancel`, undefined, top);
+  const inner = Math.min(66, m.cols - 8);
+  const error = o.error ? wrap([{ text: sanitizeInline(o.error) }], inner) : [];
+  const errH = Math.min(error.length, 2);
+  const labels = o.fields.map((fl, i) => wrap([
+    { text: fl.label, style: { fg: C(i === o.idx ? t.accent : t.dim), bold: i === o.idx } },
+    ...(fl.hint ? [{ text: `  ${fl.hint}`, style: { fg: C(t.faint) } }] : []),
+  ], inner).slice(0, 3));
+  const heights = labels.map((label, i) => label.length + (o.fields[i].multiline ? 5 : 1) + 1);
+  const total = heights.reduce((a, b) => a + b, 0);
+  const r = overlayRect(m, 70, total + 4 + errH);
+  const count = total + 4 + errH > r.h ? ` · ${o.idx + 1}/${o.fields.length}` : '';
+  const title = truncate(o.title, r.w - 6 - width(count)) + count;
+  const submit = truncate(o.submitLabel ?? 'save', r.w - 6 - width('tab next · enter  · esc cancel'));
+  const bg = panel(f, m, r, title, `tab next · enter ${submit} · esc cancel`, undefined, top);
   let y = r.y + 2;
-  o.fields.forEach((fl, i) => {
+  const bottom = r.y + r.h - 1 - errH;
+  let start = o.idx;
+  let used = heights[start] - 1;
+  while (start > 0 && used + heights[start - 1] <= bottom - y) used += heights[--start];
+  for (let i = start; i < o.fields.length; i++) {
+    const fl = o.fields[i];
     const active = i === o.idx;
+    if (y + labels[i].length >= bottom) break;
     const labelY = y;
-    f.line(r.x + 2, y, [{ text: fl.label, style: { fg: C(active ? t.accent : t.dim), bold: active, bg } }, ...(fl.hint ? [{ text: `  ${fl.hint}`, style: { fg: C(t.faint), bg } }] : [])], r.w - 4);
-    y++;
-    const h = fl.multiline ? 5 : 1;
-    if (top) f.hits.add({ x: r.x + 2, y: labelY, w: r.w - 4, h: h + 1 }, { kind: 'overlay-form-field', idx: i }, HIT_Z.overlayControl);
+    for (const line of labels[i]) f.line(r.x + 2, y++, line, inner, { bg });
+    const h = Math.min(fl.multiline ? 5 : 1, bottom - y);
+    if (top) f.hits.add({ x: r.x + 2, y: labelY, w: inner, h: h + labels[i].length }, { kind: 'overlay-form-field', idx: i }, HIT_Z.overlayControl);
     const fieldBg = C(t.bg) ?? bg;
     f.fill({ x: r.x + 2, y, w: r.w - 4, h }, { bg: fieldBg });
     const maskText = (s: string) => (fl.multiline ? Array.from(s, (c) => (c === '\n' ? '\n' : '•')).join('') : '•'.repeat(Array.from(s).length));
@@ -279,15 +355,14 @@ function form(f: Frame, m: Model, o: Extract<Overlay, { kind: 'form' }>, top: bo
     const cy = before.length - 1;
     const s = Math.max(0, cy - h + 1);
     for (let k = 0; k < h && s + k < lines.length; k++) {
-      const ln = lines[s + k];
-      const cx = width(before[before.length - 1]);
-      const off = k + s === cy ? Math.max(0, cx - (r.w - 8)) : 0;
-      f.text(r.x + 3, y + k, Array.from(ln).slice(off).join(''), { fg: C(t.strong), bg: fieldBg }, r.w - 6);
+      const current = k + s === cy && active;
+      const ln = cursorWindow(lines[s + k], current ? before[cy].length : 0, r.w - 6);
+      f.text(r.x + 3, y + k, ln.text, { fg: C(t.strong), bg: fieldBg }, r.w - 6);
+      if (current && top) f.cursor = { x: r.x + 3 + ln.x, y: y + k };
     }
-    if (active && top) { const cx = width(before[before.length - 1]); f.cursor = { x: r.x + 3 + Math.min(cx, r.w - 8), y: y + cy - s }; }
     y += h + 1;
-  });
-  if (o.error) f.text(r.x + 2, y, truncate(o.error, r.w - 4), { fg: C(t.err), bg });
+  }
+  for (let i = 0; i < errH; i++) f.line(r.x + 2, bottom + i, error[i], inner, { fg: C(t.err), bg });
 }
 
 export { lineWidth };
@@ -359,7 +434,11 @@ function rooms(f: Frame, m: Model, o: Extract<Overlay, { kind: 'rooms' }>, top: 
   const t = m.theme; const A = ascii(m);
   const r = overlayRect(m, 100, Math.min(m.rows - 2, 30));
   const inRoom = !!o.room;
-  const bg = panel(f, m, r, inRoom ? o.room!.view.room.name : 'Group chats', inRoom ? truncate(r.w >= 78 ? 'enter send · tab @ · ^t tasks · ^k stop · ^e members · ^d clear · esc' : 'enter · ^t tasks · ^k stop · ^e · esc', r.w - 6) : 'enter open · n new · e edit · m members · d delete · esc', t.accent2, top);
+  const tasks = m.features.unifiedOrchestration ? ' · ^t tasks' : '';
+  const failed = o.room && m.failedSends[`room:${o.room.view.room.id}`]?.length;
+  const keys = failed ? `${failed} failed · ^r retry · enter send · esc`
+    : r.w >= 75 ? `enter send · tab @ · ^x stop${tasks} · ^e members · ^d clear · esc` : `enter · ^x stop${tasks} · ^e · esc`;
+  const bg = panel(f, m, r, o.room?.view.room.name ?? 'Group chats', inRoom ? keys : 'enter open · n new · e edit · m members · d delete · esc', t.accent2, top);
   const inner = r.w - 6;
   if (o.error) { f.text(r.x + 3, r.y + 1, truncate(o.error, inner), { fg: C(t.err), bg }); }
   if (!inRoom) {
@@ -379,7 +458,7 @@ function rooms(f: Frame, m: Model, o: Extract<Overlay, { kind: 'rooms' }>, top: 
     return;
   }
   const room = o.room!;
-  const strip = formatRoomTaskStrip(room.tasks ?? [], m.agents, inner, A);
+  const strip = m.features.unifiedOrchestration ? formatRoomTaskStrip(room.tasks ?? [], m.agents, inner, A) : '';
   const bodyY = r.y + (strip ? 2 : 1);
   const bodyH = Math.max(1, r.h - (strip ? 7 : 6));
   if (strip) f.text(r.x + 3, r.y + 1, strip, { fg: C(t.accent2), bg, bold: true });
@@ -390,8 +469,10 @@ function rooms(f: Frame, m: Model, o: Extract<Overlay, { kind: 'rooms' }>, top: 
   for (let i = 0; i < bodyH && from + i < lines.length; i++) f.line(r.x + 3, bodyY + i, clipLine(lines[from + i], inner));
   const typing = (room.view.typing ?? []).map((id) => m.agents.find((a) => a.id === id)?.name ?? 'a bot');
   if (typing.length) f.text(r.x + 3, r.y + r.h - 5, truncate(`${(A ? SPINNER_ASCII : SPINNER)[m.frame % (A ? 4 : 10)]} ${typing.join(', ')} ${typing.length > 1 ? 'are' : 'is'} replying…`, inner), { fg: C(t.running), bg });
-  f.box({ x: r.x + 1, y: r.y + r.h - 4, w: r.w - 2, h: 3 }, { fg: C(t.accent), bg }, { ascii: A });
   const txt = room.input.text;
+  f.box({ x: r.x + 1, y: r.y + r.h - 4, w: r.w - 2, h: 3 }, { fg: C(t.accent), bg }, {
+    ascii: A, footerRight: [{ text: txt ? '^k cut to end' : '^k stop (empty input)', style: { fg: C(t.dim), bg } }],
+  });
   if (!txt) {
     f.text(r.x + 3, r.y + r.h - 3, truncate('Message the group · @name to ask one bot', Math.max(4, inner)), { fg: C(t.faint), bg });
   } else {
@@ -452,9 +533,14 @@ export function drawAutocompletePopup(f: Frame, m: Model, rect: Rect, items: Com
 function usageView(f: Frame, m: Model, o: Extract<Overlay, { kind: 'usage' }>, isTop: boolean) {
   const t = m.theme;
   const r = overlayRect(m, 92, Math.min(m.rows - 2, 26));
-  const bg = panel(f, m, r, `Usage${m.pause.all ? ' · ALL BOTS PAUSED' : ''}`, 'c caps · b bot caps · e prices · m tokens/$ · d range · p pause · P all · r refresh', t.accent2, isTop);
+  const pause = m.pause.all ? 'P resume global' : 'P all · p bot';
+  const keys = r.w < 70 ? `${pause} · c caps · b bot caps` : r.w < 90
+    ? `${pause} · c caps · b bot caps · e prices · m metric · d range`
+    : `c caps · b bot caps · e prices · m tokens/$ · d range · ${pause} · r refresh`;
+  const bg = panel(f, m, r, `Usage${m.pause.all ? ' · ALL BOTS PAUSED' : ''}`, keys, t.accent2, isTop);
   const inner = r.w - 6;
   if (o.error) { f.text(r.x + 3, r.y + 2, truncate(o.error, inner), { fg: C(t.err), bg }); return; }
+  if (!m.features.usage) { f.text(r.x + 3, r.y + 2, truncate('Usage controls unavailable. Press r to refresh.', inner), { fg: C(t.warn), bg }); return; }
   const d = o.data;
   if (!d) { f.text(r.x + 3, r.y + 2, 'Loading…', { fg: C(t.dim), bg }); return; }
   const tot = (n: string, x: { tokens: number; usd: number; calls: number } | undefined) => `${n}  ${fmtTokens(x?.tokens ?? 0)} tokens · ${fmtUsd(x?.usd ?? 0)} · ${x?.calls ?? 0} calls`;
@@ -474,13 +560,19 @@ function usageView(f: Frame, m: Model, o: Extract<Overlay, { kind: 'usage' }>, i
   const visible = r.h - top - 2;
   const start = Math.max(0, Math.min(o.idx - visible + 1, rows.length - visible));
   if (!rows.length) f.text(r.x + 3, r.y + top, 'No usage yet this month.', { fg: C(t.dim), bg });
+  const stats = (t: BotTotals) => `${fmtTokens(t.tokens)} · ${fmtUsd(t.usd)}${t.calls == null ? '' : ` · ${t.calls} call${t.calls === 1 ? '' : 's'}`}`;
   for (let i = 0; i < visible && start + i < rows.length; i++) {
     const x = rows[start + i]; const y = r.y + top + i; const sel = start + i === o.idx;
     const st: Style = sel ? { bg: C(t.selBg) ?? bg, fg: C(t.selFg), inverse: t.name === 'mono' ? true : undefined } : { bg, fg: C(t.fg) };
     f.fill({ x: r.x + 1, y, w: r.w - 2, h: 1 }, st);
     const paused = m.pause.all || m.pause.bots.includes(x.id);
     const cap = capsLine(d.caps?.bots?.[x.id]);
-    f.line(r.x + 3, y, clipLine([{ text: `${paused ? (ascii(m) ? '|| ' : '⏸ ') : ''}${x.name}`, style: { ...st, bold: true } }, { text: `  ${fmtTokens(x.t.tokens)} · ${fmtUsd(x.t.usd)} · ${x.t.calls} calls`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }, { text: cap === 'no caps' ? '' : `  cap ${cap}`, style: { ...st, fg: sel ? st.fg : C(t.warn) } }], inner));
+    const totals = x.today ? `Today ${stats(x.today)}   Month ${stats(x.month)}` : stats(x.month);
+    f.line(r.x + 3, y, clipLine([
+      { text: `${paused ? (ascii(m) ? '|| ' : '⏸ ') : ''}${truncate(sanitizeInline(x.name), 18)}`, style: { ...st, bold: true } },
+      { text: `  ${totals}`, style: { ...st, fg: sel ? st.fg : C(t.dim) } },
+      { text: cap === 'no caps' ? '' : `  cap ${cap}`, style: { ...st, fg: sel ? st.fg : C(t.warn) } },
+    ], inner));
   }
 }
 
@@ -488,7 +580,10 @@ function adminView(f: Frame, m: Model, a: AdminState, isTop: boolean) {
   const t = m.theme; const A = ascii(m);
   const head = a.head ?? [];
   const r = overlayRect(m, 100, Math.min(m.rows - 2, Math.max(10, head.length + a.rows.length + 5)));
-  const bg = panel(f, m, r, truncate(a.title, r.w - 6), truncate(adminFooter(a, r.w - 6), r.w - 6), t.accent2, isTop);
+  const selected = a.rows[a.idx];
+  const journal = a.screen.startsWith('memory-upkeep:') && selected?.id.startsWith('journal:');
+  const footer = journal ? `${selected.data?.undoneAt ? 'undone' : 'z undo'} · enter details · esc close` : adminFooter(a, r.w - 6);
+  const bg = panel(f, m, r, truncate(a.title, r.w - 6), truncate(footer, r.w - 6), t.accent2, isTop);
   const inner = r.w - 6;
   head.forEach((h, i) => { if (i < r.h - 4) f.text(r.x + 3, r.y + 1 + i, truncate(h, inner), { fg: C(t.strong), bg }); });
   let top = r.y + 1 + head.length + (head.length ? 1 : 0);

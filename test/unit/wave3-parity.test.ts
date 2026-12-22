@@ -279,6 +279,7 @@ describe('Wave 3.4: Safe create, edit, and delete in 6 Files', () => {
     m.panels.filesPath = ws.path;
     const ctx = fakeCtx(() => m, {
       workspace: async () => ws,
+      downloadFileForEdit: async () => ({ data: Buffer.from(ws.type === 'file' ? ws.content : ''), version: 'first' }),
       uploadFile: async () => ({ ok: true, name: 'x', size: 10 }),
       deleteFile: async () => ({ ok: true }),
     });
@@ -315,7 +316,7 @@ describe('Wave 3.4: Safe create, edit, and delete in 6 Files', () => {
     press(m, key('enter'), ctx);
     await settle(ctx);
     const up = ctx.calls.find((c) => c.name === 'uploadFile');
-    expect(up?.args).toEqual([{ dir: 'docs', name: 'notes.md', dataBase64: Buffer.from('# Hello\n', 'utf8').toString('base64'), overwrite: false }]);
+    expect(up?.args).toEqual([{ agentId: A.id, dir: 'docs', name: 'notes.md', dataBase64: Buffer.from('# Hello\n', 'utf8').toString('base64'), overwrite: false }]);
   });
 
   it('edits safe text files in $EDITOR and blocks binary / oversized / truncated files', async () => {
@@ -324,7 +325,7 @@ describe('Wave 3.4: Safe create, edit, and delete in 6 Files', () => {
     press(m, key('e', {}, 'e'), ctx);
     await settle(ctx);
     const up = ctx.calls.find((c) => c.name === 'uploadFile');
-    expect(up?.args).toEqual([{ dir: 'docs', name: 'notes.md', dataBase64: Buffer.from('hello world', 'utf8').toString('base64'), overwrite: true }]);
+    expect(up?.args).toEqual([{ agentId: A.id, dir: 'docs', name: 'notes.md', dataBase64: Buffer.from('hello world', 'utf8').toString('base64'), expectedVersion: 'first' }]);
 
     // Binary file blocked
     const bin = setupFiles({ type: 'file', path: 'pic.png', size: 100, content: '', truncated: false, binary: true });
@@ -348,7 +349,7 @@ describe('Wave 3.4: Safe create, edit, and delete in 6 Files', () => {
     expect(m.overlays.at(-1)?.kind).toBe('confirm');
     press(m, key('y', {}, 'y'), ctx);
     await settle(ctx);
-    expect(ctx.calls.find((c) => c.name === 'deleteFile')?.args).toEqual(['docs/notes.md']);
+    expect(ctx.calls.find((c) => c.name === 'deleteFile')?.args).toEqual(['docs/notes.md', A.id]);
     expect(m.panels.filesPath).toBe('docs');
   });
 

@@ -9,6 +9,7 @@
  *   termbot/bin/termbot[.exe]               single multicall binary (client + `__maestro-server`)
  *   termbot/server/package.json             { name: "maestro", version } (server locates assets by it)
  *   termbot/server/dist/web/, skills/       web UI and bundled skills
+ *   termbot/server/templates/               first-party bot templates and their skills
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -31,6 +32,32 @@ const run = (cmd: string, cmdArgs: string[], cwd = ROOT) => execFileSync(cmd, cm
 
 if (!fs.existsSync(path.join(ROOT, 'dist', 'cli.js'))) throw new Error('Run npm run build first.');
 fs.mkdirSync(out, { recursive: true });
+
+// Maestro also accepts personal bot exports here. Never copy the whole templates tree.
+function readTemplates(server: string) {
+  const root = fs.realpathSync(server);
+  const files = [
+    ...['assistant', 'coder', 'researcher', 'trading-journal', 'writer'].flatMap(id =>
+      ['bot.json', 'SOUL.md', 'AGENTS.md'].map(file => `${id}/${file}`)),
+    'coder/skills/code-review/SKILL.md', 'researcher/skills/source-check/SKILL.md',
+  ];
+  return files.map(file => {
+    const src = path.join(root, 'templates', file);
+    if (fs.realpathSync(src) !== src || !fs.lstatSync(src).isFile()) throw new Error(`Expected regular template file: ${file}`);
+    const bytes = fs.readFileSync(src);
+    if (!bytes.toString('utf8').trim()) throw new Error(`Empty template file: ${file}`);
+    if (file.endsWith('/bot.json')) {
+      const bot = JSON.parse(bytes.toString('utf8'));
+      if (bot.format !== 'maestro-bot' || bot.formatVersion !== 1 || bot.template?.id !== path.dirname(file)
+          || Object.keys(bot).some(k => !['format', 'formatVersion', 'template', 'agent', 'routines'].includes(k))) {
+        throw new Error(`Unexpected template manifest: ${file}`);
+      }
+    }
+    return { file, bytes };
+  });
+}
+
+const templates = serverDir ? readTemplates(serverDir) : [];
 
 function writeMulticallEntry(entryPath: string, srvDir: string): void {
   const mcImport = JSON.stringify(path.join(ROOT, 'src', 'multicall.ts'));
@@ -115,8 +142,18 @@ for (const t of targets) {
   if (serverDir) {
     const sdir = path.join(stage, 'server');
     fs.mkdirSync(sdir, { recursive: true });
-    fs.writeFileSync(path.join(sdir, 'package.json'), JSON.stringify({ name: 'maestro', version: serverPkg.version, private: true }, null, 2) + '\n');
+    fs.writeFileSync(path.join(sdir, 'package.json'), JSON.stringify({ name: 'maestro', version: serverPkg.version, private: true, termbotMulticall: true }, null, 2) + '\n');
+    if (!win) {
+      const shim = path.join(sdir, 'maestro');
+      fs.copyFileSync(path.join(ROOT, 'scripts/release/legacy-maestro.sh'), shim);
+      fs.chmodSync(shim, 0o755);
+    }
     for (const d of ['dist/web', 'skills']) if (fs.existsSync(path.join(serverDir, d))) fs.cpSync(path.join(serverDir, d), path.join(sdir, d), { recursive: true });
+    for (const { file, bytes } of templates) {
+      const dest = path.join(sdir, 'templates', file);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, bytes);
+    }
     for (const f of ['LICENSE', 'README.md']) if (fs.existsSync(path.join(serverDir, f))) fs.copyFileSync(path.join(serverDir, f), path.join(sdir, f));
   }
   for (const f of ['LICENSE', 'README.md']) fs.copyFileSync(path.join(ROOT, f), path.join(stage, f));
@@ -126,6 +163,8 @@ for (const t of targets) {
       {
         termbot: version,
         server: serverPkg?.version ?? null,
+        appRevision: process.env.GITHUB_SHA,
+        serverRevision: process.env.TERMBOT_SERVER_REVISION,
         multicall: Boolean(serverDir),
         authenticode,
         target: t,
@@ -139,11 +178,17 @@ for (const t of targets) {
   const file = path.join(out, name);
   fs.rmSync(file, { force: true });
   if (win) run('python3', ['-c', `import shutil,sys; shutil.make_archive(sys.argv[1], 'zip', sys.argv[2], 'termbot')`, file.replace(/\.zip$/, ''), stageParent]);
-  else run('tar', ['--format=posix', '-czf', file, '-C', stageParent, 'termbot']);
+  // macOS tar otherwise adds a second root entry (._termbot) that breaks in-place updates.
+  else execFileSync('tar', ['--format=posix', '-czf', file, '-C', stageParent, 'termbot'], {
+    cwd: ROOT, stdio: 'inherit', env: { ...process.env, COPYFILE_DISABLE: '1' },
+  });
   fs.rmSync(stageParent, { recursive: true, force: true });
   made.push(file);
   console.log('built', path.relative(ROOT, file), `${(fs.statSync(file).size / 1048576).toFixed(1)} MB`);
 }
 // checksums for the installer
-const sums = made.map((f) => `${execFileSync('sha256sum', [f]).toString().split(' ')[0]}  ${path.basename(f)}`).join('\n') + '\n';
+const sums = made.map((f) => {
+  const output = process.platform === 'darwin' ? execFileSync('shasum', ['-a', '256', f]) : execFileSync('sha256sum', [f]);
+  return `${output.toString().split(' ')[0]}  ${path.basename(f)}`;
+}).join('\n') + '\n';
 fs.writeFileSync(path.join(out, 'SHA256SUMS'), sums);

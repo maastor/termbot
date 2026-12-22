@@ -1,4 +1,4 @@
-.TH TERMBOT 1 "December 2026" "termbot 0.1.0" "User Commands"
+.TH TERMBOT 1 "December 22, 2026" "termBot" "User Commands"
 .SH NAME
 termbot \- terminal client for Maestro
 .SH SYNOPSIS
@@ -8,19 +8,53 @@ termbot \- terminal client for Maestro
 .B termbot doctor
 [\fIoptions\fR]
 .br
+.B termbot update
+[\fIoptions\fR]
+.br
 .B termbot
 \fB\-\-help\fR | \fB\-\-version\fR
 .SH DESCRIPTION
 .B termbot
 is a full\-screen terminal client for a Maestro server. It shows your bots in a
-pinned grid and in sections, streams replies with Markdown, runs tool approvals inline,
-renders bot\-to\-bot messages as cards, and lets you change each bot's model, context
-window and reasoning effort. It is a pure client: chats, tools, memory and settings live
-on the server.
+pinned grid and in sections, streams replies with Markdown, shows inline
+approval requests and renders bot\-to\-bot messages as cards.
+You can change each bot's model, context window and reasoning effort.
+Chats, tools, memory and bot settings live on the server.
+Terminal preferences and optional draft recovery are local.
+.PP
+The minimum terminal size is 50 columns by 14 rows.
+Below 100 columns the bot list and chat occupy the same pane.
+Press \fBesc\fR to return to the list.
 .PP
 With no server configured,
 .B termbot
-looks for one on 127.0.0.1 ports 7777\(en7787. The server URL you pick is saved to the config file.
+looks for one on 127.0.0.1 ports 7777\(en7787.
+The server URL you pick is saved to the config file.
+.SH FIRST RUN
+If asked, choose a provider or select Decide later.
+Saving a provider changes the server default even if setup is skipped.
+A fresh Maestro with onboarding enabled offers Set up now or Skip.
+Press \fBesc\fR to defer setup.
+.PP
+To repeat setup, use \fB^k\fR, Run setup again.
+Check the server and status, press \fBenter\fR to review and \fBy\fR
+to clear a completed or skipped decision and open the form.
+After reset, \fBesc\fR leaves setup unfinished.
+Confirming the form replaces the setup section in shared USER.md,
+including fields left blank. Use Settings to change the provider.
+.PP
+Press \fBtab\fR to move between fields. The time zone applies to the
+whole server. If Maestro supplies templates, enter a first bot name
+or \fB+\fR for the template's name, then press \fBenter\fR to choose a
+template. Leave the name blank to keep your existing bots.
+.PP
+Leave Daily brief blank to keep existing routines without adding one.
+Entering a time (HH:MM, 24 hours) adds a new routine.
+The prompt is optional. Choose an existing bot if not creating one.
+Check the bot, time and zone and press \fBy\fR to schedule or
+\fBesc\fR to go back. The brief runs while Maestro is running.
+Manage it in \fB3\fR Routines. After a timeout, check setup status,
+bots and routines before retrying.
 .SH OPTIONS
 .TP
 .BR \-s ", " \-\-server " " \fIURL\fR
@@ -42,7 +76,8 @@ ASCII only: no box drawing, no block\-pixel avatars.
 Leave the mouse to the terminal (selection works as usual).
 .TP
 .BR \-\-notify [=\fIbell\fR|\fIosc\fR|\fIall\fR|\fIoff\fR]
-Notify when a reply finishes or an approval is needed while the terminal is unfocused.
+Notify when a reply finishes or an approval is needed while the terminal
+is unfocused.
 .TP
 .B \-\-no\-links
 Do not emit OSC 8 hyperlinks.
@@ -50,8 +85,8 @@ Do not emit OSC 8 hyperlinks.
 .B \-\-no\-autostart
 Never start the bundled server (same as TERMBOT_NO_AUTOSTART=1).
 .TP
-.B \-\-no\-update\-check
-Skip the once\-a\-day release check.
+.BR \-\-no\-update\-check ", " \-\-no\-auto\-update
+Skip background update checks, downloads and installation this run.
 .TP
 .BR \-\-config " " \fIFILE\fR
 Use another config file.
@@ -64,31 +99,50 @@ Log render timings (frames, average, p50, p95, slowest) to the log file.
 .SH COMMANDS
 .TP
 .B doctor
-Checks Node, the terminal (colour, Unicode, tmux), the config and state files, finds the
-server, checks its version, provider and data, the bot\-messaging feature and the live event
-stream. Prints a fix for every problem. Exits 1 if anything failed.
+Checks the runtime, terminal capabilities, configuration, state directory,
+server version, provider status and event stream.
+Use \fBtermbot doctor \-\-server URL\fR to check a specific server.
+Exits 1 if a check fails.
+It does not run a model or check every optional route.
 .TP
 .B server start\fR|\fBstop\fR|\fBrestart\fR|\fBstatus\fR|\fBlogs\fR [\fB\-f\fR]
-Manage the bundled Maestro installed by the installer in ~/.termbot. termbot starts it by itself
-when it finds no server (unless \fB\-\-no\-autostart\fR or a server URL is given) and leaves it running.
+Manage the bundled Maestro in ~/.termbot.
+termBot starts it when it finds no server (unless \fB\-\-no\-autostart\fR
+or a server URL is given) and leaves it running.
 \fBstatus\fR exits 0 when it is running and answering, 3 when stopped.
+.TP
+.B update
+Install a signed binary release, keeping data and restarting the bundled
+server if it was running. Use \fB\-\-check\fR to check without installing
+or \fB\-\-rollback\fR to restore the previous binary installation.
+.TP
+.B update \-\-auto \fInotify\fR|\fIoff\fR|\fIapply\fR
+Save the background update mode. Binary and source installs default to
+\fBnotify\fR. Git checkouts default to \fBoff\fR.
+Only binary installs can \fBapply\fR: download and verify in the background,
+then install at a subsequent launch. You can also change this in 7 Settings.
+Add \fB\-\-channel latest\fR to save a preference for prereleases.
 .SH KEYS
-.SS Everywhere
+.SS Main screen
 .TP
 .B ^c
-Close an overlay; else stop the running reply; else clear the input or filter; else press twice to quit.
+Close an overlay; else stop the running reply; else clear the input or
+filter; else press twice to quit.
 .TP
 .BR ^k ", " :
 Command palette (fuzzy). \fB:\fR works when not typing.
 .TP
 .B ^p
-Pending approvals for all bots.
+Pending approvals and browser takeovers across bots. Select with the arrow keys.
+\fBi\fR inspects an approval. \fBenter\fR focuses the selected card without deciding it.
+An inline preview never takes keystrokes away from the composer.
 .TP
 .BR M\-m " (and " m " in the chat)"
 Model, context window and reasoning effort for the open bot.
 .TP
 .B ^g
 Attach pane: tool output and tasks for the open bot.
+Requires 70 chat columns before splitting.
 .TP
 .B ^t
 Cycle themes.
@@ -97,21 +151,29 @@ Cycle themes.
 Next / previous pane.
 .TP
 .B ?
-Keyboard help.
+Keyboard help outside the message box.
+Use \fBF1\fR or \fB/help\fR while composing.
+In Help and details, scroll with the wheel, arrows, PgUp, PgDn, Home or End.
+When a confirmation is clipped, \fBi\fR opens the full details and
+\fBesc\fR returns to the choice.
 .TP
 .B 1\(en8
-Chat, Tasks, Routines, Memory, Skills, Files, Settings, Identity (Identity only when the server has bot identity).
+Chat, Tasks, Routines, Memory, Skills, Files, Settings, Identity
+(Identity only when the server has bot identity).
 .SS Panels
 .TP
 .B f v t s
-Memory: filter by type; show this bot, shared or all; change the type; move between this bot and shared.
+Memory: filter by type; show this bot, shared or all; change the type;
+move between this bot and shared.
 .TP
 .B space
-Skills: switch a shared skill on or off for this bot (routines: enable or disable).
+Skills: switch a shared skill on or off for this bot
+(routines: enable or disable).
 .TP
 .B e x p w
-Identity: edit a file in $EDITOR (saved with the server's conflict check); remove an optional file; show the exact
-system prompt; switch between the bot's own and the shared workspace folder.
+Identity: edit a file in $EDITOR (saved with the server's conflict check);
+remove an optional file; show the exact system prompt; switch between
+the bot's own and the shared workspace folder.
 .SS Bots list
 .TP
 .BR "\(ua\(da j k" ", " "\(<-\(-> h l"
@@ -130,7 +192,8 @@ First / last.
 New, edit, rename, delete.
 .TP
 .B p * s
-Pin, make primary (\(**), move to a section. Pins and sections are stored locally per server.
+Pin, make primary (\(**), move to a section.
+These sync on servers with sidebar\-sync, otherwise they stay local.
 .SS Chat
 .TP
 .B esc
@@ -140,10 +203,12 @@ Back to the bots list.
 Scroll.
 .TP
 .B g G end
-Top (loads older messages) / bottom. \fBend\fR also works from the composer.
+Top (loads older messages) / bottom.
+\fBend\fR also follows the chat from the end of a draft.
 .TP
 .B [ ]
-Select the previous / next block (message, tool card, code block, bot\-to\-bot card).
+Select the previous / next block (message, tool card, code block,
+bot\-to\-bot card).
 .TP
 .BR enter ", " o
 Expand / collapse the selected tool card or bot\-to\-bot reply.
@@ -152,13 +217,25 @@ Expand / collapse the selected tool card or bot\-to\-bot reply.
 Copy the selected block / the last reply (OSC 52).
 .TP
 .B ^r
-Put the selected code block in the composer as a \fBrun:\fR command (you review, the bot's shell tool asks for approval).
+Put the selected code block in the composer as a \fBrun:\fR command.
+Review it before sending. Server approval rules apply.
 .TP
 .B ^o
 Open the selected block in $PAGER.
 .TP
+.BR v ", " s
+Select a message or browser screenshot with \fB[\fR or \fB]\fR.
+Inspect the image or toggle a JPEG preview with \fBv\fR.
+Press \fBs\fR to save the original to a new local path (up to 10 MiB).
+For PNG, GIF, WebP or a JPEG without a preview, view the saved file locally.
+External image links are not fetched.
+.TP
 .B R
-Retry the last message.
+Retry a failed send in this chat or repeat the last message.
+If delivery is uncertain, check the chat before confirming.
+.TP
+.B c t
+Switch chats or open parallel tasks for this chat, when supported.
 .TP
 .B i a
 Type a message.
@@ -171,43 +248,162 @@ Send.
 New line.
 .TP
 .B \(ua \(da
-History (at the first / last line).
+This chat's history (at the first / last line).
+.TP
+.BR M\-b ", " M\-f
+Move backward or forward by one word.
 .TP
 .B ^o
 Compose in $VISUAL / $EDITOR.
 .TP
 .B ^x
-Attach an image (PNG, JPEG, GIF, WebP, up to 8 MB).
+Attach an image (PNG, JPEG, GIF, WebP, up to 4 images of 8 MiB each).
+.SS Local draft recovery
+In \fB7\fR Settings select Recover text drafts, press \fBenter\fR and
+confirm with \fBy\fR. This is off by default. Reopen the same chat or
+group after relaunch to recover unsent text. Nothing sends automatically.
+Reattach images with \fB^x\fR or press \fBenter\fR then \fBy\fR to
+discard the reminder without sending. Turning recovery off erases saved
+copies for this server but keeps open editors intact.
+.SS Workspace files
+Select a bot and press \fB6\fR outside the composer.
+Use \fBenter\fR to open a folder or preview a file, \fBh\fR to go up
+and \fBe\fR to edit text in $EDITOR.
+Press \fBu\fR to upload a text or binary file (up to 10 MiB).
+Type a local path and optionally use \fBtab\fR to set the workspace name.
+If a file exists, \fBy\fR confirms replacement of that version only.
+Choose a new name if the server cannot check the version.
+Press \fBd\fR to download the selected or open file (up to 200 MiB).
+Use a new local path. Downloads do not overwrite files.
+.SS Computers
+Use \fB^k\fR, Computers to manage targets, or Assign computer to this bot
+to select where supported tools run. Check the bot and destination before
+confirming with \fBy\fR. This machine means the Maestro host.
+The browser viewer shows a page, not a graphical desktop.
+.SS Operator workspace and repository tasks
+Use \fB^k\fR for the command palette or enter these commands in a chat.
+They never post the command or draft images as a chat message, even on
+older servers.
+Operator and search require the operator\-workspace feature.
+.TP
+.BR O ", " /operator
+Open pending work and recent results across bots.
+\fBO\fR works outside the composer.
+Select a row, then \fBi\fR to inspect, \fBenter\fR to open its source
+or \fBy\fR to copy a handoff and link.
+\fBb\fR filters by bot and \fBr\fR refreshes.
+For a task, \fBt\fR steers, \fBn\fR queues work in the parent chat
+after success and \fBa\fR asks a standalone question without history
+or tools (API or mock models).
+Inputs accept 1 to 10,000 characters.
+\fBs\fR opens a separate chat after confirmation.
+\fBf\fR requests a confirmed retry of an eligible failed or interrupted task.
+.TP
+.B /search \fR[\fItext\fR]
+Search visible messages in main, named and archived chats.
+Bare \fB/search\fR or \fB/\fR in Operator opens the form.
+Use at most 200 characters of literal text.
+Results are newest first, 40 per page.
+\fBn\fR loads older matches, \fBg\fR returns to the newest and
+\fBb\fR returns to the queue. Archived matches are read\-only.
+.TP
+.B /btw \fR[\fI#N\fR] \fIquestion\fR
+Ask a standalone text question in a main or named chat (API or mock model).
+Operator saves the answer with the only active task or, if none, the chat.
+With several active tasks, specify the number, for example
+\fB/btw #2 What is a rebase?\fR
+Usage counts. The model gets no tools, memory or history.
+To instruct a task instead, select it in Operator and press \fBt\fR.
+.TP
+.B /repo
+Open repository tasks for the open chat.
+From the bot list, the palette uses the highlighted bot.
+\fBn\fR selects a repository ID configured on Maestro and starts a task
+of 1 to 10,000 characters on This machine.
+The separate checkout starts at committed HEAD without uncommitted edits.
+\fBenter\fR reviews changes (up to 200 paths, 64,000 diff characters and
+10 recent commands).
+\fBs\fR steers active work or saves a review note when finished.
+\fBt\fR opens task details.
+\fBp\fR shows saved PR status or asks for a PR number when configured.
+A refresh checks the linked PR head, not unpublished local edits.
 .SS Secrets, group chats, usage and pause (servers that have them)
 .TP
 .B S
-Answer a bot that is asking for a secret: a masked field (dots only); the value is only sent to the server. On the card: \fBenter\fR types it, \fBx\fR declines, \fBesc\fR answers later.
+Outside the composer, answer a secret request using a masked field.
+In the composer, \fBM\-s\fR focuses the request in this chat.
+On the focused card \fBenter\fR types it, \fBx\fR declines and
+\fBesc\fR answers later.
 .TP
 .B M
-Group chats: \fBenter\fR opens or sends, \fBtab\fR completes an @name, \fB^x\fR stops the replies, \fB^d\fR clears, \fBn\fR \fBe\fR \fBd\fR create, edit, delete.
+Group chats: \fBenter\fR opens or sends, \fBtab\fR completes an @name,
+\fB^x\fR stops room tasks, \fB^t\fR lists tasks when supported and
+\fB^k\fR cuts to the end of the line (stops tasks only when input is empty).
+\fB^e\fR edits members and \fB^d\fR asks to clear the chat.
+In the list \fBn\fR \fBe\fR \fBd\fR create, edit and delete.
 .TP
 .B U
-Usage and caps: \fBc\fR edits the cap for every bot, \fBb\fR for the selected bot, \fBp\fR pauses it, \fBP\fR pauses every bot.
+Usage and caps: \fBc\fR edits global caps, \fBb\fR edits bot caps,
+\fBp\fR toggles the selected bot's pause and \fBP\fR toggles the global pause.
+Lifting a global pause leaves individual pauses in effect.
 .TP
 .B P
-Pause or resume the current bot.
+Pause or resume the highlighted bot in the list or the open bot in the
+transcript. From the composer use \fBS\-tab\fR then \fBP\fR.
+For a global pause use \fBU\fR then \fBP\fR outside the composer.
 .SS Bot chains and approval levels (servers that advertise them)
 .TP
 .B C
-Bot chains: who asked whom, as a tree. In the view: \fBx\fR cancels (with everything it caused), \fBt\fR reads the work thread, \fBa\fR answers a clarifying question, \fBg\fR goes to the bot, \fBr\fR refreshes.
+Bot chains: who asked whom, as a tree. In the view: \fBx\fR cancels
+(with everything it caused), \fBt\fR reads the work thread,
+\fBa\fR drafts an answer to a live clarification, \fBg\fR goes to the bot,
+\fBr\fR refreshes.
 .TP
 .BR x ", " Q
-In a chat: cancel the selected bot message; answer a bot that is waiting on a question.
+In a chat: cancel the selected bot message; draft an answer in the
+original main or named chat. Add text after \fBanswer <question\-id>:\fR
+and press \fBenter\fR to send. Existing drafts and images are preserved.
+.TP
+.B ^k Peer groups
+From the sender's open chat, press \fBenter\fR on @all (other bots),
+@idle (available bots), or a named group to draft a request.
+Only the model can call send_to_agent or answer_agent.
+Press \fBn\fR to create a group, \fBe\fR to edit, \fBx\fR to delete.
+Use \fBspace\fR to toggle members, \fBenter\fR to review and \fBy\fR to confirm.
+.TP
+.B ^k Bot messaging settings
+For the highlighted or open bot, select Accept messages or Read chat (Main).
+Press \fBenter\fR and choose none, chosen or all. For chosen, use
+\fBspace\fR to toggle bots, then \fBenter\fR to review. Confirm with \fBy\fR.
+.TP
+.B ^k Global messaging limits
+For all bots on this server, choose chain hops, messages per bot per minute,
+reply wait (seconds), mail lifetime (hours), mailbox size or messages
+per conversation. Press \fBenter\fR to edit and again to review.
+Check the server and values. Press \fBy\fR to save only this limit.
+Approvals and bot permissions do not change. Press \fBr\fR to refresh.
+.TP
+.B ^k Bot connections
+Review requests from bots outside the recipient's chosen sender list.
+Use \fBy\fR to allow or \fBn\fR to decline a pending request and
+\fBy\fR to confirm. Allowing future messages does not grant transcript
+access or resend rejected messages. Press \fBr\fR to refresh.
 .TP
 .BR A ", " g
-On an approval card: always allow for this bot, or for every bot. Always\-ask kinds are only allowed once.
+On a focused approval card: confirm an allow rule for this bot
+or for every bot.
+Always\-ask kinds are only allowed once.
 .TP
 .BR Y ", " N
-Allow or deny every pending approval of the same bot and tool. In the approvals list, \fBB\fR and \fBD\fR decide everything.
+Confirm allow or deny for the same bot and tool across chats.
+In the approvals list, \fBB\fR and \fBD\fR ask to decide across all bots.
+Bulk allow skips always\-ask requests.
 .SS Browser takeover (servers that advertise it)
 .TP
 .BR o ", " h ", " v ", " c
-On the takeover card: open the page in your browser, a headed window on the server's machine, the live view in termBot, the link and a QR code.
+On the takeover card focused via \fB^p\fR then \fBenter\fR:
+open the page in your browser, a headed window on the server's machine,
+the live view in termBot, the link and a QR code.
 .TP
 .BR d ", " x ", " esc
 Done, cancel, later.
@@ -216,18 +412,24 @@ Done, cancel, later.
 On a bot with a live browser: watch it (read\-only until \fBi\fR).
 .TP
 .B ^]
-In the live view: give termBot the keys back (everything else goes to the page). Then \fBd\fR done, \fBx\fR cancel, \fB^l\fR URL bar, \fB[\fR \fB]\fR \fBr\fR back, forward, reload, \fBw\fR give control back to the bot, \fBi\fR take the page, \fBq\fR close.
+In the live view: give termBot the keys back (everything else goes to
+the page). Then \fBd\fR done, \fBx\fR cancel, \fB^l\fR URL bar,
+\fB[\fR \fB]\fR \fBr\fR back, forward, reload,
+\fBw\fR give control back to the bot, \fBi\fR take the page, \fBq\fR close.
 .SS Approval bar
 .TP
-.B y n esc
-Approve, deny, decide later.
+.B i y n esc
+After \fB^p\fR then \fBenter\fR: inspect the full request, allow once,
+deny, decide later.
 .SH ENVIRONMENT
 .TP
 .B TERMBOT_URL
-Server URL (same as \-\-server). MAESTRO_URL and the old GROKBOT_URL are also read, in that order after TERMBOT_URL.
+Server URL (same as \-\-server). MAESTRO_URL and the old GROKBOT_URL
+are also read, in that order after TERMBOT_URL.
 .TP
 .B TERMBOT_ROOT
-Install folder for the bundled server and binaries (default ~/.termbot).
+Install folder for the shared client/server executable and assets
+(default ~/.termbot).
 .TP
 .B TERMBOT_SERVER_PORT
 Port for the bundled server (default: first free of 7777\(en7787).
@@ -236,19 +438,29 @@ Port for the bundled server (default: first free of 7777\(en7787).
 Keep config, state and log in this one folder.
 .TP
 .B TERMBOT_NO_UPDATE_CHECK, CI
-Disable the update check.
+Disable background updates.
+.TP
+.B TERMBOT_AUTO_UPDATE
+Request notify, off or apply. A saved updateCheck=false or autoUpdate=off
+still disables background updates.
+.TP
+.B TERMBOT_UPDATE_CHANNEL
+Select stable (default) or latest (includes prereleases).
 .TP
 .B TERMBOT_LINKS
 Force OSC 8 links on inside tmux.
 .TP
 .B TERMBOT_GRAPHICS
-Live browser view renderer: kitty, iterm, sixel, halfblock or ascii (default: detected).
+Live browser view renderer: kitty, iterm, sixel, halfblock or ascii
+(default: detected).
 .TP
 .B TERMBOT_MESSAGING
-1 or 0 forces bot chains on or off (default: \fBbot\-messaging\-v2\fR in /api/health, else a probe).
+1 or 0 forces bot messaging controls on or off
+(default: \fBbot\-messaging\-v2\fR in /api/health, else a probe).
 .TP
 .B TERMBOT_APPROVALS
-1 or 0 forces approval levels on or off (default: \fBapproval\-policy\fR in /api/health, else a probe).
+1 or 0 forces approval levels on or off (default: \fBapproval\-policy\fR
+in /api/health, else a probe).
 .TP
 .B TERMBOT_TAKEOVER
 1 or 0 forces browser takeover on or off (default: what the server advertises).
@@ -259,14 +471,23 @@ Colour detection.
 .B VISUAL, EDITOR, PAGER
 External editor and pager.
 .PP
-The server's MAESTRO_* names and the pre\-release names GROKBOT_TUI_* and GROKBOT_* are read as aliases (TERMBOT_* wins).
+The server's MAESTRO_* names and the pre\-release names GROKBOT_TUI_*
+and GROKBOT_* are read as aliases (TERMBOT_* wins).
 .SH FILES
 .TP
 .I ~/.config/termbot/config.json
-Settings (server, theme, notify, avatars, mouse, links, updateCheck, logLevel). Written atomically with mode 0600; older versions are migrated (a .bak is kept).
+Settings (server, theme, notify, avatars, mouse, links, updateCheck,
+autoUpdate, updateChannel, logLevel).
+Written atomically with mode 0600; older versions are migrated
+(a .bak is kept).
 .TP
 .I ~/.local/state/termbot/state.json
-Per\-server pins, sections, primary bot, read marks and input history. A corrupt file is moved to state.json.bad.
+Per\-server pins, sections, primary bot, read marks and input history.
+A corrupt file is moved to state.json.bad.
+.TP
+.I ~/.local/state/termbot/state.json.drafts/
+Optional plain text drafts for this server and device.
+Excludes slash commands, failed sends and image bytes.
 .TP
 .I ~/.local/state/termbot/termbot.log
 JSON\-lines log, rotated at 1 MB, secrets redacted.

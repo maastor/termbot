@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { KEYS, Pty } from '../harness/pty.js';
 import { freePort, serverAvailable, TestServer } from '../harness/server.js';
-import { home, sleep } from './env.js';
+import { home, launch, sleep } from './env.js';
 
 const run = serverAvailable() ? describe : describe.skip;
 
@@ -31,8 +31,7 @@ run('e2e (real Maestro): contract', () => {
     const t = await boot();
     try {
       await t.say('urgent Bo: please check the numbers');
-      await t.p.waitFor(/Reply from Bo|Bo/, 15_000);
-      await sleep(1500);
+      await t.p.waitFor('Reply from Bo', 15_000);
       const chains = await t.srv.api<{ chains: any[] }>('GET', '/api/agent-messages/chains');
       expect(chains.chains).toHaveLength(1);
       expect(chains.chains[0].root.priority).toBe('urgent');
@@ -54,57 +53,101 @@ run('e2e (real Maestro): contract', () => {
   it('bot messaging: cancel goes to POST /api/agent-messages/:id/cancel', async () => {
     const t = await boot();
     try {
-      // a queued record we can still cancel: Bo is busy (paused) so the message waits
-      await t.srv.api('PUT', `/api/agents/${t.bo}/messaging`, { accept: 'all' }).catch(() => {});
+      await t.srv.api('PUT', `/api/agents/${t.bo}/pause`, { paused: true });
       await t.say('ask Bo: first');
-      await sleep(1500);
+      await t.p.waitFor('queued', 15_000);
       const list = await t.srv.api<{ messages: any[] }>('GET', '/api/agent-messages');
-      expect(list.messages.length).toBeGreaterThan(0);
+      expect(list.messages).toMatchObject([{ fromAgentId: t.ana, toAgentId: t.bo, status: 'queued' }]);
       const rec = list.messages[0];
-      await t.p.keys(KEYS.esc); await t.p.type('C'); await t.p.waitFor('Bot chains');
-      await t.p.keys(KEYS.enter); await t.p.waitFor('Bot chain');
+      await t.p.keys(KEYS.esc); await t.p.type('C'); await t.p.waitFor('1 msg ·');
+      await t.p.keys(KEYS.enter); await t.p.waitFor(/Ana → Bo.*queued.*first/);
       await t.p.type('x');
-      await sleep(800);
+      await t.p.waitFor(/Ana → Bo.*cancelled.*first/);
       const after = await t.srv.api<any>('GET', `/api/agent-messages/${rec.id}`);
-      // finished records stay unchanged ("Already replied"); live ones become cancelled: either way termBot must not error
-      expect(['replied', 'cancelled', 'running', 'queued']).toContain(after.status);
+      expect(after).toMatchObject({ id: rec.id, status: 'cancelled' });
       expect(t.p.screen()).not.toMatch(/Couldn't cancel/);
     } finally { await t.done(); }
   }, 90_000);
+
+  it('legacy shell approval updates the open bot in both directions without reopening', async () => {
+    const t = await launch({ serverEnv: { LLM_PROVIDER: 'mock' } });
+    try {
+      const [bot] = await t.api<{ id: string }[]>('GET', '/api/agents');
+      await t.pty.waitFor('Grok');
+      await t.pty.keys(KEYS.enter);
+      await t.pty.waitFor('Message Grok');
+      await t.pty.waitFor('approvals: Balanced');
+      for (const [shellApproval, label] of [['always', 'Ask for everything'], ['risky', 'Balanced']]) {
+        await t.api('PUT', '/api/settings', { shellApproval });
+        const policy = await t.api<{ effective: { label: string } }>('GET', `/api/approvals/policy?agentId=${bot.id}`);
+        expect(policy.effective.label).toContain(label);
+        await t.pty.waitFor(`approvals: ${label}`, 4000);
+        expect(t.pty.screen()).toContain('Message Grok');
+      }
+    } finally { await t.done(); }
+  });
 
   it('approvals: level line, allow once, always allow for this bot (a real rule is created)', async () => {
     const t = await boot();
     try {
       await t.srv.api('PUT', '/api/settings', { shellApproval: 'always' });
+      const preview = (agentId: string) => t.srv.api('POST', '/api/approvals/preview', {
+        agentId, tool: 'shell', args: { command: 'echo second' },
+      });
+      expect(await preview(t.ana)).toMatchObject({ action: 'ask', source: 'level' });
       await t.say('run: echo needs-ok');
       await t.p.waitFor('Approval needed', 15_000);
-      let s = t.p.screen();
-      expect(s).toMatch(/A always \(bot\)/);
-      expect(s).toMatch(/Balanced|Autonomous|Cautious|Custom|Inherit/);
+      await t.p.keys(KEYS.ctrl('p'), KEYS.enter);
+      await t.p.waitFor('A always (bot)');
+      await t.p.waitFor(/Approval needed · Main chat.*Ask for everything/);
       await t.p.type('y');
-      await t.p.waitFor('needs-ok', 15_000);
+      await t.p.waitGone('Approval needed');
+      await t.p.waitFor('Approved.');
+      await t.p.waitFor('exit_code: 0', 15_000);
+      expect(await t.srv.api('GET', '/api/approvals/rules')).toEqual([]);
       await t.say('run: echo second');
       await t.p.waitFor('Approval needed', 15_000);
+      await t.p.keys(KEYS.ctrl('p'), KEYS.enter);
+      await t.p.waitFor('A always (bot)');
       await t.p.type('A');
+      await t.p.waitFor('Always allow for Ana');
+      await t.p.type('i');
+      await t.p.waitFor('Full approval request');
+      await t.p.waitFor('"command": "echo second"');
+      await t.p.keys(KEYS.esc);
+      await t.p.waitFor('Always allow for Ana');
+      expect(await t.srv.api('GET', '/api/approvals')).toMatchObject([{ agentId: t.ana, args: { command: 'echo second' } }]);
+      expect(await t.srv.api('GET', '/api/approvals/rules')).toEqual([]);
+      await t.p.type('y');
       await t.p.waitFor(/Allowed for Ana from now on/, 15_000);
       await t.p.waitFor('second', 15_000);
       const rules = await t.srv.api<any[]>('GET', '/api/approvals/rules');
-      expect(rules.some((r) => r.effect === 'allow')).toBe(true);
+      expect(rules).toMatchObject([{ agentId: t.ana, effect: 'allow' }]);
+      expect(await preview(t.ana)).toMatchObject({ action: 'allow', source: 'allow-rule', ruleId: rules[0].id });
+      expect(await preview(t.bo)).toMatchObject({ action: 'ask', source: 'level' });
       expect((await t.srv.api<any[]>('GET', '/api/approvals')).length).toBe(0);
     } finally { await t.done(); }
   }, 120_000);
 
-  it('approvals: bulk allow and a decision on an answered approval is a friendly 404', async () => {
+  it('approvals: a request resolved elsewhere returns the next key to the composer', async () => {
     const t = await boot();
     try {
       await t.srv.api('PUT', '/api/settings', { shellApproval: 'always' });
       await t.say('run: echo one');
       await t.p.waitFor('Approval needed', 15_000);
+      await t.p.waitFor('^p review · type to compose');
       const [a] = await t.srv.api<any[]>('GET', '/api/approvals');
-      await t.srv.api('POST', `/api/approvals/${a.id}/decide`, { approved: true });
-      await sleep(800);
-      // the card is gone on the real server's event; pressing y now must not error loudly
-      await t.p.type('y'); await sleep(500);
+      await t.p.type('yn');
+      await t.p.waitFor('│ yn');
+      expect(await t.srv.api('GET', '/api/approvals')).toEqual([a]);
+      await t.p.keys(KEYS.backspace, KEYS.backspace);
+      await t.p.waitFor('Approval needed');
+      await t.p.keys(KEYS.ctrl('p'), KEYS.enter);
+      await t.p.waitFor('n deny');
+      await t.srv.api('POST', `/api/approvals/${a.id}/decide`, { approved: false });
+      await t.p.waitGone('Approval needed');
+      await t.p.type('y');
+      await t.p.waitFor('│ y');
       expect(t.p.screen()).not.toMatch(/Couldn't send the decision/);
     } finally { await t.done(); }
   }, 90_000);
@@ -119,7 +162,7 @@ run('e2e (real Maestro): secrets, rooms, usage, onboarding', () => {
       await t.say('secret: GITHUB_TOKEN https://api.github.com');
       await t.p.waitFor('needs a secret', 15_000);
       expect(t.p.screen()).toContain('https://api.github.com');
-      await t.p.keys(KEYS.enter);
+      await t.p.keys(KEYS.alt('s'), KEYS.enter);
       await t.p.waitFor('asks for');
       await t.p.type(VALUE);
       await t.p.waitFor('•••••', 5_000);
@@ -140,6 +183,8 @@ run('e2e (real Maestro): secrets, rooms, usage, onboarding', () => {
     try {
       await t.say('secret: SLACK_TOKEN https://slack.com');
       await t.p.waitFor('needs a secret', 15_000);
+      await t.p.keys(KEYS.alt('s'));
+      await t.p.waitFor('x decline');
       await t.p.type('x');
       await t.p.waitFor(/Declined/, 10_000);
       await sleep(500);

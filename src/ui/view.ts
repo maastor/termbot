@@ -11,18 +11,18 @@ import { shortWhen, SPINNER, SPINNER_ASCII, startOfDay } from './format.js';
 import { formatContextMeter } from './context-meter.js';
 import { runLabel } from '../state/runsettings.js';
 import { HIT_Z } from './hits.js';
-import { BOTS_PAD, botsLayout, effectiveBotScroll, layout, MIN_COLS, MIN_ROWS, ROW_H, type Layout } from './layout.js';
+import { BOTS_PAD, botsLayout, effectiveBotScroll, layout, MIN_ATTACH_WIDTH, MIN_COLS, MIN_ROWS, ROW_H, type Layout } from './layout.js';
 import { drawAutocompletePopup, drawOverlay } from './overlays.js';
 import { computePopupRect, wrapStyledInput } from '../state/composer.js';
 import { activeComposerPopup } from '../state/update.js';
 import { drawPanel } from './panels.js';
 import { isPaused } from '../state/usage.js';
-import { pendingSecretForOpen } from '../state/secrets.js';
+import { displayedCard, focusedCard, previewCard } from '../state/pending.js';
 import { peerLabel } from '../state/botmsg.js';
 import { kindsText, policyLine } from '../state/approvals.js';
 import { CARD_H, drawTakeoverCard, drawViewer } from './browser.js';
-import { takeoverForOpen } from '../state/takeover.js';
-import { buildTranscript, prependTranscript, visible, type Transcript } from './transcript.js';
+import { security } from '../browser/protocol.js';
+import { buildTranscript, messageRevision, prependTranscript, visible, type Transcript } from './transcript.js';
 import { clipLine, lineWidth, wrap } from './wrap.js';
 import type { Theme } from './theme.js';
 
@@ -32,16 +32,12 @@ const C = (c: string) => c || undefined;
 
 export function keyCtx(m: Model): KeyCtx {
   if (m.view !== 'chat' && m.focus !== 'bots') return 'panel';
-  if (m.focus === 'input' && pendingForOpen(m)) return 'approval';
-  if (m.focus === 'input' && pendingSecretForOpen(m)) return 'secret';
-  if (m.focus === 'input' && takeoverForOpen(m)) return 'takeover';
-  return m.focus;
+  return focusedCard(m)?.kind ?? m.focus;
 }
 
 export function pendingForOpen(m: Model): Approval | null {
-  if (!m.openId || m.view !== 'chat') return null;
-  const th = activeThread(m) ?? thread(m.openId);
-  return m.approvals.find((a) => a.agentId === m.openId && (a.threadId === th || a.parentThreadId === th) && !m.dismissedApprovals.has(a.id)) ?? null;
+  const card = displayedCard(m);
+  return card?.kind === 'approval' ? card.request : null;
 }
 
 export const unreadOf = (m: Model, id: string) => (m.unread[id] ?? 0) + (m.agentUnread[id] ?? 0);
@@ -67,10 +63,8 @@ export function chatGeom(m: Model, r: Rect): ChatGeom {
   const il = inputLayout(m, r.w - 2, agent);
   const maxInput = Math.max(1, Math.min(8, Math.floor(r.h / 4)));
   const shown = Math.min(maxInput, il.lines.length);
-  const pending = pendingForOpen(m);
-  const secret = !pending && pendingSecretForOpen(m);
-  const takeover = !pending && !secret && takeoverForOpen(m);
-  const ih = pending || secret ? 4 : takeover ? CARD_H : shown + 2;
+  const card = displayedCard(m);
+  const ih = card?.kind === 'takeover' ? CARD_H : card ? 4 : shown + 2;
   const input = { x: r.x + 1, y: r.y + r.h - ih, w: r.w - 2, h: ih };
   const thId = activeThread(m);
   const hasStrip = m.features.parallelTasks && !!thId && tasksForThread(m, thId).length > 0 && r.h >= 12;
@@ -81,7 +75,7 @@ export function chatGeom(m: Model, r: Rect): ChatGeom {
   // scroll the composer so the cursor stays visible
   const start = Math.max(0, Math.min(il.lines.length - shown, il.cursor.y - shown + 1));
   const lines = il.lines.slice(start, start + shown);
-  const inputCursor = m.focus === 'input' && !pending && !takeover ? { x: input.x + 2 + il.cursor.x, y: input.y + 1 + il.cursor.y - start } : null;
+  const inputCursor = m.focus === 'input' && !card ? { x: input.x + 2 + il.cursor.x, y: input.y + 1 + il.cursor.y - start } : null;
   return { header, tabs, taskStrip, body, input, bigAvatar, inputLines: lines, inputCursor };
 }
 
@@ -90,78 +84,31 @@ export function transcriptOf(m: Model, agentId: string, w: number): Transcript {
   const thId = activeThread(m, agentId) ?? thread(agentId);
   const th = m.threads[thId];
   const messages = th?.messages ?? [];
-  // Whole-transcript memo. Building is O(messages) even with every message cached, and a frame may ask
-  // several times (render, scroll reconcile, block selection), so 10k-message chats would cost ~0.5 s a
-  // frame. The signature is a cheap pass over what can change a rendered message.
+  // A page prepend only needs to render the prefix if every revision in the old tail still matches.
   const hasRoutes = Object.keys(m.routes).length > 0;
-  const msgHash = hashMessages(messages, 0, messages.length, m.routes, hasRoutes);
-  const envSig = envSignature(m, thId, w);
-  const sig = `${msgHash}|${messages.length}|${envSig}`;
+  const revision = (x: Message) => messageRevision(x, hasRoutes ? m.routes[x.id] : undefined);
+  const expanded = m.chat[thId]?.expanded ?? {};
+  const envSig = JSON.stringify([w, m.theme.name, ascii(m), spriteMode(m), m.running.has(thId), startOfDay(m.now),
+    expanded, m.agentMessages, m.agents.map(a => [a.id, a.name, a.avatar, a.color])]);
   const hit = memo.get(thId);
-  if (hit && hit.sig === sig && (!hit.tr.live || hit.frame === m.frame)) return hit.tr;
+  const delta = messages.length - (hit?.revisions.length ?? 0);
+  const sameTail = hit && delta >= 0 && hit.envSig === envSig && (!hit.tr.live || hit.frame === m.frame)
+    && hit.revisions.every((rev, i) => rev === revision(messages[delta + i]));
+  if (sameTail && !delta) return hit.tr;
   const opts = {
-    theme: m.theme, width: w, agent, agentsById: new Map(m.agents.map((a) => [a.id, a])), sentBy: new Map(m.agentMessages.filter((r) => r.senderMessageId).map((r) => [r.senderMessageId!, r])), routes: m.routes, expanded: m.chat[thId]?.expanded ?? {},
+    theme: m.theme, width: w, agent, agentsById: new Map(m.agents.map((a) => [a.id, a])), sentBy: new Map(m.agentMessages.filter((r) => r.senderMessageId).map((r) => [r.senderMessageId!, r])), routes: m.routes, expanded,
     running: m.running.has(thId), frame: m.frame, now: m.now, ascii: ascii(m), spriteMode: spriteMode(m),
   };
-  let tr: Transcript | null = null;
-  if (hit && !hit.tr.live && hit.envSig === envSig && hit.firstVis && messages !== hit.messages && messages.length > hit.messages.length && hit.messages.length > 0) {
-    const delta = messages.length - hit.messages.length;
-    if (messages[delta] === hit.messages[0] && messages[messages.length - 1] === hit.messages[hit.messages.length - 1]) {
-      let sameSuffix = true;
-      for (let i = 1; i < hit.messages.length - 1; i++) {
-        if (messages[delta + i] !== hit.messages[i]) { sameSuffix = false; break; }
-      }
-      if (sameSuffix && hashMessages(messages, delta, messages.length, m.routes, hasRoutes) === hit.msgHash) {
-        tr = prependTranscript(messages.slice(0, delta), hit.tr, hit.firstVis, opts, true);
-      }
-    }
-  }
-  if (!tr) tr = buildTranscript(messages, opts);
+  const older = sameTail && !hit.tr.live && hit.firstVis ? messages.slice(0, delta) : null;
+  const tr = (older && hit?.firstVis && prependTranscript(older, hit.tr, hit.firstVis, opts, true)) || buildTranscript(messages, opts);
+  const revisions = older && hit ? older.map(revision).concat(hit.revisions) : messages.map(revision);
   const firstVis = messages.find(visible) ?? null;
-  memo.set(thId, { sig, envSig, msgHash, messages, firstVis, frame: m.frame, tr });
+  memo.set(thId, { envSig, revisions, firstVis, frame: m.frame, tr });
   if (memo.size > 50) memo.delete(memo.keys().next().value!);
   return tr;
 }
 
-const memo = new Map<string, { sig: string; envSig: string; msgHash: number; messages: Message[]; firstVis: Message | null; frame: number; tr: Transcript }>();
-
-function hashMessages(messages: Message[], start: number, end: number, routes: Model['routes'], hasRoutes: boolean): number {
-  let h = 0;
-  const mix = (n: number) => { h = (Math.imul(h, 31) + n) | 0; };
-  const str = (s: string) => { for (let i = 0; i < s.length; i++) mix(s.charCodeAt(i)); };
-  for (let i = start; i < end; i++) {
-    const x = messages[i];
-    str(x.id); mix(x.content.length); mix(x.createdAt % 1_000_003);
-    const meta = x.meta;
-    if (meta) {
-      if (meta.streaming) mix(1);
-      if (meta.status) str(String(meta.status));
-      if (meta.text) mix(String(meta.text).length);
-      if (meta.route) { str(String(meta.route.action ?? '')); mix(Number(meta.route.taskNumber ?? 0)); }
-      if (meta.replyTo) { str(String(meta.replyTo.messageId ?? '')); mix(Number(meta.replyTo.taskNumber ?? 0)); }
-    }
-    if (hasRoutes) {
-      const rt = routes[x.id];
-      if (rt) { str(String(rt.action ?? '')); mix(Number(rt.taskNumber ?? 0)); }
-    }
-  }
-  return h;
-}
-
-function envSignature(m: Model, thId: string, w: number): string {
-  let h = 0;
-  const mix = (n: number) => { h = (Math.imul(h, 31) + n) | 0; };
-  const str = (s: string) => { for (let i = 0; i < s.length; i++) mix(s.charCodeAt(i)); };
-  for (let i = 0; i < m.agentMessages.length; i++) {
-    const r = m.agentMessages[i];
-    str(r.id); str(r.status); mix(r.updatedAt % 1_000_003);
-  }
-  const ex = m.chat[thId]?.expanded;
-  if (ex) for (const k of Object.keys(ex)) if (ex[k]) str(k);
-  let nameLen = 0;
-  for (let i = 0; i < m.agents.length; i++) nameLen += m.agents[i].name.length;
-  return `${h}|${w}|${m.theme.name}|${ascii(m)}|${spriteMode(m)}|${m.running.has(thId)}|${startOfDay(m.now)}|${m.agents.length}|${nameLen}`;
-}
+const memo = new Map<string, { envSig: string; revisions: ReturnType<typeof messageRevision>[]; firstVis: Message | null; frame: number; tr: Transcript }>();
 
 // ---- the whole screen --------------------------------------------------------------------------------
 export function view(m: Model): Frame {
@@ -182,9 +129,9 @@ export function view(m: Model): Frame {
     else if (m.view === 'chat') drawChat(f, m, L.right);
     else drawPanel(f, m, L.right, chatHeaderH(L.right));
   }
-  if (L.attach && L.attachRule !== null) {
+  if (L.attach && L.attachRule !== null && L.right) {
     for (let y = L.frame.y + 1; y < L.footer.y; y++) f.text(L.attachRule, y, ascii(m) ? '|' : '│', { fg: C(t.rule) });
-    drawAttach(f, m, L.attach);
+    drawAttach(f, m, L.attach, L.right.w - 4);
   }
   drawFooter(f, m, L);
   drawOverlays(f, m);
@@ -193,15 +140,25 @@ export function view(m: Model): Frame {
 
 const chatHeaderH = (r: Rect) => (r.h >= 30 && r.w >= 40 ? 7 : 3);
 
+export function fileScrollMax(m: Model): number {
+  const r = layout(m).right;
+  const file = m.panels.files;
+  if (!r || file?.type !== 'file') return 0;
+  const text = (file.notice ? `${file.notice}\n` : '') + file.content;
+  const rows = r.h - chatHeaderH(r) - 4; // tabs, gap, title, gap
+  return Math.max(0, wrap([{ text }], r.w - 4).length - rows);
+}
+
 function drawOverlays(f: Frame, m: Model) {
   for (let i = 0; i < m.overlays.length; i++) drawOverlay(f, m, m.overlays[i], i === m.overlays.length - 1);
   if (m.toast && m.now - m.toast.at < 4000) {
     const t = m.theme;
     const color = m.toast.kind === 'error' ? t.err : m.toast.kind === 'ok' ? t.ok : t.accent;
     const icon = m.toast.kind === 'error' ? (ascii(m) ? '!' : '✕') : m.toast.kind === 'ok' ? (ascii(m) ? '*' : '✓') : (ascii(m) ? 'i' : '●');
-    const text = truncate(m.toast.text, Math.max(10, m.cols - 12));
+    const right = m.browser ? 22 : 2;
+    const text = truncate(m.toast.text, Math.max(10, m.cols - right - 10));
     const w = width(text) + 6;
-    const x = Math.max(1, m.cols - w - 2), y = 0;
+    const x = Math.max(1, m.cols - w - right), y = 0;
     const st: Style = { bg: C(t.raised), fg: C(t.strong) };
     f.fill({ x, y, w, h: 1 }, st);
     f.line(x, y, [{ text: ` ${icon} `, style: { ...st, fg: C(color), bold: true } }, { text, style: st }, { text: '  ', style: st }], w);
@@ -235,8 +192,6 @@ function drawBots(f: Frame, m: Model, r: Rect, L: Layout) {
   }
   const list = { x: inner.x, y: inner.y + 3, w: inner.w, h: r.h - 4 };
   const bl = botsLayout(m, list.w);
-  // keep the cursor visible
-  const cur = bl.entries.find((e) => e.id === m.botCursor);
   const scroll = effectiveBotScroll(bl, m.botScroll, list.h);
   const vis = (y: number) => y - scroll;
   if (bl.empty) {
@@ -277,7 +232,6 @@ function drawBots(f: Frame, m: Model, r: Rect, L: Layout) {
     const ty = Math.min(list.h - th, Math.round((scroll / maxS) * (list.h - th)));
     for (let i = 0; i < list.h; i++) f.text(r.x + r.w - 1, list.y + i, i >= ty && i < ty + th ? (ascii(m) ? '#' : '┃') : ' ', { fg: C(t.faint) });
   }
-  void cur;
 }
 
 function badges(m: Model, a: Agent): Line {
@@ -346,8 +300,8 @@ function drawRow(f: Frame, m: Model, a: Agent, r: Rect, clip: { top: number; bot
     f.line(r.x, y, sp[0], 6);
     const nm = truncate(a.name, Math.max(3, r.w - 8 - rw - width(star)));
     f.text(nameX, y, nm, nameSt);
-    if (star) f.text(nameX + width(nm), y, star, { fg: C(t.star) });
-    if (rw) f.line(r.x + r.w - rw, y, right, rw);
+    if (star) f.text(nameX + width(nm), y, star, { fg: C(focused ? t.selFg : t.star) });
+    if (rw) f.line(r.x + r.w - rw, y, focused ? right.map(s => ({ ...s, style: { ...s.style, fg: C(t.selFg) } })) : right, rw);
   });
   draw(1, (y) => {
     f.line(r.x, y, sp[1] ?? [], 6);
@@ -418,7 +372,16 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
   else if (activeTaskN > 0) sub.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} ${activeTaskN} task${activeTaskN > 1 ? 's' : ''} active · ${m.focus === 'input' ? '/tasks' : 't inspect'}`, style: { fg: C(t.running) }, hit: 'header-tasks' });
   const peer = m.features.messagingV2 ? peerLabel(m.peers[agent.id]) : null;
   if (peer && !running) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '*' : '●'} ${peer}`, style: { fg: C(t.accent2) } });
-  if (isPaused(m, agent.id)) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '||' : '⏸'} ${m.pause.all ? 'all bots paused' : 'paused'} · P resumes`, style: { fg: C(t.warn), bold: true } });
+  if (isPaused(m, agent.id)) {
+    const typing = m.focus === 'input';
+    const otherBot = m.botCursor !== agent.id;
+    const leaveInput = otherBot || activeComposerPopup(m) ? 'S-tab' : 'esc';
+    const action = m.pause.all ? `${typing ? `${leaveInput} · ` : ''}U then P`
+      : typing ? `${leaveInput} then P` : m.focus === 'bots' && otherBot ? 'tab then P' : 'P resumes';
+    const showAction = !focusedCard(m) && !m.filter.active;
+    const label = `${m.pause.all ? 'all bots ' : ''}paused${showAction ? ` · ${action}` : ''}`;
+    sub.unshift({ text: `${ascii(m) ? '||' : '⏸'} ${label}${sub.length ? '  ' : ''}`, style: { fg: C(t.warn), bold: true } });
+  }
   const pend = m.approvals.filter((a) => a.agentId === agent.id).length;
   if (pend) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '!' : '⚠'} ${pend} pending approval${pend > 1 ? 's' : ''}`, style: { fg: C(t.warn) }, hit: 'header-approvals' });
   if (m.features.takeover && m.takeovers.some((x) => x.agentId === agent.id)) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '||' : '⏸'} waiting for you in the browser`, style: { fg: C(t.warn), bold: true } });
@@ -536,15 +499,20 @@ function drawChat(f: Frame, m: Model, r: Rect) {
     if (inSel) f.text(g.body.x - 2, g.body.y + i, ascii(m) ? '>' : '▌', { fg: C(t.accent) });
     f.line(g.body.x, g.body.y + i, l, g.body.w);
   }
-  if (start === 0 && th?.hasMore) f.text(g.body.x, g.body.y, th.loadingOlder ? 'Loading older messages…' : '↑ older messages · g to load', { fg: C(t.faint), italic: true });
+  const cardActive = !!focusedCard(m);
+  if (start === 0 && th?.hasMore) {
+    const load = m.focus === 'input' ? 'pgup' : 'g';
+    const label = th.loadingOlder ? 'Loading older messages…' : cardActive || m.focus === 'bots' ? 'Older messages available' : `Older messages · ${load} to load`;
+    f.fill({ ...g.body, h: 1 }, { bg: C(t.bg) });
+    f.text(g.body.x, g.body.y, label, { fg: C(t.dim), italic: true }, g.body.w);
+  }
   if (scroll > 0) {
-    const below = Math.min(scroll, maxScroll);
-    const label = ` ${ascii(m) ? 'v' : '↓'} ${below} more line${below === 1 ? '' : 's'} · end to jump down `;
-    // Sits in the spacer row above the composer/task strip when there is one, so no transcript line is hidden.
+    const jump = m.focus === 'input' && m.input.cursor !== m.input.text.length ? '^end' : 'end';
+    const suffix = cardActive || m.focus === 'bots' ? '' : ` · ${jump} to jump down`;
+    const label = ` ${ascii(m) ? 'v' : '↓'} ${scroll} more line${scroll === 1 ? '' : 's'}${suffix} `;
     const topAnchor = g.taskStrip ? g.taskStrip.y : g.input.y;
-    const y = topAnchor - 1 > g.body.y + g.body.h - 1 ? topAnchor - 1 : g.body.y + g.body.h - 1;
-    f.fill({ x: g.body.x, y, w: g.body.w, h: 1 }, { bg: C(t.bg) });
-    f.text(g.body.x + Math.max(0, Math.floor((g.body.w - width(label)) / 2)), y, label, { fg: C(t.dim) });
+    const y = topAnchor > g.body.y + g.body.h ? topAnchor - 1 : m.rows - 1;
+    f.text(g.body.x + Math.max(0, Math.floor((g.body.w - width(label)) / 2)), y, label, { fg: C(t.dim) }, g.body.w);
   }
   if (g.taskStrip) drawTaskStrip(f, m, g.taskStrip, tasksForThread(m, thId));
   drawInput(f, m, g, agent);
@@ -628,13 +596,16 @@ export function drawTaskStrip(f: Frame, m: Model, r: Rect, tasks: ChatTask[]) {
 
 function drawInput(f: Frame, m: Model, g: ChatGeom, agent: Agent) {
   const t = m.theme;
-  const pending = pendingForOpen(m);
+  const card = displayedCard(m);
+  const active = !!focusedCard(m);
   const focused = m.focus === 'input';
-  if (pending) {
+  const review = focused ? '^p review · type to compose' : '^p review';
+  if (card?.kind === 'approval') {
+    const pending = card.request;
     const st = { fg: C(t.warn) };
     const lvl = policyLine(m, pending.agentId);
     const shortLvl = lvl ? lvl.replace(/\s*\(.*\)$/, '') : null;
-    const keys = m.features.approvalPolicy
+    const keys = !active ? review : m.features.approvalPolicy
       ? (pending.kinds?.length
         ? 'y once · n deny · esc later'
         : g.input.w < 68
@@ -671,30 +642,43 @@ function drawInput(f: Frame, m: Model, g: ChatGeom, agent: Agent) {
     f.text(g.input.x + 2, g.input.y + 2, truncate(why, g.input.w - 4), { fg: pending.kinds?.length || isOutsideEvent(pending) ? C(t.warn) : C(t.dim) });
     return;
   }
-  const sec = pendingSecretForOpen(m);
-  if (sec) {
+  if (card?.kind === 'secret') {
+    const sec = card.request;
     const st = { fg: C(t.warn) };
     const secCtx = cardContextParts({ chatTitle: sec.chatTitle, taskNumber: sec.taskNumber, taskTitle: sec.taskTitle, taskId: sec.taskId }, '');
     const secTitle = secCtx.length
       ? `${ascii(m) ? '*' : '🔑'} ${sec.agentName || 'A bot'} needs a secret · ${secCtx.join(' · ')}`
       : `${ascii(m) ? '*' : '🔑'} ${sec.agentName || 'A bot'} needs a secret`;
-    f.box(g.input, st, { ascii: ascii(m), title: [{ text: truncate(secTitle, Math.max(18, g.input.w - 6)), style: { fg: C(t.warn), bold: true } }], footerRight: [{ text: 'enter type it (masked) · x decline · esc later', style: { fg: C(t.dim) } }] });
+    const keys = active ? 'enter type it (masked) · x decline · esc later' : focused ? 'M-s focus · type to compose' : 'S type it (masked)';
+    f.box(g.input, st, { ascii: ascii(m), title: [{ text: truncate(secTitle, Math.max(18, g.input.w - 6)), style: { fg: C(t.warn), bold: true } }], footerRight: [{ text: keys, style: { fg: C(t.dim) } }] });
     f.text(g.input.x + 2, g.input.y + 1, truncate(`${sec.label || sec.name}${sec.origin ? ` · for ${sec.origin}` : ''}`, g.input.w - 4), { fg: C(t.strong), bold: true });
     const secVia = sec.via ? `via ${viaLabel(sec)} · ` : '';
     const secWhy = secVia + (sec.reason || 'The bot is paused until you answer. It only gets a reference, never the value.');
     f.text(g.input.x + 2, g.input.y + 2, truncate(secWhy, g.input.w - 4), { fg: isOutsideEvent(sec) ? C(t.warn) : C(t.dim) });
     return;
   }
-  const tk = takeoverForOpen(m);
-  if (tk) { drawTakeoverCard(f, m, g.input, tk); return; }
+  if (card?.kind === 'takeover') {
+    const tk = card.request;
+    if (active) return drawTakeoverCard(f, m, g.input, tk);
+    const lock = security(tk.url) === 'secure' ? (ascii(m) ? '[s]' : '🔒') : '!';
+    f.box(g.input, { fg: C(t.warn) }, { ascii: ascii(m), title: [{ text: 'Needs you in the browser' }], footerRight: [{ text: review }] });
+    f.text(g.input.x + 2, g.input.y + 1, truncate(tk.reason, g.input.w - 4), { fg: C(t.strong), bold: true });
+    f.text(g.input.x + 2, g.input.y + 2, truncate(`${lock} ${tk.url}`, g.input.w - 4), { fg: C(t.accent2) });
+    return;
+  }
   const border = focused ? t.accent : t.rule;
   const thId = activeThread(m, agent.id) ?? thread(agent.id);
   const running = m.running.has(thId);
-  const att = m.attachments.length ? [{ text: `${ascii(m) ? '+' : '📎'} ${m.attachments.length} image${m.attachments.length > 1 ? 's' : ''}`, style: { fg: C(t.accent2) } }] : undefined;
+  const failed = m.failedSends[thId]?.length;
+  const missing = (m.localDrafts?.requiredImages.get(thId) ?? 0) - m.attachments.length;
+  const att = missing > 0 ? [{ text: `Reattach ${missing} image${missing > 1 ? 's' : ''} (^x)`, style: { fg: C(t.warn) } }]
+    : m.attachments.length ? [{ text: `${ascii(m) ? '+' : '📎'} ${m.attachments.length} image${m.attachments.length > 1 ? 's' : ''}`, style: { fg: C(t.accent2) } }] : undefined;
   const runningLabel = m.features.parallelTasks ? 'replying · type anytime · ^c stop' : 'working · ^c stop';
+  const waiting = previewCard(m);
+  const hint = waiting?.kind === 'secret' ? (focused ? 'M-s secret' : 'S secret') : waiting ? '^p review' : '';
   f.box(g.input, { fg: C(border) }, {
     ascii: ascii(m),
-    footerRight: [{ text: 'enter send · ^j new line', style: { fg: C(t.dim) } }],
+    footerRight: [{ text: `${hint ? `${hint} · ` : ''}${failed ? `${failed} failed · ^k retry` : missing > 0 ? 'enter review · ^j new line' : 'enter send · ^j new line'}`, style: { fg: C(hint || failed ? t.warn : t.dim) } }],
     ...(att ? { title: att } : {}),
     ...(running ? { titleRight: [{ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} ${runningLabel}`, style: { fg: C(t.running) } }] } : {}),
   });
@@ -709,7 +693,7 @@ export function summaryOf(a: Approval): string {
 }
 
 // ---- attach pane -----------------------------------------------------------------------------------------
-function drawAttach(f: Frame, m: Model, r: Rect) {
+function drawAttach(f: Frame, m: Model, r: Rect, transcriptWidth: number) {
   const t = m.theme;
   const x = r.x + 2, w = r.w - 3;
   let y = r.y + 1;
@@ -720,12 +704,13 @@ function drawAttach(f: Frame, m: Model, r: Rect) {
   const thId = activeThread(m);
   const msgs = thId ? m.threads[thId]?.messages ?? [] : [];
   const cs = thId ? m.chat[thId] : undefined;
-  let tool = msgs.slice().reverse().find((x) => x.role === 'tool');
+  let tool = msgs.findLast(x => x.role === 'tool');
+  let selectedTool = false;
   if (agentId && cs?.sel != null) {
-    const tr = transcriptOf(m, agentId, Math.max(10, chatGeom(m, { ...r, w: 60 }).body.w));
+    const tr = transcriptOf(m, agentId, transcriptWidth);
     const b = tr.blocks[cs.sel];
-    const sm = b && msgs.find((x) => x.id === b.msgId && x.role === 'tool');
-    if (sm) tool = sm;
+    const sm = b?.kind === 'tool' && msgs.find((x) => x.id === b.msgId && x.role === 'tool');
+    if (sm) { tool = sm; selectedTool = true; }
   }
   const bottom = r.y + r.h - 1;
   const put = (l: Line) => { if (y < bottom) { f.line(x, y, l, w); y++; } };
@@ -737,7 +722,17 @@ function drawAttach(f: Frame, m: Model, r: Rect) {
     put([]);
     const out = (tool.content || '(no output yet)').split('\n');
     const tasksRoom = 8;
-    for (const o of out) { if (y >= bottom - tasksRoom) { put([{ text: `… ^o opens the full output`, style: { fg: C(t.faint) } }]); break; } for (const l of wrap([{ text: o || ' ', style: { fg: C(t.codeFg), bg: C(t.codeBg) } }], w)) { if (y >= bottom - tasksRoom) break; put(l); } }
+    output: for (const o of out) {
+      for (const l of wrap([{ text: o || ' ', style: { fg: C(t.codeFg), bg: C(t.codeBg) } }], w)) {
+        if (y >= bottom - tasksRoom) {
+          const hint = tool.meta?.fullOutput ? 'full output: 6 Files'
+            : m.focus === 'chat' && selectedTool ? '^o full output' : 'transcript: [ ] then ^o';
+          put([{ text: `… ${hint}`, style: { fg: C(t.dim) } }]);
+          break output;
+        }
+        put(l);
+      }
+    }
   }
   y = Math.max(y + 1, bottom - 7);
   put([{ text: 'Background tasks', style: { fg: C(t.strong), bold: true } }]);
@@ -762,20 +757,37 @@ function drawFooter(f: Frame, m: Model, L: Layout) {
   const badge = updateBadge(m);
   const badgeW = badge ? width(badge.text) : 0;
   const hintsW = badge && L.footer.w > badgeW + 12 ? L.footer.w - badgeW - 1 : L.footer.w;
-  const ctx = m.overlays.length ? null : keyCtx(m);
-  const items = ctx ? hints(ctx, m.view) : [{ key: 'esc', desc: 'close', action: 'escape' as const }];
+  const overlay = m.overlays.at(-1);
+  const ctx = overlay ? null : keyCtx(m);
+  const items = ctx ? hints(ctx, m.view)
+    : overlay?.kind === 'approvals' && overlay.selected?.kind === 'approval' ? [{ key: 'i', desc: 'inspect approval · enter focus · esc close', action: 'inspect-approval' as const }]
+    : [{ key: 'esc', desc: 'close', action: 'escape' as const }];
+  const canHelp = ctx === 'chat' || ctx === 'bots' || ctx === 'panel' || ctx === 'input';
+  if (ctx === 'input' && hintsW < 100) {
+    const code = items.findIndex(h => h.action === 'run-code');
+    if (code >= 0) items.push(...items.splice(code, 1));
+  }
+  if (ctx === 'chat' && hintsW < 100) {
+    const attach = items.findIndex(h => h.action === 'attach-pane');
+    if (attach >= 0) items.splice(2, 0, ...items.splice(attach, 1));
+  }
   const parts: Line = [];
   let w = 0;
   for (const h of items) {
+    if (h.action === 'chats' && !m.features.multipleChats) continue;
+    if (h.action === 'help' && !canHelp) continue;
+    if (h.action === 'attach-pane' && (!m.openId || m.view !== 'chat' || (!L.attach && (L.right?.w ?? 0) < MIN_ATTACH_WIDTH))) continue;
+    if (h.action === 'memory-type' && !m.features.identity) continue;
     const seg = `${h.key} ${h.desc}`;
     const sep = parts.length ? 3 : 0;
     const segW = width(seg);
     const add = sep + segW;
-    if (w + add > hintsW) break;
+    const reserve = canHelp && ctx !== 'input' && h.action !== 'help' ? width(' · ? help') : 0;
+    if (w + add + reserve > hintsW) continue;
     if (parts.length) parts.push({ text: ' · ', style: { fg: C(t.faint) } });
     const chipX = L.footer.x + w + sep;
     parts.push({ text: h.key, style: { fg: C(t.fg), bold: true } }, { text: ` ${h.desc}`, style: { fg: C(t.dim) } });
-    if (ctx && h.action !== 'approve' && h.action !== 'panel-cancel') f.hits.add({ x: chipX, y: L.footer.y, w: segW, h: 1 }, { kind: 'footer-hint', action: h.action }, HIT_Z.control);
+    if (ctx && !['approve', 'deny', 'secret-decline', 'takeover-done', 'takeover-cancel', 'panel-cancel'].includes(h.action)) f.hits.add({ x: chipX, y: L.footer.y, w: segW, h: 1 }, { kind: 'footer-hint', action: h.action }, HIT_Z.control);
     w += add;
   }
   f.line(L.footer.x, L.footer.y, parts, hintsW);
@@ -791,38 +803,32 @@ function connectionScreen(f: Frame, m: Model) {
   const ghost: Agent = { id: m.conn.state === 'incompatible' ? 'oops' : 'grok-bot-offline', name: '', title: '', description: '', systemPrompt: '', avatar: m.conn.state === 'connecting' || m.conn.state === 'discovering' || m.conn.state === 'starting' ? '🤖' : '👻', color: '#86a8ff', createdAt: 0 };
   const sp = avatarLines(ghost, t.bg || '#000000', spriteMode(m)).big;
   const w = Math.min(76, m.cols - 6);
-  const x = Math.floor((m.cols - w) / 2);
   let y = Math.max(1, Math.floor(m.rows / 2) - 10);
-  sp.forEach((l, i) => f.line(Math.floor(m.cols / 2) - 6, y + i, l, 12));
-  y += 8;
-  const say = (s: string, st: Style, center = true) => { for (const l of wrap([{ text: s, style: st }], w)) { f.line(center ? Math.floor((m.cols - lineWidth(l)) / 2) : x, y++, l, w); } };
+  if (m.rows >= 22) {
+    sp.forEach((l, i) => f.line(Math.floor(m.cols / 2) - 6, y + i, l, 12));
+    y += 8;
+  }
+  const say = (s: string, st: Style, limit = 2) => {
+    const lines = wrap([{ text: sanitizeInline(s), style: st }], w);
+    for (const l of lines.slice(0, limit)) f.line(Math.floor((m.cols - lineWidth(l)) / 2), y++, l, w);
+  };
   const busy = m.conn.state === 'connecting' || m.conn.state === 'discovering' || m.conn.state === 'starting';
   if (busy) {
     say(m.conn.state === 'discovering' ? 'Looking for Maestro on this computer…' : m.conn.state === 'starting' ? 'Starting Maestro…' : `Connecting to ${m.conn.url}…`, { fg: C(t.strong), bold: true });
     if (m.conn.state === 'starting') { y++; say('It keeps running in the background for the web UI. termbot server stop stops it.', { fg: C(t.dim) }); }
     return;
   }
-  if (m.conn.state === 'incompatible') {
-    say("This server can't be used", { fg: C(t.err), bold: true }); y++;
-    say(m.conn.error ?? '', { fg: C(t.fg) }); y++;
-    say('s change server · q quit', { fg: C(t.dim) });
-    return;
-  }
+  const incompatible = m.conn.state === 'incompatible';
   const secs = m.conn.nextRetryAt ? Math.max(0, Math.ceil((m.conn.nextRetryAt - m.now) / 1000)) : 0;
-  if (m.firstRun) {
-    say('Welcome to termBot', { fg: C(t.strong), bold: true }); y++;
-    say("This app is a client for Maestro, and it couldn't find one running on this computer.", { fg: C(t.fg) }); y++;
-    const steps = ['1. Start the server:  cd maestro && npm install && npm start', '2. It listens on http://127.0.0.1:7777 by default; this screen connects as soon as it is up.', `3. Running it elsewhere? Press s to enter its URL (saved to your config).`];
-    for (const s of steps) say(s, { fg: C(t.dim) }, false);
-    y++;
-  } else {
-    say(`Can't reach Maestro at ${m.conn.url}`, { fg: C(t.err), bold: true }); y++;
-    if (m.conn.error) say(m.conn.error, { fg: C(t.fg) });
-    y++;
-    say('Is the server running? Start it with `npm start` in Maestro.', { fg: C(t.dim) });
-    y++;
-  }
-  say(`${secs ? `Retrying in ${secs}s` : 'Retrying…'}   r retry now · s server URL · q quit`, { fg: C(t.accent) });
+  if (m.firstRun) say('Welcome to termBot', { fg: C(t.strong), bold: true });
+  say(incompatible ? "This server can't be used" : "Can't reach Maestro", { fg: C(t.err), bold: true });
+  if (m.conn.url) say(truncate(m.conn.url, w), { fg: C(t.fg) });
+  if (m.conn.error) say(m.conn.error, { fg: C(t.fg) }, 3);
+  y++;
+  say('Diagnostics: termbot doctor', { fg: C(t.strong) });
+  if (!incompatible) say('Bundled Maestro: termbot server logs', { fg: C(t.dim) });
+  if (m.conn.state === 'retrying' || secs) say(secs ? `Retrying in ${secs}s` : 'Retrying…', { fg: C(t.dim) });
+  say('r retry now · s server URL · q quit', { fg: C(t.accent) });
 }
 
 export type { Theme };

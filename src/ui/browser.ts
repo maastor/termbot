@@ -5,7 +5,7 @@ import { fit, security, type Placement, type Rect } from '../browser/protocol.js
 import { drawAscii, drawHalfBlocks, isImageGfx, scale, type Pixels } from '../browser/render.js';
 import type { Frame } from '../term/frame.js';
 import type { Line, Style } from '../term/style.js';
-import { truncate, width } from '../term/width.js';
+import { cursorWindow, truncate, width } from '../term/width.js';
 import type { Model } from '../state/model.js';
 import { ago } from './format.js';
 
@@ -30,10 +30,13 @@ export function viewerGeom(m: Model): ViewerGeom {
   return { status, urlBar, area, footer, image, placement: { rect: image, cellW: cell.w, cellH: cell.h } };
 }
 
-let memo: { seq: number; w: number; h: number; px: Pixels } | null = null;
-const scaledFor = (v: NonNullable<Model['browser']>, w: number, h: number) => {
-  if (!memo || memo.seq !== v.frameSeq || memo.w !== w || memo.h !== h) memo = { seq: v.frameSeq, w, h, px: scale(v.frame!, w, h) };
-  return memo.px;
+const scaledFrames = new WeakMap<Pixels, Pixels>();
+const scaledFor = (frame: Pixels, w: number, h: number) => {
+  const cached = scaledFrames.get(frame);
+  if (cached && cached.w === w && cached.h === h) return cached;
+  const scaled = scale(frame, w, h);
+  scaledFrames.set(frame, scaled);
+  return scaled;
 };
 
 export function drawViewer(f: Frame, m: Model) {
@@ -55,8 +58,9 @@ export function drawViewer(f: Frame, m: Model) {
     const st: Style = { bg: C(t.bg), fg: C(t.strong) };
     f.fill(g.urlBar, st);
     f.text(1, 1, 'Go to:', { ...st, fg: C(t.accent), bold: true });
-    f.text(8, 1, v.urlBar.text, st, m.cols - 10);
-    f.cursor = { x: 8 + width(v.urlBar.text.slice(0, v.urlBar.cursor)), y: 1 };
+    const line = cursorWindow(v.urlBar.text, v.urlBar.cursor, m.cols - 10);
+    f.text(8, 1, line.text, st, m.cols - 10);
+    f.cursor = { x: 8 + line.x, y: 1 };
   }
   // page
   if (!g.image || !v.frame) {
@@ -66,9 +70,9 @@ export function drawViewer(f: Frame, m: Model) {
     // The terminal draws the picture over these cells (src/browser/host.ts); keep them blank and stable.
     f.fill(g.image, { bg: C(t.bg) });
   } else if (v.gfx === 'ascii') {
-    drawAscii(f, g.image, scaledFor(v, g.image.w, g.image.h), m.caps.color !== 0);
+    drawAscii(f, g.image, scaledFor(v.frame, g.image.w, g.image.h), m.caps.color !== 0);
   } else {
-    const px = scaledFor(v, g.image.w, g.image.h * 2);
+    const px = scaledFor(v.frame, g.image.w, g.image.h * 2);
     drawHalfBlocks(f, g.image, px);
   }
   if (v.state === 'closed' && v.frame) f.text(1, g.footer.y - 1, ` ${v.error ?? 'closed'} `, { fg: C(t.err), bg: C(t.raised) });
@@ -80,10 +84,11 @@ export function drawViewer(f: Frame, m: Model) {
 
 export function footerKeys(m: Model): [string, string][] {
   const v = m.browser!;
+  if (v.state === 'closed') return [['q', 'close']];
   if (v.urlBar) return [['enter', 'go'], ['esc', 'cancel']];
   if (v.input === 'page') return [['^]', 'termBot keys'], ['', 'keys, mouse and paste go to the page']];
   const take = !!v.takeoverId;
-  if (v.mode === 'watch') return [['i', 'take over'], ['c', 'copy URL'], ['q', 'close']];
+  if (v.mode === 'watch') return [v.error ? ['', 'Read-only'] : ['i', 'request control'], ['c', take ? 'link/QR' : 'copy URL'], ['q', 'close']];
   return [['i', 'page'], ['^l', 'URL'], ['[', 'back'], ['r', 'reload'], ...(take ? [['d', 'done'], ['x', 'cancel'], ['c', 'link/QR']] as [string, string][] : [['w', 'give back']] as [string, string][]), ['q', 'close']];
 }
 

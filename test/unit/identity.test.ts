@@ -3,7 +3,7 @@ import { ApiError } from '../../src/api/client.js';
 import type { IdentityFile, IdentityView, Memory, Skill, Template } from '../../src/api/types.js';
 import { key, type Key } from '../../src/term/input.js';
 import { filteredCommands } from '../../src/state/commands.js';
-import { loadAll, update } from '../../src/state/update.js';
+import { loadAll, onEvent, update } from '../../src/state/update.js';
 import type { Model } from '../../src/state/model.js';
 import { view } from '../../src/ui/view.js';
 import { agent, fakeCtx, NOW, onlineModel, settle, type FakeCtx } from '../helpers/fixtures.js';
@@ -239,6 +239,68 @@ describe('memory: type badges and filters', () => {
     expect(t.calls('patchMemory')[2].args).toEqual(['m3', { agentId: null }]);
   });
 
+  it.each(['event first', 'response first'])('confirms a saved note even when it leaves the filter (%s)', async order => {
+    const write = Promise.withResolvers<Memory>();
+    let note = MEMORIES[0];
+    const t = setup({ memory: () => [note], patchMemory: () => write.promise });
+    await open(t, '4');
+    t.press('f', 'f', 't', 'up', 'enter');
+    expect(t.calls('patchMemory').map(c => c.args)).toEqual([['m1', { type: 'fact' }]]);
+    note = { ...note, type: 'fact' };
+    const changed = () => onEvent(t.m, { type: 'memory_changed' }, t.ctx);
+    if (order === 'event first') {
+      changed();
+      await Promise.resolve();
+      expect(t.screen()).toContain('Nothing matches this filter');
+      expect(t.m.toast).toBeNull();
+    }
+    write.resolve(note);
+    await settle(t.ctx);
+    expect(t.screen()).toContain('Now a fact.');
+    if (order === 'response first') {
+      changed();
+      await settle(t.ctx);
+    }
+    expect(t.screen()).toContain('Nothing matches this filter');
+    expect(t.screen()).toContain('Now a fact.');
+  });
+
+  it('does not treat a refresh as a successful write or let an old picker write again', async () => {
+    const write = Promise.withResolvers<void>();
+    const t = setup({ patchMemory: () => write.promise });
+    await open(t, '4');
+    t.press('s', 'down', 't');
+    expect(t.top().title).toBe('Memory type');
+    onEvent(t.m, { type: 'memory_changed' }, t.ctx);
+    await Promise.resolve();
+    t.press('down', 'enter');
+    expect(t.calls('patchMemory').map(c => c.args)).toEqual([['m1', { agentId: A.id }]]);
+    expect(t.m.toast?.text).toContain('Memory changed.');
+    write.reject(new Error('move refused'));
+    await settle(t.ctx);
+    expect(t.m.toast).toMatchObject({ kind: 'error', text: 'move refused' });
+  });
+
+  it.each(['bot', 'server', 'view', 'reopened', 'filter'])('ignores a late memory write after changing context: %s', async change => {
+    const write = Promise.withResolvers<void>();
+    const t = setup({ deleteMemory: () => write.promise });
+    await open(t, '4');
+    t.press('x', 'y');
+    expect(t.calls('deleteMemory').map(c => c.args)).toEqual([['m1']]);
+    onEvent(t.m, { type: 'memory_changed' }, t.ctx);
+    await Promise.resolve();
+    if (change === 'bot') t.m.openId = B.id;
+    if (change === 'server') t.m.conn.url = 'http://127.0.0.1:8888';
+    if (change === 'view') t.press('5');
+    if (change === 'reopened') t.press('5', '4');
+    if (change === 'filter') t.press('v');
+    const reads = t.calls('memory').length;
+    write.resolve();
+    await settle(t.ctx);
+    expect(t.m.toast).toBeNull();
+    expect(t.calls('memory')).toHaveLength(reads);
+  });
+
   it('adds a memory with a type, and rejects an unknown type', async () => {
     const t = setup();
     await open(t, '4');
@@ -292,6 +354,82 @@ describe('skills: this bot vs shared', () => {
     t.press('down', 'space');
     expect(t.calls('setSharedSkill')).toHaveLength(2);
     expect(t.m.toast?.text).toMatch(/always on/);
+  });
+
+  it.each(['event first', 'response first'])('confirms the shared skill toggle after HTTP success (%s)', async order => {
+    const write = Promise.withResolvers<void>();
+    let enabled = true;
+    const t = setup({ setSharedSkill: () => write.promise, botSkills: () => [{ ...SKILLS[0], enabled }] });
+    await open(t, '5');
+    t.press('space');
+    enabled = false;
+    const changed = () => onEvent(t.m, { type: 'skills_changed', agentId: A.id }, t.ctx);
+    if (order === 'event first') {
+      changed();
+      await Promise.resolve();
+      expect(t.m.panels.skills?.[0].enabled).toBe(false);
+      expect(t.m.toast).toBeNull();
+    }
+    write.resolve();
+    await settle(t.ctx);
+    expect(t.m.toast).toMatchObject({ kind: 'ok', text: 'code-review is off for this bot.' });
+    if (order === 'response first') {
+      changed();
+      await settle(t.ctx);
+    }
+    expect(t.screen()).toMatch(/code-review\s+shared · off/);
+    expect(t.screen()).toContain('code-review is off for this bot.');
+  });
+
+  it('confirms a shared skill deletion after the live list has removed it', async () => {
+    const write = Promise.withResolvers<void>();
+    let skills = SKILLS;
+    const t = setup({ deleteSkill: () => write.promise, botSkills: () => skills });
+    await open(t, '5');
+    t.press('x', 'y');
+    expect(t.calls('deleteSkill').map(c => c.args)).toEqual([['code-review']]);
+    skills = SKILLS.slice(1);
+    onEvent(t.m, { type: 'skills_changed' }, t.ctx);
+    await Promise.resolve();
+    expect(t.m.toast).toBeNull();
+    write.resolve();
+    await settle(t.ctx);
+    expect(t.screen()).not.toContain('code-review');
+    expect(t.screen()).toContain('Deleted.');
+  });
+
+  it('does not mistake a skills event for a successful write or keep a stale editor', async () => {
+    const write = Promise.withResolvers<void>();
+    const edit = Promise.withResolvers<string>();
+    const t = setup({ setSharedSkill: () => write.promise });
+    t.ctx.edit = () => edit.promise;
+    await open(t, '5');
+    t.press('space', 'e');
+    onEvent(t.m, { type: 'skills_changed', agentId: A.id }, t.ctx);
+    expect(t.m.toast).toBeNull();
+    write.reject(new Error('toggle rejected'));
+    edit.resolve('changed');
+    await settle(t.ctx);
+    expect(t.calls('saveSkill')).toEqual([]);
+    expect(t.m.toast).toMatchObject({ kind: 'error', text: 'toggle rejected' });
+  });
+
+  it.each(['bot', 'view', 'reopened', 'row'])('ignores a late toggle after changing context: %s', async change => {
+    const write = Promise.withResolvers<void>();
+    const t = setup({ setSharedSkill: () => write.promise });
+    await open(t, '5');
+    t.press('space');
+    onEvent(t.m, { type: 'skills_changed', agentId: A.id }, t.ctx);
+    await Promise.resolve();
+    if (change === 'bot') t.m.openId = B.id;
+    if (change === 'view') t.press('4');
+    if (change === 'reopened') t.press('4', '5');
+    if (change === 'row') t.press('down');
+    const snapshot = t.m.panels.snapshot;
+    write.resolve();
+    await settle(t.ctx);
+    expect(t.m.toast).toBeNull();
+    expect(t.m.panels.snapshot).toBe(snapshot);
   });
 
   it('x deletes the bot\'s own skill, and warns before deleting a shared one for everybody', async () => {

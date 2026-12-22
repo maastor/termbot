@@ -1,19 +1,23 @@
-import { graphemes } from '../term/width.js';
+import { clusterAt, graphemes, gwidth, sanitizeInline, TAB_SPACES, width } from '../term/width.js';
 
 /** A text buffer with a cursor (UTF-16 index). Pure functions; used by the composer and dialog fields. */
 export interface Editor { text: string; cursor: number }
 
 export const ed = (text = ''): Editor => ({ text, cursor: text.length });
 
-const prevG = (s: string, i: number) => { const gs = graphemes(s.slice(Math.max(0, i - 32), i)); return i - (gs[gs.length - 1]?.length ?? 1); };
-const nextG = (s: string, i: number) => i + (graphemes(s.slice(i))[0]?.length ?? 0);
+const prevG = (s: string, i: number) => clusterAt(s, i - 1)?.index ?? 0;
+const nextG = (s: string, i: number) => {
+  const g = clusterAt(s, i);
+  return g ? g.index + g.segment.length : s.length;
+};
 
 export function insert(e: Editor, t: string): Editor { return { text: e.text.slice(0, e.cursor) + t + e.text.slice(e.cursor), cursor: e.cursor + t.length }; }
 export function backspace(e: Editor): Editor { if (!e.cursor) return e; const p = prevG(e.text, e.cursor); return { text: e.text.slice(0, p) + e.text.slice(e.cursor), cursor: p }; }
 export function del(e: Editor): Editor { if (e.cursor >= e.text.length) return e; return { text: e.text.slice(0, e.cursor) + e.text.slice(nextG(e.text, e.cursor)), cursor: e.cursor }; }
 export function left(e: Editor): Editor { return e.cursor ? { ...e, cursor: prevG(e.text, e.cursor) } : e; }
 export function right(e: Editor): Editor { return e.cursor < e.text.length ? { ...e, cursor: nextG(e.text, e.cursor) } : e; }
-export function lineStart(e: Editor): Editor { return { ...e, cursor: e.text.lastIndexOf('\n', e.cursor - 1) + 1 }; }
+const startOfLine = (text: string, cursor: number) => cursor > 0 ? text.lastIndexOf('\n', cursor - 1) + 1 : 0;
+export function lineStart(e: Editor): Editor { return { ...e, cursor: startOfLine(e.text, e.cursor) }; }
 export function lineEnd(e: Editor): Editor { const i = e.text.indexOf('\n', e.cursor); return { ...e, cursor: i < 0 ? e.text.length : i }; }
 export function wordLeft(e: Editor): Editor { const m = /\S+\s*$/.exec(e.text.slice(0, e.cursor)); return { ...e, cursor: m ? m.index : 0 }; }
 export function wordRight(e: Editor): Editor { const m = /^\s*\S+/.exec(e.text.slice(e.cursor)); return { ...e, cursor: e.cursor + (m ? m[0].length : e.text.length - e.cursor) }; }
@@ -22,18 +26,20 @@ export function killToStart(e: Editor): Editor { const s = lineStart(e).cursor; 
 export function killToEnd(e: Editor): Editor { const end = lineEnd(e).cursor; const to = end === e.cursor && end < e.text.length ? end + 1 : end; return { text: e.text.slice(0, e.cursor) + e.text.slice(to), cursor: e.cursor }; }
 export const onFirstLine = (e: Editor) => !e.text.slice(0, e.cursor).includes('\n');
 export const onLastLine = (e: Editor) => !e.text.slice(e.cursor).includes('\n');
-/** Move up/down one logical line keeping the column; returns null at the edge (caller may use history). */
+/** Keep the display column, stopping before a wide glyph if the target falls inside it. */
 export function vertical(e: Editor, dir: -1 | 1): Editor | null {
   if (dir < 0 ? onFirstLine(e) : onLastLine(e)) return null;
-  const col = e.cursor - lineStart(e).cursor;
-  if (dir < 0) {
-    const thisStart = lineStart(e).cursor;
-    const prevStart = e.text.lastIndexOf('\n', thisStart - 2) + 1;
-    return { ...e, cursor: Math.min(prevStart + col, thisStart - 1) };
+  const start = startOfLine(e.text, e.cursor);
+  let remaining = width(sanitizeInline(e.text.slice(start, e.cursor)));
+  let cursor = dir < 0 ? startOfLine(e.text, start - 1) : e.text.indexOf('\n', e.cursor) + 1;
+  const end = dir < 0 ? start - 1 : e.text.indexOf('\n', cursor);
+  for (const g of graphemes(e.text.slice(cursor, end < 0 ? undefined : end))) {
+    const w = g === '\t' ? TAB_SPACES.length : gwidth(g);
+    if (w > remaining) break;
+    remaining -= w;
+    cursor += g.length;
   }
-  const nextStart = e.text.indexOf('\n', e.cursor) + 1;
-  const nextEnd = e.text.indexOf('\n', nextStart);
-  return { ...e, cursor: Math.min(nextStart + col, nextEnd < 0 ? e.text.length : nextEnd) };
+  return { ...e, cursor };
 }
 
 /** Apply a common editing key. Returns null when the key isn't an editing key. */

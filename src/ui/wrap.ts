@@ -1,5 +1,5 @@
 import type { Line, Span, Style } from '../term/style.js';
-import { graphemes, gwidth, width } from '../term/width.js';
+import { graphemes, gwidth, TAB_SPACES, width } from '../term/width.js';
 
 interface Piece { text: string; style?: Style; w: number; space: boolean }
 
@@ -40,31 +40,31 @@ function push(l: Line, text: string, style?: Style) {
 /**
  * Word-wrap styled text to `w` columns. `first`/`rest` are prefixes (e.g. bullets and their hanging
  * indent) whose widths are subtracted. Words longer than a line are broken by grapheme. Hard newlines
- * in span text start new lines.
+ * in span text start new lines and preserve their indentation.
  */
 export function wrap(line: Line, w: number, first: Line = [], rest: Line = first.length ? [{ text: ' '.repeat(lineWidth(first)) }] : []): Line[] {
   // Fast path: single-line content with no hard newlines and no leading/trailing spaces that already fits.
-  let hasNl = false;
+  let hasBreakOrTab = false;
   let totalW = 0;
   let firstCh = -1;
   let lastCh = -1;
   for (let i = 0; i < line.length; i++) {
     const t = line[i].text;
     if (!t) continue;
-    if (t.includes('\n')) { hasNl = true; break; }
+    if (t.includes('\n') || t.includes('\t')) { hasBreakOrTab = true; break; }
     if (firstCh === -1) firstCh = t.charCodeAt(0);
     lastCh = t.charCodeAt(t.length - 1);
     totalW += width(t);
   }
-  if (!hasNl && totalW > 0 && firstCh > 0x20 && firstCh < 0x7f && lastCh > 0x20 && lastCh < 0x7f) {
+  if (!hasBreakOrTab && totalW > 0 && firstCh > 0x20 && firstCh < 0x7f && lastCh > 0x20 && lastCh < 0x7f) {
     const avail0 = Math.max(1, w - lineWidth(first));
     if (totalW <= avail0) {
-      const merged: Line = [...first];
+      const merged: Line = [];
       for (let i = 0; i < line.length; i++) {
         const sp = line[i];
         if (sp.text) push(merged, sp.text, sp.style);
       }
-      return [merged];
+      return [first.length ? [...first, ...merged] : merged];
     }
   }
 
@@ -72,25 +72,29 @@ export function wrap(line: Line, w: number, first: Line = [], rest: Line = first
   // Split on hard newlines first.
   const paras: Line[] = [[]];
   for (const sp of line) {
-    const parts = sp.text.split('\n');
+    const parts = sp.text.replace(/\t/g, TAB_SPACES).split('\n');
     parts.forEach((p, i) => { if (i > 0) paras.push([]); if (p) paras[paras.length - 1].push({ text: p, style: sp.style }); });
   }
-  let isFirst = true;
+  let prefix = first;
   for (const para of paras) {
-    let cur: Line = [...(isFirst ? first : rest)];
-    let cw = lineWidth(cur);
-    let avail = Math.max(1, w - cw);
+    let cur: Line = [];
+    let avail = Math.max(1, w - lineWidth(prefix));
     let used = 0;
-    const newLine = () => { out.push(cur); isFirst = false; cur = [...rest]; cw = lineWidth(cur); avail = Math.max(1, w - cw); used = 0; };
+    let leading = true;
+    const newLine = () => {
+      out.push(prefix.length ? [...prefix, ...cur] : cur);
+      prefix = rest;
+      cur = []; avail = Math.max(1, w - lineWidth(rest)); used = 0;
+    };
     for (const p of pieces(para)) {
-      if (p.space) {
+      if (p.space && !leading) {
         if (used === 0) continue; // no leading spaces on wrapped lines
         if (used + p.w >= avail) { newLine(); continue; }
-        push(cur, p.text, p.style); used += p.w;
-        continue;
       }
+      const afterWord = !leading;
+      if (!p.space) leading = false;
       if (used + p.w <= avail) { push(cur, p.text, p.style); used += p.w; continue; }
-      if (p.w <= avail && used > 0) {
+      if (afterWord && p.w <= avail && used > 0) {
         // drop trailing space before wrapping
         const last = cur[cur.length - 1];
         if (last) last.text = last.text.replace(/\s+$/, '');
@@ -105,8 +109,7 @@ export function wrap(line: Line, w: number, first: Line = [], rest: Line = first
     }
     const last = cur[cur.length - 1];
     if (last) last.text = last.text.replace(/\s+$/, '');
-    out.push(cur);
-    isFirst = false;
+    newLine();
   }
   return out;
 }

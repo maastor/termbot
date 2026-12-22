@@ -16,18 +16,25 @@ function setup(o: { feature?: boolean; responses?: Record<string, unknown> } = {
   const ctx = fakeCtx(() => m, { answerSecret: { status: 'saved' }, ...(o.responses ?? {}) });
   const press = (...ids: string[]) => { for (const id of ids) update(m, { type: 'key', key: id.length === 1 ? printable(id) : key(id) }, ctx); };
   const type = (s: string) => { for (const ch of s) press(ch); };
-  return { m, ctx, press, type, screen: () => view(m).toText(), req: () => onEvent(m, { type: 'secret_request', request: REQ }, ctx) };
+  const req = () => onEvent(m, { type: 'secret_request', request: REQ }, ctx);
+  const focusRequest = () => { req(); press('alt+s'); };
+  return { m, ctx, press, type, screen: () => view(m).toText(), req, focusRequest };
 }
 
 describe('secret request card', () => {
   it('shows who asks, what for and where it is sent; rings once; value never mentioned', () => {
     const s = setup(); s.req();
     const t = s.screen();
-    expect(t).toContain('Ana needs a secret'); expect(t).toContain('GitHub token'); expect(t).toContain('https://api.github.com'); expect(t).toContain('x decline');
+    expect(t).toContain('Ana needs a secret'); expect(t).toContain('GitHub token'); expect(t).toContain('https://api.github.com'); expect(t).toContain('M-s focus');
+    s.press('x');
+    expect(s.m.input.text).toBe('x');
+    expect(s.ctx.calls).toHaveLength(0);
+    s.press('alt+s');
+    expect(s.screen()).toContain('x decline');
     expect(s.ctx.notified.at(-1)).toMatchObject({ title: 'Ana needs a secret', urgent: true });
   });
   it('types into a masked field: the screen shows dots, never the value; only the POST body carries it', async () => {
-    const s = setup(); s.req();
+    const s = setup(); s.focusRequest();
     s.press('enter');
     expect(s.m.overlays.at(-1)).toMatchObject({ kind: 'form' });
     s.type(VALUE);
@@ -43,7 +50,7 @@ describe('secret request card', () => {
     expect(s.screen()).not.toContain(VALUE);
   });
   it('an empty value is refused in the form; esc leaves it pending; S answers it later', async () => {
-    const s = setup(); s.req();
+    const s = setup(); s.focusRequest();
     s.press('enter', 'enter');
     expect((s.m.overlays.at(-1) as any).error).toMatch(/Type the value/);
     expect(s.ctx.calls.some((c) => c.name === 'answerSecret')).toBe(false);
@@ -57,18 +64,18 @@ describe('secret request card', () => {
     expect(s.m.overlays.at(-1)).toMatchObject({ kind: 'form' });
   });
   it('x declines with { decline: true }', async () => {
-    const s = setup(); s.req(); s.press('x'); await settle(s.ctx);
+    const s = setup(); s.focusRequest(); s.press('x'); await settle(s.ctx);
     expect(s.ctx.calls.find((c) => c.name === 'answerSecret')?.args).toEqual(['sr1', { decline: true }]);
     expect(s.m.secrets).toHaveLength(0);
   });
   it('answered elsewhere closes the prompt; a 409 is friendly; the failure keeps no value', async () => {
-    const s = setup(); s.req(); s.press('enter'); s.type(VALUE);
+    const s = setup(); s.focusRequest(); s.press('enter'); s.type(VALUE);
     onEvent(s.m, { type: 'secret_request_resolved', id: 'sr1', status: 'saved' }, s.ctx);
     expect(s.m.overlays).toHaveLength(0);
     expect(s.m.toast?.text).toMatch(/answered elsewhere/);
-    const f = setup({ responses: { answerSecret: new ApiError(409, 'x', 'gone') } }); f.req(); f.press('enter'); f.type(VALUE); f.press('enter'); await settle(f.ctx);
+    const f = setup({ responses: { answerSecret: new ApiError(409, 'x', 'gone') } }); f.focusRequest(); f.press('enter'); f.type(VALUE); f.press('enter'); await settle(f.ctx);
     expect(f.m.toast?.text).toMatch(/no longer waiting/);
-    const g = setup({ responses: { answerSecret: new ApiError(500, 'x', 'boom') } }); g.req(); g.press('enter'); g.type(VALUE); g.press('enter'); await settle(g.ctx);
+    const g = setup({ responses: { answerSecret: new ApiError(500, 'x', 'boom') } }); g.focusRequest(); g.press('enter'); g.type(VALUE); g.press('enter'); await settle(g.ctx);
     expect(g.m.toast?.text).toMatch(/Couldn't save the secret/);
     expect(JSON.stringify([g.m.toast, g.m.input.text])).not.toContain(VALUE);
   });

@@ -213,17 +213,16 @@ describe('Slice 4: Computers text-only overlay (M-5 masked secrets)', () => {
     s.press('enter'); await settle(s.ctx);
     expect((s.call('patchComputer')[0].args[1] as any).secrets).toBeUndefined();
 
-    // Test, lifecycle action, assign, delete
+    // SSH is externally managed, and assigned computers cannot be deleted.
     s.press('t'); await settle(s.ctx);
     expect(s.call('testComputer')[0].args).toEqual(['c1']);
     s.press('s');
     expect(s.top().kind).toBe('picker');
     s.press('enter'); await settle(s.ctx);
-    expect(s.call('computerAction')[0].args).toEqual(['c1', 'start']);
+    expect(s.call('computerAction')[0].args).toEqual(['c1', 'refresh']);
     s.press('d');
-    expect(s.top().kind).toBe('confirm');
-    s.press('y'); await settle(s.ctx);
-    expect(s.call('deleteComputer')[0].args).toEqual(['c1']);
+    expect(s.m.toast?.text).toMatch(/Move assigned bots/);
+    expect(s.call('deleteComputer')).toHaveLength(0);
   });
 
   it('preserves newlines in pasted multi-line PEM SSH key while staying masked', async () => {
@@ -252,6 +251,150 @@ describe('Slice 4: Computers text-only overlay (M-5 masked secrets)', () => {
     expect(formFrame).not.toContain('LINE2SECRET');
     s.press('enter'); await settle(s.ctx);
     expect((s.call('createComputer')[0].args[0] as any).secrets.sshKey).toBe(PEM_EXPECTED);
+  });
+
+  it('configures an existing Lume VM with custom port and a Cua server without confusing their lifecycle', async () => {
+    const vm = { ...COMP, backend: 'cua', config: { lumeVm: 'demo', serverPort: 9010 }, managesLifecycle: true };
+    const remote = { ...vm, id: 'c2', managesLifecycle: false, config: { url: 'https://example.invalid' } };
+    const s = setup({ computers: { ...RESP, computers: [vm, remote], assignments: {} }, createComputer: vm });
+    act(s.m, 'computers', s.ctx); await settle(s.ctx);
+    s.press('n', 'down', 'down', 'enter');
+    s.field(0, 'Lume');
+    s.press('enter');
+    expect(s.top().error).toContain('URL or existing Lume VM');
+    s.field(2, 'demo'); s.field(3, '9010');
+    s.press('enter'); await settle(s.ctx);
+    expect(s.call('createComputer')[0].args[0]).toMatchObject({ backend: 'cua', config: { url: '', lumeVm: 'demo', serverPort: 9010 } });
+    s.press('down', 's');
+    expect(s.top().items.map((i: any) => i.value)).toEqual(['start', 'stop', 'refresh']);
+    s.press('escape', 'down', 's');
+    expect(s.top().items.map((i: any) => i.value)).toEqual(['refresh']);
+    s.press('escape', 'e');
+    s.field(4, 'cloud-box'); s.field(5, 'masked-value'); s.top().idx = 5;
+    expect(s.screen()).not.toContain('masked-value');
+    s.press('enter'); await settle(s.ctx);
+    expect(s.call('patchComputer')[0].args[1]).toMatchObject({ config: { url: 'https://example.invalid', containerName: 'cloud-box' }, secrets: { cuaApiKey: 'masked-value' } });
+  });
+
+  it('supports Podman, and requires y before wiping a managed container', async () => {
+    const c = { ...COMP, backend: 'docker', config: { cli: 'podman' } };
+    const s = setup({ computers: { ...RESP, computers: [c], assignments: {} }, createComputer: c, computerAction: { status: { state: 'missing' } } });
+    act(s.m, 'computers', s.ctx); await settle(s.ctx);
+    s.press('n', 'enter');
+    s.field(0, 'Podman'); s.field(2, 'podman'); s.press('enter'); await settle(s.ctx);
+    expect(s.call('createComputer')[0].args[0]).toMatchObject({ backend: 'docker', config: { cli: 'podman', network: 'none' } });
+    s.press('down', 's', 'down', 'down', 'enter');
+    expect(s.top().danger).toBe(true);
+    expect(s.screen()).toMatch(/volume/);
+    s.press('enter');
+    expect(s.call('computerAction')).toHaveLength(0);
+    s.press('y'); await settle(s.ctx);
+    expect(s.call('computerAction')[0].args).toEqual(['c1', 'reset']);
+  });
+
+  const BOX = { ...COMP, name: 'Guest', backend: 'apple-container', updatedAt: 42, status: { state: 'missing' }, config: {} };
+
+  it('shows unassigned, disabled and unreadable targets distinctly, including older server responses', async () => {
+    const s = setup({ computers: { ...RESP, computers: [] }, agentsComputers: {} });
+    act(s.m, 'assign-computer', s.ctx); await settle(s.ctx);
+    expect(s.screen()).toContain('No computers yet');
+    expect(s.screen()).toContain('This machine');
+    s.press('enter');
+    expect(s.call('assignComputer')).toHaveLength(0);
+    const failed = setup({ computers: RESP, agentsComputers: new Error('disconnected') });
+    act(failed.m, 'computers', failed.ctx); await settle(failed.ctx);
+    expect(failed.screen()).toContain('target unknown');
+    expect(failed.screen()).not.toContain('Maestro host');
+    failed.press('a'); await settle(failed.ctx);
+    expect(failed.top().kind).toBe('admin');
+    expect(failed.m.toast?.text).toContain('disconnected');
+    const off = setup({ computers: { ...RESP, enabled: false, assignments: {} } });
+    act(off.m, 'assign-computer', off.ctx); await settle(off.ctx);
+    expect(off.screen()).toContain('Computers disabled');
+    off.press('down', 'enter', 'y');
+    expect(off.call('assignComputer')).toHaveLength(0);
+  });
+
+  it('confirms the open bot, reads back its exact target, then returns only that bot to the host while disabled', async () => {
+    const other = agent('Bea');
+    const assigns: Record<string, string> = { [other.id]: BOX.id };
+    let enabled = true;
+    const s = setup({
+      computers: () => ({ ...RESP, enabled, computers: [{ ...BOX, shared: true, agents: Object.keys(assigns) }], assignments: { ...assigns } }),
+      assignComputer: (agentId: string, computerId: string | null) => {
+        if (computerId) assigns[agentId] = computerId; else delete assigns[agentId];
+        return { agentId, computerId };
+      },
+    });
+    s.m.agents.push(other);
+    s.m.botCursor = other.id;
+    act(s.m, 'computers', s.ctx); await settle(s.ctx);
+    s.press('a'); await settle(s.ctx);
+    expect(s.screen()).toContain('Assign computer to Ana');
+    expect(s.screen()).toContain('Apple container');
+    s.press('down', 'enter');
+    expect(s.screen()).toContain('Coding CLIs');
+    expect(s.screen()).toContain('Other bots can see files');
+    s.press('n');
+    expect(s.call('assignComputer')).toHaveLength(0);
+    s.press('a'); await settle(s.ctx);
+    s.press('down', 'enter', 'y'); await settle(s.ctx);
+    expect(s.call('assignComputer')[0].args).toEqual([A.id, BOX.id, null, 42]);
+    expect(s.m.toast).toMatchObject({ kind: 'ok', text: expect.stringContaining('Ana → Guest') });
+    expect(s.screen()).toContain('Ana: Guest');
+    enabled = false;
+    s.press('a'); await settle(s.ctx);
+    expect(s.screen()).toContain('blocked');
+    s.press('home', 'enter', 'y'); await settle(s.ctx);
+    expect(s.call('assignComputer')[1].args).toEqual([A.id, null, BOX.id, undefined]);
+    expect(s.m.toast?.text).toContain('This machine');
+    expect(assigns).toEqual({ [other.id]: BOX.id });
+  });
+
+  it('does not save after a bot switch, disconnect, stale target, or concurrent change', async () => {
+    const other = agent('Bea');
+    for (const change of ['switch', 'disconnect', 'edit', 'reassigned']) {
+      const res = { ...RESP, computers: [{ ...BOX }], assignments: {} as Record<string, string> };
+      const s = setup({ computers: res });
+      s.m.agents.push(other);
+      act(s.m, 'assign-computer', s.ctx); await settle(s.ctx);
+      s.press('down', 'enter');
+      expect(s.top().kind).toBe('confirm');
+      if (change === 'switch') s.m.openId = other.id;
+      if (change === 'disconnect') s.m.conn.state = 'offline';
+      if (change === 'edit') res.computers = [{ ...BOX, updatedAt: 43 }];
+      if (change === 'reassigned') res.assignments[A.id] = 'new-id';
+      s.press('y'); await settle(s.ctx);
+      expect(s.call('assignComputer')).toHaveLength(0);
+      expect(s.m.toast?.kind).toBe('error');
+    }
+  });
+
+  it('reads a legacy assignment map before and after a host return and reports a failed readback', async () => {
+    let saved = false;
+    const s = setup({
+      computers: { ...RESP, enabled: false, computers: [BOX] },
+      agentsComputers: () => saved ? new Error('Connection lost') : { [A.id]: BOX.id },
+      assignComputer: (agentId: string, computerId: null) => { saved = true; return { agentId, computerId }; },
+    });
+    act(s.m, 'assign-computer', s.ctx); await settle(s.ctx);
+    expect(s.screen()).toContain('old server');
+    s.press('home', 'enter', 'y'); await settle(s.ctx);
+    expect(s.call('assignComputer')[0].args).toEqual([A.id, null]);
+    expect(s.m.toast).toMatchObject({ kind: 'error', text: expect.stringContaining('Connection lost') });
+  });
+
+  it('does not allow taken or unavailable targets or claim success from a mismatched write or readback', async () => {
+    const s = setup({ computers: { ...RESP, assignments: { other: BOX.id }, computers: [BOX, { ...BOX, id: 'err', status: { state: 'unavailable' } }] } });
+    act(s.m, 'assign-computer', s.ctx); await settle(s.ctx);
+    s.press('down', 'enter', 'down', 'enter');
+    expect(s.call('assignComputer')).toHaveLength(0);
+    for (const agentId of [A.id, 'other']) {
+      const t = setup({ computers: { ...RESP, computers: [BOX], assignments: {} }, assignComputer: { agentId, computerId: BOX.id } });
+      act(t.m, 'assign-computer', t.ctx); await settle(t.ctx);
+      t.press('down', 'enter', 'y'); await settle(t.ctx);
+      expect(t.m.toast).toMatchObject({ kind: 'error', text: expect.stringContaining('Could not verify') });
+    }
   });
 });
 

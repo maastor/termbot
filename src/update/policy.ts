@@ -2,8 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AutoUpdateMode, Config } from '../config.js';
 import { envVar } from '../env.js';
+import { rootDir } from '../server.js';
 import { compareVersions, isChannel, parseVersion, type Channel, type Release } from './core.js';
-import { readInstallRecord } from './service.js';
+import { readInstallRecord } from './install.js';
 
 export type InstallKind = 'binary' | 'source' | 'git';
 
@@ -34,6 +35,12 @@ function isTruthyFlag(val: string | undefined): boolean {
   return s !== '' && s !== '0' && s !== 'false' && s !== 'no' && s !== 'off';
 }
 
+function envMode(env: NodeJS.ProcessEnv): AutoUpdateMode | undefined {
+  const mode = env.TERMBOT_AUTO_UPDATE?.trim().toLowerCase();
+  if (mode === '0' || mode === 'false' || mode === 'off') return 'off';
+  return mode === 'apply' || mode === 'notify' ? mode : undefined;
+}
+
 function hasGitAncestor(startDir: string): boolean {
   let dir = path.resolve(startDir);
   for (let i = 0; i < 6; i++) {
@@ -47,7 +54,7 @@ function hasGitAncestor(startDir: string): boolean {
 
 /**
  * Determine how this termBot installation was provisioned:
- * - 'binary': installed via install.sh / install.ps1 binary release (autoUpdate defaults to 'apply')
+ * - 'binary': installed via install.sh / install.ps1 binary release (apply is opt-in)
  * - 'git': running from a git checkout (autoUpdate defaults to 'off', never mutates checkout)
  * - 'source': npm/tarball source install (autoUpdate defaults to 'notify', never mutates source)
  */
@@ -72,8 +79,7 @@ export function resolveUpdatePolicy(input: UpdatePolicyInput): UpdatePolicy {
   const envChannel = env.TERMBOT_UPDATE_CHANNEL?.trim();
   const channel: Channel = isChannel(envChannel) ? envChannel : isChannel(config.updateChannel) ? config.updateChannel : 'stable';
 
-  const envAutoRaw = env.TERMBOT_AUTO_UPDATE?.trim().toLowerCase();
-  const envAutoOff = envAutoRaw === '0' || envAutoRaw === 'off' || envAutoRaw === 'false';
+  const envAutoMode = envMode(env);
 
   if (isTruthyFlag(env.CI)) {
     return { mode: 'off', channel, shouldCheck: false, shouldStage: false, shouldApply: false, disabledReason: 'CI' };
@@ -81,7 +87,7 @@ export function resolveUpdatePolicy(input: UpdatePolicyInput): UpdatePolicy {
   if (isTruthyFlag(envVar(env, 'NO_UPDATE_CHECK'))) {
     return { mode: 'off', channel, shouldCheck: false, shouldStage: false, shouldApply: false, disabledReason: 'TERMBOT_NO_UPDATE_CHECK' };
   }
-  if (envAutoOff) {
+  if (envAutoMode === 'off') {
     return { mode: 'off', channel, shouldCheck: false, shouldStage: false, shouldApply: false, disabledReason: 'TERMBOT_AUTO_UPDATE' };
   }
   if (cliFlags.noUpdateCheck === true) {
@@ -97,10 +103,7 @@ export function resolveUpdatePolicy(input: UpdatePolicyInput): UpdatePolicy {
     return { mode: 'off', channel, shouldCheck: false, shouldStage: false, shouldApply: false, disabledReason: 'config.autoUpdate=off' };
   }
 
-  const envAutoMode: AutoUpdateMode | undefined =
-    envAutoRaw === 'apply' || envAutoRaw === 'notify' ? envAutoRaw : undefined;
-  const defaultMode: AutoUpdateMode =
-    installKind === 'binary' ? 'apply' : installKind === 'git' ? 'off' : 'notify';
+  const defaultMode: AutoUpdateMode = installKind === 'git' ? 'off' : 'notify';
   const requestedMode: AutoUpdateMode = envAutoMode ?? config.autoUpdate ?? defaultMode;
 
   if (requestedMode === 'off') {
@@ -117,6 +120,32 @@ export function resolveUpdatePolicy(input: UpdatePolicyInput): UpdatePolicy {
     shouldStage: canMutate && effectiveMode === 'apply',
     shouldApply: canMutate && effectiveMode === 'apply',
   };
+}
+
+// Settings redraws on every frame. Read install.json once per config, not per frame.
+const installKinds = new WeakMap<Config, InstallKind>();
+const cycle: Record<AutoUpdateMode, AutoUpdateMode> = { apply: 'notify', notify: 'off', off: 'apply' };
+
+export function updateSettings(config: Config) {
+  const env = process.env;
+  let installKind = installKinds.get(config);
+  if (!installKind) {
+    installKind = detectInstallKind(rootDir(env));
+    installKinds.set(config, installKind);
+  }
+  const cliFlags = {
+    noAutoUpdate: process.argv.includes('--no-auto-update'),
+    noUpdateCheck: process.argv.includes('--no-update-check'),
+  };
+  const input = { env, config, installKind, cliFlags };
+  const policy = resolveUpdatePolicy(input);
+  const next = resolveUpdatePolicy({ ...input, config: { ...config, autoUpdate: cycle[policy.mode] } });
+  const modeLock = next.mode === policy.mode && policy.disabledReason
+    ? policy.disabledReason : envMode(env) ? 'TERMBOT_AUTO_UPDATE' : undefined;
+  const channelLock = isChannel(env.TERMBOT_UPDATE_CHANNEL?.trim()) ? 'TERMBOT_UPDATE_CHANNEL'
+    : cliFlags.noAutoUpdate || cliFlags.noUpdateCheck ? policy.disabledReason : undefined;
+  const nextChannel: Channel = policy.channel === 'latest' ? 'stable' : 'latest';
+  return { ...policy, nextMode: next.mode, nextChannel, modeLock, channelLock };
 }
 
 /**

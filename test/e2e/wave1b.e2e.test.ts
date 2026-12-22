@@ -1,7 +1,7 @@
 /**
  * Real-server PTY E2E for Phase 5 Wave 1B (`D-4` / `MT-41`):
  * - Shared Tables inspector (`T`) at 80x24 and 120x36 (rows, filter, confirm delete)
- * - Parallel Rooms overlay (`M`) with `^t` room tasks & `^k` stop
+ * - Parallel Rooms overlay (`M`) with `^t` room tasks & `^x` stop
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { KEYS, sleep, type Pty } from '../harness/pty.js';
@@ -86,8 +86,12 @@ run('e2e: phase5 wave 1b (parallel rooms task strip & shared tables)', () => {
     await p.keys('M');
     await p.waitFor('OpsRoom');
     await p.keys(KEYS.enter);
-    await p.waitFor('OpsRoom');
+    await p.waitFor('Message the group');
+    expect(p.screen()).toContain('OpsRoom');
+    expect(p.screen()).toContain('^x stop');
+    expect(p.screen()).toContain('^t tasks');
     await p.type('@all quick ping');
+    await p.waitFor('^k cut to end');
     await p.keys(KEYS.enter);
     await sleep(800);
     await p.keys(KEYS.ctrl('t'));

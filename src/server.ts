@@ -13,10 +13,17 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { negotiateCapabilities } from './api/capabilities.js';
+import { isMaestroHealth } from './discover.js';
 import { envVar } from './env.js';
+import { readInstallRecord, type InstallRecord } from './update/install.js';
+import { VERSION } from './version.js';
 
-export interface RunFile { pid: number; port: number; url: string; startedAt: number }
-export interface ServerStatus { installed: boolean; running: boolean; healthy: boolean; pid?: number; url?: string; dir: string; log: string }
+export interface RunFile { pid: number; port: number; url: string; startedAt: number; dataDir?: string }
+export interface ServerStatus {
+  installed: boolean; running: boolean; healthy: boolean; compatible: boolean;
+  pid?: number; port?: number; url?: string; dataDir?: string; dir: string; log: string;
+}
 
 export type ServerLaunch =
   | { kind: 'legacy-binary'; cmd: string; args: []; entry: string }
@@ -32,46 +39,36 @@ function isCompiled(): boolean {
   return Boolean((globalThis as Record<string, unknown>).__TERMBOT_MULTICALL__);
 }
 
-function safeAppRel(root: string): string {
-  try {
-    const rec = JSON.parse(fs.readFileSync(path.join(root, 'install.json'), 'utf8')) as { kind?: unknown; appDir?: unknown };
-    if (rec.kind !== 'binary') return '';
-    if (typeof rec.appDir === 'string' && rec.appDir.trim() && !rec.appDir.includes('..') && !path.isAbsolute(rec.appDir)) {
-      return rec.appDir.trim();
-    }
-    return 'app';
-  } catch {
-    return '';
-  }
-}
-
-function resolveMulticallBinary(root: string, ext: string): string | null {
-  if (isCompiled()) return process.execPath;
-  const appRel = safeAppRel(root);
-  if (!appRel) return null;
+function resolveMulticallBinary(root: string, ext: string, record: InstallRecord | null): string | null {
+  // The updater can still be executing the old Windows app after switching the launcher.
+  if (!record) return isCompiled() ? process.execPath : null;
+  if (record.kind !== 'binary') return null;
+  const appRel = record.appDir || 'app';
+  if (appRel.includes('..') || path.isAbsolute(appRel)) return null;
   const candidate = path.join(root, appRel, 'bin', `termbot${ext}`);
   return fs.existsSync(candidate) ? candidate : null;
 }
 
-function hasServerPackage(dir: string): boolean {
+export function serverPackage(dir: string) {
   const pkgPath = path.join(dir, 'package.json');
-  if (!fs.existsSync(pkgPath)) return false;
+  if (!fs.existsSync(pkgPath)) return null;
   try {
-    const raw = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { name?: unknown };
-    return raw?.name === 'maestro' || raw?.name === 'local-grokbot';
+    const raw = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { name?: unknown; version?: unknown; termbotMulticall?: unknown };
+    return raw?.name === 'maestro' || raw?.name === 'local-grokbot' ? raw : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
 export function serverPaths(env: NodeJS.ProcessEnv = process.env) {
   const root = rootDir(env);
+  const record = readInstallRecord(root);
   const ext = process.platform === 'win32' ? '.exe' : '';
   let dir = path.resolve(env.TERMBOT_BUNDLED_SERVER || path.join(root, 'server'));
 
-  if (!env.TERMBOT_BUNDLED_SERVER && isCompiled() && !hasServerPackage(dir)) {
+  if (!record && !env.TERMBOT_BUNDLED_SERVER && isCompiled() && !serverPackage(dir)) {
     const sibling = path.resolve(path.dirname(process.execPath), '..', 'server');
-    if (hasServerPackage(sibling)) dir = sibling;
+    if (serverPackage(sibling)) dir = sibling;
   }
 
   // Legacy release archives shipped a separate server/maestro[.exe] (or local-grokbot[.exe]).
@@ -80,14 +77,17 @@ export function serverPaths(env: NodeJS.ProcessEnv = process.env) {
     .find((f) => fs.existsSync(f));
   const nodeEntry = path.join(dir, 'dist', 'server', 'index.js');
   const pkgEntry = path.join(dir, 'package.json');
+  const pkg = serverPackage(dir);
 
   let launch: ServerLaunch;
-  if (legacyExe) {
+  if (record?.noServer) {
+    launch = { kind: 'none', cmd: '', args: [], entry: nodeEntry };
+  } else if (legacyExe && pkg?.termbotMulticall !== true) {
     launch = { kind: 'legacy-binary', cmd: legacyExe, args: [], entry: legacyExe };
   } else if (fs.existsSync(nodeEntry)) {
     launch = { kind: 'node', cmd: process.execPath, args: [nodeEntry], entry: nodeEntry };
-  } else if (hasServerPackage(dir)) {
-    const mcBin = resolveMulticallBinary(root, ext);
+  } else if (pkg) {
+    const mcBin = resolveMulticallBinary(root, ext, record);
     launch = mcBin
       ? { kind: 'multicall', cmd: mcBin, args: ['__maestro-server'], entry: pkgEntry }
       : { kind: 'none', cmd: '', args: [], entry: nodeEntry };
@@ -104,7 +104,7 @@ export function serverPaths(env: NodeJS.ProcessEnv = process.env) {
     exe,
     launch,
     entry: launch.entry,
-    data: path.join(root, 'data'),
+    data: env.TERMBOT_SERVER_DATA || path.join(root, 'data'),
     logs: path.join(root, 'logs'),
     log: path.join(root, 'logs', 'server.log'),
     run: path.join(root, 'run', 'server.json'),
@@ -125,11 +125,13 @@ export function readRun(env: NodeJS.ProcessEnv = process.env): RunFile | null {
   } catch { return null; }
 }
 
-async function healthy(url: string, timeoutMs = 1500): Promise<boolean> {
+async function health(url: string, timeoutMs = 1500) {
   try {
     const r = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(timeoutMs) });
-    return r.ok;
-  } catch { return false; }
+    const h = r.ok ? await r.json() : null;
+    // Maestro can return HTTP 200 while the database is down. Provider setup is optional.
+    return isMaestroHealth(h) && h.ok === true && h.checks?.database === 'ok' ? h : null;
+  } catch { return null; }
 }
 
 function portFree(port: number): Promise<boolean> {
@@ -151,7 +153,14 @@ export async function status(env: NodeJS.ProcessEnv = process.env): Promise<Serv
   const p = serverPaths(env);
   const r = readRun(env);
   const running = !!r && alive(r.pid);
-  return { installed: p.launch.kind !== 'none', running, healthy: running && !!r && (await healthy(r.url)), pid: running ? r!.pid : undefined, url: r?.url, dir: p.dir, log: p.log };
+  const h = running && r ? await health(r.url) : null;
+  const compat = h && negotiateCapabilities(h, readInstallRecord(p.root)?.version ?? VERSION);
+  return {
+    installed: p.launch.kind !== 'none', running, healthy: !!h,
+    compatible: compat?.kind === 'compatible' || compat?.kind === 'legacy-compatible',
+    pid: running ? r!.pid : undefined, url: r?.url, port: r?.port, dataDir: r?.dataDir ?? p.data,
+    dir: p.dir, log: p.log,
+  };
 }
 
 function rotate(file: string) {
@@ -163,7 +172,10 @@ export async function start(env: NodeJS.ProcessEnv = process.env, waitMs = 60_00
   const p = serverPaths(env);
   if (p.launch.kind === 'none') throw new Error(`No bundled server at ${p.dir}. Install it with the termBot installer, or start Maestro yourself.`);
   const cur = readRun(env);
-  if (cur && alive(cur.pid) && (await healthy(cur.url))) return cur.url;
+  if (cur && alive(cur.pid)) {
+    if (await health(cur.url)) return cur.url;
+    throw new Error(`The server is running but did not pass its health check. See ${p.log}`);
+  }
   const port = await pickPort(env);
   for (const d of [p.data, p.logs, path.dirname(p.run)]) fs.mkdirSync(d, { recursive: true });
   rotate(p.log);
@@ -175,7 +187,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env, waitMs = 60_00
       ...env,
       PORT: String(port),
       HOST: '127.0.0.1',
-      DATA_DIR: env.TERMBOT_SERVER_DATA || p.data,
+      DATA_DIR: p.data,
       MAESTRO_PACKAGE_ROOT: p.dir,
       NODE_ENV: 'production',
     },
@@ -185,18 +197,27 @@ export async function start(env: NodeJS.ProcessEnv = process.env, waitMs = 60_00
   });
   fs.closeSync(fd);
   const url = `http://127.0.0.1:${port}`;
-  const run: RunFile = { pid: child.pid!, port, url, startedAt: Date.now() };
-  fs.writeFileSync(p.run, JSON.stringify(run));
-  child.unref();
-  const t0 = Date.now();
   let exited: number | null = null;
+  let spawnError: Error | undefined;
+  child.once('error', (error) => { spawnError = error; });
   child.once('exit', (c) => { exited = c ?? -1; });
-  while (Date.now() - t0 < waitMs) {
-    if (exited !== null) throw new Error(`The server exited (code ${exited}). See ${p.log}`);
-    if (await healthy(url, 1000)) return url;
-    await new Promise((r) => setTimeout(r, 250));
+  if (!child.pid) throw new Error(`Could not launch ${p.launch.cmd}. See ${p.log}`);
+  const run: RunFile = { pid: child.pid, port, url, startedAt: Date.now(), dataDir: p.data };
+  child.unref();
+  try {
+    fs.writeFileSync(p.run, JSON.stringify(run));
+    while (Date.now() - run.startedAt < waitMs) {
+      if (spawnError) throw spawnError;
+      if (exited !== null) throw new Error(`The server exited (code ${exited}). See ${p.log}`);
+      if (await health(url, 1000) && alive(run.pid)) return url;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    throw new Error(`The server did not pass its health check within ${Math.round(waitMs / 1000)} s. See ${p.log}`);
+  } catch (e) {
+    if (readRun(env)?.pid === run.pid) await stop(env);
+    else child.kill();
+    throw e;
   }
-  throw new Error(`The server didn't answer within ${Math.round(waitMs / 1000)} s. See ${p.log}`);
 }
 
 export async function stop(env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
@@ -206,6 +227,8 @@ export async function stop(env: NodeJS.ProcessEnv = process.env): Promise<boolea
   try { process.kill(process.platform === 'win32' ? r.pid : -r.pid, 'SIGTERM'); } catch { try { process.kill(r.pid, 'SIGTERM'); } catch { /* gone */ } }
   for (let i = 0; i < 40 && alive(r.pid); i++) await new Promise((res) => setTimeout(res, 125));
   if (alive(r.pid)) { try { process.kill(r.pid, 'SIGKILL'); } catch { /* gone */ } }
+  for (let i = 0; i < 16 && alive(r.pid); i++) await new Promise((res) => setTimeout(res, 125));
+  if (alive(r.pid)) throw new Error(`Could not stop the server (pid ${r.pid}). See ${p.log}`);
   fs.rmSync(p.run, { force: true });
   return true;
 }

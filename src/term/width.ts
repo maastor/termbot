@@ -5,6 +5,10 @@ const cache = new Map<string, number>();
 const widthCache = new Map<string, number>();
 const graphemeCache = new Map<string, string[]>();
 
+export function clusterAt(text: string, index: number) {
+  return seg.segment(text).containing(index);
+}
+
 function isPrintableAscii(s: string): boolean {
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
@@ -64,6 +68,7 @@ export function width(s: string): number {
 
 const HAS_SANITIZE_CTRL = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
 const BIDI_CTRL = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+export const TAB_SPACES = '    ';
 
 /** Remove C0/C1 control characters, Unicode bidi overrides, and escape sequences: server text must never drive the terminal. */
 export function sanitize(s: string): string {
@@ -75,7 +80,7 @@ export function sanitize(s: string): string {
     .replace(/\x9d[^\x07\x9c]*(\x07|\x9c)?/g, '')
     .replace(/\x1b[PX^_][^\x1b]*(\x1b\\)?/g, '')
     .replace(/\x1b[@-Z\\-_]/g, '')
-    .replace(/\t/g, '    ')
+    .replace(/\t/g, TAB_SPACES)
     .replace(BIDI_CTRL, '')
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
 }
@@ -86,6 +91,21 @@ const HAS_CTRL = /[\x00-\x1f\x7f-\x9f\u061C\u200E\u200F\u202A-\u202E\u2066-\u206
 export function sanitizeInline(s: string): string {
   if (!HAS_CTRL.test(s)) return s;
   return sanitize(s).replace(/[\r\n]+/g, ' ');
+}
+
+/** Scroll one editable line by whole graphemes, leaving space for the cursor cell. */
+export function cursorWindow(text: string, cursor: number, columns: number) {
+  const before = sanitizeInline(text.slice(0, cursor));
+  let x = width(before);
+  let start = 0;
+  if (x > columns - 2) {
+    for (const g of graphemes(before)) {
+      start += g.length;
+      x -= gwidth(g);
+      if (x <= columns - 2) break;
+    }
+  }
+  return { text: before.slice(start) + sanitizeInline(text.slice(cursor)), x };
 }
 
 /** Truncate to `max` columns, adding an ellipsis when cut. */

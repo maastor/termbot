@@ -41,7 +41,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      - run: npm test -- --reporter=json --outputFile=unit.json
+      - run: node scripts/release/check-tests.mjs unit unit.json
       - name: CLI smoke test
         run: |
           node bin/termbot.js --version
@@ -67,7 +68,7 @@ jobs:
           ./install.ps1 -Source -From $tgz -NoServer
           $b = Join-Path $env:TERMBOT_ROOT 'bin\termbot.cmd'
           & $b --version; if ($LASTEXITCODE) { exit 1 }
-          & $b doctor
+          & $b doctor; if ($LASTEXITCODE) { exit 1 }
           $p = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not $p.Contains("$env:TERMBOT_ROOT\bin")) { throw 'not on PATH' }
           ./install.ps1 -Source -From $tgz -NoServer   # re-run = upgrade in place
           ./install.ps1 -Uninstall
@@ -77,7 +78,7 @@ jobs:
   server:
     name: integration + e2e (${{ matrix.os }}, node ${{ matrix.node }})
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -87,49 +88,88 @@ jobs:
     env:
       HAS_SERVER_TOKEN: ${{ secrets.SERVER_REPO_TOKEN != '' }}
     steps:
-      - name: Skip without SERVER_REPO_TOKEN
+      - name: Require server access for the requested server suites
         if: env.HAS_SERVER_TOKEN != 'true'
-        run: echo "::notice title=Server suites skipped::Add a SERVER_REPO_TOKEN secret (read access to maastor/maestro) to run the integration and e2e suites."
+        run: |
+          echo "::error::SERVER_REPO_TOKEN is required to run integration and e2e suites."
+          exit 1
       - uses: actions/checkout@v4
-        if: env.HAS_SERVER_TOKEN == 'true'
         with:
           path: termbot
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Server source ref (server.compat.json)
         id: compat
-        if: env.HAS_SERVER_TOKEN == 'true'
         run: echo "ref=$(node -p "require('./termbot/server.compat.json').sourceRef")" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
-        if: env.HAS_SERVER_TOKEN == 'true'
         with:
           repository: maastor/maestro
           ref: ${{ steps.compat.outputs.ref }}
           token: ${{ secrets.SERVER_REPO_TOKEN }}
           path: maestro
+          persist-credentials: false
+      - name: Record revisions under test
+        run: |
+          test "$(git -C termbot rev-parse HEAD)" = "$GITHUB_SHA"
+          SERVER_SHA="$(git -C maestro rev-parse HEAD)"
+          echo "TERMBOT_SERVER_REVISION=$SERVER_SHA" >> "$GITHUB_ENV"
+          echo "termBot $GITHUB_SHA with Maestro $SERVER_SHA" >> "$GITHUB_STEP_SUMMARY"
+          git -C termbot ls-files --error-unmatch .cursor/skills/verify-termbot/verify.ts test/e2e/operator-journey.ts test/harness/journey.ts >/dev/null
+          git -C maestro ls-files --error-unmatch .cursor/skills/verify-maestro/verify.ts >/dev/null
+          test ! -e maestro/.env
+          test ! -e maestro/dist
+          test ! -e termbot/dist
       - uses: actions/setup-node@v4
-        if: env.HAS_SERVER_TOKEN == 'true'
         with:
           node-version: ${{ matrix.node }}
       - uses: oven-sh/setup-bun@v2
-        if: env.HAS_SERVER_TOKEN == 'true'
-      - name: Build the server
-        if: env.HAS_SERVER_TOKEN == 'true'
+      - name: Build Maestro and require its application contracts
         working-directory: maestro
         run: |
-          npm ci
-          npm run build
+          npm ci >"$RUNNER_TEMP/maestro-install.log" 2>&1
+          test ! -e test-results/verify-maestro/build.json
+          ./node_modules/.bin/tsx .cursor/skills/verify-maestro/verify.ts build >"$RUNNER_TEMP/maestro-build.log" 2>&1
+          test -s test-results/verify-maestro/build.json
+          test -s dist/server/index.js
+          test -s dist/web/index.html
+          env -i HOME="$(mktemp -d)" PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" LLM_PROVIDER=mock MAESTRO_DISABLE_UPDATE_CHECK=1 \
+            npm run test:contracts -- test/operator.test.ts test/operator-actions.test.ts test/repository-tasks.test.ts test/repository-delivery.test.ts \
+            --reporter=json --outputFile="$RUNNER_TEMP/maestro.json" >"$RUNNER_TEMP/contracts.log" 2>&1
+          node ../termbot/scripts/release/check-tests.mjs maestro "$RUNNER_TEMP/maestro.json" >>"$RUNNER_TEMP/contracts.log" 2>&1
       - name: Install termBot
-        if: env.HAS_SERVER_TOKEN == 'true'
         working-directory: termbot
         run: npm ci
       - name: Integration and e2e (builds dist first)
-        if: env.HAS_SERVER_TOKEN == 'true'
         working-directory: termbot
         env:
           TERMBOT_SERVER_DIR: ${{ github.workspace }}/maestro
-        run: npm run test:integration
-      - uses: actions/upload-artifact@v4
-        if: failure() && env.HAS_SERVER_TOKEN == 'true'
-        with:
-          name: e2e-${{ matrix.os }}-node${{ matrix.node }}
-          path: termbot/.tmp
-          if-no-files-found: ignore
+        run: |
+          npm run test:integration -- --reporter=json --outputFile="$RUNNER_TEMP/server.json" >"$RUNNER_TEMP/integration.log" 2>&1
+          node scripts/release/check-tests.mjs server "$RUNNER_TEMP/server.json"
+      - name: Require the offline Web and PTY operator journey
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 24
+        working-directory: termbot
+        env:
+          TERMBOT_SERVER_DIR: ${{ github.workspace }}/maestro
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/browsers
+        run: |
+          test ! -e .tmp/verify-termbot/build.json
+          ./node_modules/.bin/tsx .cursor/skills/verify-termbot/verify.ts build >"$RUNNER_TEMP/client-build.log" 2>&1
+          test -s .tmp/verify-termbot/build.json
+          ./node_modules/.bin/playwright-core install --no-shell chromium
+          chrome="$(node -p "require('playwright-core').chromium.executablePath()")"
+          test -x "$chrome"
+          test ! -e .tmp/operator-journey
+          env -i HOME="$(mktemp -d)" PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" \
+            CHROME_PATH="$chrome" TERMBOT_SERVER_DIR="$TERMBOT_SERVER_DIR" \
+            ./node_modules/.bin/tsx test/e2e/operator-journey.ts >"$RUNNER_TEMP/journey.log" 2>&1
+          grep -q '^PASS operator journey\. Evidence:' "$RUNNER_TEMP/journey.log"
+          test -s .tmp/operator-journey/run-*/stored.json
+          test -s .tmp/operator-journey/run-*/cleanup.json
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C "$TERMBOT_SERVER_DIR" rev-parse HEAD)" = "$TERMBOT_SERVER_REVISION"
+          git diff --quiet HEAD
+          git -C "$TERMBOT_SERVER_DIR" diff --quiet HEAD
+          test -z "$(git ls-files --others -- src bin test)"
+          test -z "$(git -C "$TERMBOT_SERVER_DIR" ls-files --others -- server desktop/src web test)"
+          echo 'Required contracts and offline operator journey passed.' >> "$GITHUB_STEP_SUMMARY"

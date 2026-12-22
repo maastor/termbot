@@ -22,6 +22,8 @@ export interface UpdateStateFile {
 
 export interface StagedUpdate {
   schema: 1;
+  fromVersion?: string;
+  installedAt?: string;
   version: string;
   tag: string;
   channel: Channel;
@@ -52,7 +54,7 @@ function writeFileAtomic0600(file: string, data: unknown): void {
 
 /**
  * Acquire exclusive `O_EXCL` update lock (`<root>/update.lock`).
- * Reclaims stale locks (dead PID, corrupt JSON, or age > staleMs) safely.
+ * A live PID owns its lock regardless of age. Give a just-created file time to be filled in.
  */
 export function acquireUpdateLock(
   root: string,
@@ -93,11 +95,11 @@ export function acquireUpdateLock(
       let stale = false;
       try {
         const raw = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { pid?: unknown; startedAt?: unknown };
-        const ownerPid = typeof raw.pid === 'number' ? raw.pid : -1;
-        const startedAt = typeof raw.startedAt === 'number' ? raw.startedAt : 0;
-        stale = !isPidAlive(ownerPid) || (now - startedAt > staleMs);
+        if (typeof raw.pid !== 'number' || !Number.isInteger(raw.pid) || raw.pid <= 0) throw new Error('invalid lock');
+        stale = !isPidAlive(raw.pid);
       } catch {
-        stale = true;
+        try { stale = now - fs.statSync(lockPath).mtimeMs > staleMs; }
+        catch { return null; }
       }
       if (!stale) return null;
       try {

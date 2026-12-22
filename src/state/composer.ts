@@ -1,7 +1,7 @@
 import type { McpServerView, Skill } from '../api/types.js';
 import type { Rect } from '../term/frame.js';
 import type { Line, Style } from '../term/style.js';
-import { sanitizeInline, width } from '../term/width.js';
+import { graphemes, gwidth, sanitizeInline, TAB_SPACES } from '../term/width.js';
 import type { Theme } from '../ui/theme.js';
 
 export interface MentionTarget {
@@ -50,8 +50,16 @@ export interface SlashCommandDef {
   insertText: string;
 }
 
-export function termbotSlashCommands(opts: { multipleChats?: boolean; parallelTasks?: boolean } = {}): SlashCommandDef[] {
+export const sideCommand = /^\s*\/btw(?:\s+|$)/i;
+
+export function termbotSlashCommands(opts: { multipleChats?: boolean; parallelTasks?: boolean; operator?: boolean } = {}): SlashCommandDef[] {
   return [
+    ...(opts.operator ? [
+      { name: 'operator', description: 'Open the operator workspace', usage: 'Use: /operator', insertText: '/operator' },
+      { name: 'search', description: 'Search chat transcripts', usage: 'Use: /search [text]', insertText: '/search ' },
+      { name: 'btw', description: 'Standalone question in Operator (no history or tools)', usage: 'Use: /btw [#N] <question>', insertText: '/btw ' },
+    ] : []),
+    { name: 'repo', description: 'Repository tasks for this chat', usage: 'Use: /repo', insertText: '/repo' },
     ...(opts.parallelTasks ? [
       { name: 'task', description: 'Start a parallel background task', usage: 'Use: /task <prompt>', insertText: '/task ' },
       { name: 'steer', description: 'Steer an active task', usage: 'Use: /steer #N <instruction>', insertText: '/steer ' },
@@ -554,10 +562,10 @@ export function wrapStyledInput(
   for (const raw of text.split('\n')) {
     let row: Line = [];
     let col = 0;
-    const chars = Array.from(raw);
+    const chars = graphemes(raw);
     if (!chars.length && cursor === idx) cur = { x: 0, y: lines.length };
     for (const ch of chars) {
-      const cw = width(ch) || 1;
+      const cw = ch === '\t' ? TAB_SPACES.length : gwidth(ch);
       if (col + cw > inner) {
         lines.push(row);
         row = [];
@@ -566,7 +574,7 @@ export function wrapStyledInput(
       if (idx === cursor) cur = { x: col, y: lines.length };
       while (tokIdx < tokens.length && tokens[tokIdx].end <= idx) tokIdx++;
       const tok = tokIdx < tokens.length && tokens[tokIdx].start <= idx ? tokens[tokIdx] : undefined;
-      pushSeg(row, ch, styleForToken(tok));
+      pushSeg(row, ch === '\t' ? TAB_SPACES : ch, styleForToken(tok));
       col += cw;
       idx += ch.length;
     }

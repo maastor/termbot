@@ -1,3 +1,5 @@
+import type { RepositoryDelivery } from './repository-delivery.js';
+
 /** Wire types: the JSON shapes of Maestro's API (mirrors web/src/types.ts on the server). */
 export interface Agent {
   id: string; name: string; title: string; description: string; systemPrompt: string;
@@ -127,6 +129,10 @@ export interface AgentMessage {
 export type PeerStatus = 'available' | 'working' | 'busy' | 'paused' | 'over_cap' | (string & {});
 export interface Mailbox { agentId: string; status: PeerStatus; messages: AgentMessage[] }
 export interface Chain { chainId: string; startedAt: number; updatedAt: number; messages: number; active: boolean; problems: number; agents: string[]; root: AgentMessage }
+export type PeerGroups = Record<string, string[]>;
+export type PeerAccess = 'all' | 'chosen' | 'none';
+export interface MessagingPolicy { accept: PeerAccess; allowFrom: string[]; read: PeerAccess; readFrom: string[] }
+export interface AgentConnection { id: string; fromAgentId: string; toAgentId: string; status: 'pending' | 'approved' | 'declined'; createdAt: number; decidedAt: number | null }
 
 /** Approval policy (docs/APPROVALS.md in Maestro). */
 export interface EffectivePolicy { chosen?: string; level: string; source?: string; label: string; alwaysAsk?: string[]; reviewModel?: string }
@@ -206,6 +212,7 @@ export type AppEvent =
   | { type: 'chat_route'; threadId: string; messageId: string; route: RouteSummary }
   | { type: 'approval_digest'; count: number; byAgent?: Record<string, number>; byTool?: Record<string, number>; ids?: string[] }
   | { type: 'computers_changed' }
+  | { type: 'computer'; computer: ComputerView }
   | { type: 'channels_changed' }
   | { type: 'tables_changed'; tableName?: string }
   | { type: 'context.usage'; usage: ContextUsageSnapshot }
@@ -271,6 +278,19 @@ export type ChatTaskStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelle
 export type AwaitingHumanState = 'none' | 'approval' | 'secret';
 export type SteerMode = 'steer' | 'redirect';
 
+export interface RepositoryOptions {
+  repositories: string[];
+  blocked: string | null;
+}
+
+export type RepositoryReview = RepositoryDelivery & {
+  changes?: { status: string; path: string }[];
+  diff?: string;
+  truncated?: boolean;
+  error?: string;
+  commands: { command: string; exitCode: number | null; status: string; output: string; createdAt: number }[];
+};
+
 export interface ChatTask {
   id: string;
   agentId: string;
@@ -283,6 +303,7 @@ export interface ChatTask {
   prompt: string;
   status: ChatTaskStatus;
   workspaceDir: string;
+  repository?: { id: string; baseCommit: string; branch: string };
   summary: string;
   result: string;
   error: string | null;
@@ -364,13 +385,20 @@ export interface RoomView { room: Room; messages: RoomMessage[]; running?: boole
 
 /** Usage, caps and pause (docs/USAGE.md). */
 export interface UsageTotals { tokens: number; usd: number; calls: number }
+export type BotTotals = Omit<UsageTotals, 'calls'> & { calls?: number };
+type BotUsage = { agentId: string; name?: string } & (BotTotals | { today: BotTotals; month: BotTotals });
 export interface CapSet { dailyTokens?: number | null; monthlyTokens?: number | null; dailyUsd?: number | null; monthlyUsd?: number | null }
-export interface Usage { today: UsageTotals; month: UsageTotals; byBot: Record<string, UsageTotals & { name?: string }> | { agentId: string; name?: string; tokens: number; usd: number; calls: number }[]; byDay?: { date: string; tokens: number; usd: number; calls?: number }[]; caps: { global?: CapSet | null; bots?: Record<string, CapSet | null> }; prices?: Record<string, [number, number]>; pause?: { all: boolean; bots: string[] }; timezone?: string }
-export interface Pause { all: boolean; bots: string[] }
+export interface Usage { today: UsageTotals; month: UsageTotals; byBot: Record<string, UsageTotals & { name?: string }> | BotUsage[]; byDay?: { date: string; tokens: number; usd: number; calls?: number }[]; caps: { global?: CapSet | null; bots?: Record<string, CapSet | null> }; prices?: Record<string, [number, number]>; pause?: { all: boolean; bots: string[] }; timezone?: string }
+export interface Pause { all: boolean; bots: string[]; stopped?: number }
 
 /** First-run setup (docs/ONBOARDING.md). */
-export interface OnboardingState { needed: boolean; [k: string]: unknown }
+export interface OnboardingState {
+  needed: boolean; timezone?: string;
+  templates?: { id: string; name: string; title?: string }[];
+  agents?: { id: string; name: string }[];
+}
 export interface OnboardingBody { name?: string; timezone?: string; style?: 'concise' | 'balanced' | 'detailed'; about?: string; template?: string; botName?: string; brief?: { time: string; prompt?: string; agentId?: string } }
+export interface OnboardingResult { status?: string; ok?: boolean; agentId?: string; agent?: { id?: string }; routineId?: string }
 
 /** Memory recall, hybrid embeddings, multi-thread helper-model upkeep, undo journal, and MEMORY.md export/import (docs/MEMORY.md). */
 export interface MemorySettings { recall: boolean; embeddings?: MemoryEmbeddingSettings; helperModel?: MemoryHelperModelSettings }
@@ -408,13 +436,16 @@ export interface ComputerView {
   status: { state: string; detail?: string };
   config: Record<string, unknown>;
   autoStart: boolean; idleStopMinutes: number; shared: boolean; relaxApprovals: boolean;
+  updatedAt?: number; busy?: number; network?: boolean; managesLifecycle?: boolean; relaxEffective?: boolean;
   agents?: string[];
+  secrets?: { sshKey: boolean; cuaApiKey: boolean };
   secretsSet?: { sshKey?: boolean; cuaApiKey?: boolean };
   [k: string]: unknown;
 }
 export interface ComputersResponse {
   enabled: boolean;
   computers: ComputerView[];
+  assignments?: Record<string, string>;
   backends: Record<string, { available: boolean; installed?: boolean; detail: string }>;
   defaults?: Record<string, unknown>;
 }

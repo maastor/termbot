@@ -30,6 +30,8 @@ run('e2e: browser takeover', () => {
       expect(s).toContain('waiting for you in the browser');
       expect(p.raw).toContain('\x07'); // the bell, though notifications are off
       // live view
+      await p.keys(KEYS.ctrl('p'), KEYS.enter);
+      await p.waitFor('v view here');
       await p.keys('v');
       await p.waitFor('YOU HAVE THE PAGE');
       await p.waitFor(/▀{20}/);

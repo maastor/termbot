@@ -55,8 +55,8 @@ export class BrowserSession {
     try { ws = (this.o.ws ?? defaultWs)(this.url); } catch (e) { this.h.closed((e as Error).message, false); return; }
     this.ws = ws;
     try { ws.binaryType = 'arraybuffer'; } catch { /* fake */ }
-    ws.onopen = () => { this.send(this.o.hello); this.h.open(); };
-    ws.onmessage = (ev) => this.onMessage(ev.data);
+    ws.onopen = () => { if (this.ws === ws) { this.send(this.o.hello); this.h.open(); } };
+    ws.onmessage = (ev) => { if (this.ws === ws) this.onMessage(ev.data); };
     ws.onerror = () => { /* onclose follows with the reason */ };
     ws.onclose = (ev) => { this.stopPump(); this.ws = null; if (!this.closedByUs) this.h.closed(ev?.reason || (ev?.code === 1000 ? 'closed' : `connection lost${ev?.code ? ` (${ev.code})` : ''}`), ev?.code === 1000); };
     this.timer = setInterval(() => this.pump(), this.o.intervalMs ?? 100);
@@ -102,6 +102,7 @@ export class BrowserSession {
   close() {
     this.closedByUs = true;
     this.stopPump();
+    this.latest = null;
     try { this.ws?.close(1000, 'viewer closed'); } catch { /* gone */ }
     this.ws = null;
   }

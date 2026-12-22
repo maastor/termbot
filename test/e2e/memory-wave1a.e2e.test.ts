@@ -5,8 +5,8 @@
  * - `7 Settings` embedding mode privacy confirmation
  * - Chat recalled-notes pill + `e` inline expand
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { KEYS, sleep, type Pty } from '../harness/pty.js';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { KEYS, type Pty } from '../harness/pty.js';
 import { serverAvailable } from '../harness/server.js';
 import { launch, type Launch } from './env.js';
 
@@ -26,7 +26,7 @@ run('e2e: phase5 wave 1a (hybrid memory, budget gauge, undo journal, cloud conse
     await p.waitFor('Message Nova');
   };
 
-  beforeAll(async () => {
+  beforeEach(async () => {
     L = await launch({
       agents: [{ name: 'Nova', avatar: '✨', title: 'Memory bot' }],
       pty: { cols: 120, rows: 36 },
@@ -44,7 +44,7 @@ run('e2e: phase5 wave 1a (hybrid memory, budget gauge, undo journal, cloud conse
     await openBot();
   });
 
-  afterAll(async () => {
+  afterEach(async () => {
     await L?.done();
   });
 
@@ -52,15 +52,21 @@ run('e2e: phase5 wave 1a (hybrid memory, budget gauge, undo journal, cloud conse
     await p.type('When is my tooth crown cavity appointment?');
     await p.keys(KEYS.enter);
     await p.waitFor('Recalled 1 note', 10_000);
-    // Focus chat, select user bubble, expand with e
-    await p.keys(KEYS.esc, KEYS.tab);
+    // Deliver both keys in one write, as can happen during a redraw.
+    await p.keys(KEYS.esc + KEYS.tab);
+    await p.waitFor('[ ] select');
     await p.keys('[');
     await p.keys('[');
     await p.keys('e');
-    await p.waitFor('[semantic] [journal] Booked the dentist', 10_000);
+    const expanded = await p.waitFor('[semantic] [journal] Booked the dentist', 10_000);
+    expect(expanded).toContain('Message Nova');
   });
 
   it('shows budget gauge on 4 Memory at 80x24 and 120x36, runs upkeep + undo journal rollback, and guards cloud embeddings in 7 Settings', async () => {
+    await p.keys(KEYS.esc);
+    await p.waitFor('enter open · / filter');
+    await p.keys(KEYS.tab);
+    await p.waitFor('[ ] select');
     await p.keys('4');
     await p.waitFor('Prompt ');
     await p.waitFor('/8k');
@@ -68,25 +74,13 @@ run('e2e: phase5 wave 1a (hybrid memory, budget gauge, undo journal, cloud conse
 
     // Check 80x24 rendering stays clean (wait for TUI redraw after SIGWINCH)
     p.resize(80, 24);
-    let screen80: string[] = [];
-    const deadline80 = Date.now() + 5_000;
-    for (;;) {
-      screen80 = p.screen().split('\n');
-      if (
-        screen80.length <= 24
-        && screen80.every((ln) => ln.length <= 80)
-        && screen80.join('\n').includes('Prompt ')
-      ) {
-        break;
-      }
-      if (Date.now() >= deadline80) break;
-      await sleep(100);
-    }
+    await p.waitGone('AGENTS');
+    const screen80 = (await p.waitFor('Prompt ', 5_000)).split('\n');
     expect(screen80.length).toBeLessThanOrEqual(24);
     for (const ln of screen80) expect(ln.length).toBeLessThanOrEqual(80);
     expect(screen80.join('\n')).toContain('Prompt ');
     p.resize(120, 36);
-    await sleep(250);
+    await p.waitFor('AGENTS');
     await p.waitFor('Prompt ');
 
     // Upkeep -> R run -> a apply -> z undo journal

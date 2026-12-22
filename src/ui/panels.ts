@@ -7,6 +7,7 @@ import type { Theme } from './theme.js';
 import { routineChatLabel } from '../state/chats.js';
 import { SETTINGS_SCREENS } from '../state/apikeys.js';
 import { sourceLabel, tokens } from '../state/runsettings.js';
+import { updateSettings } from '../update/policy.js';
 import { ago, bytes, shortWhen } from './format.js';
 import { HIT_Z } from './hits.js';
 import { renderMarkdown } from './markdown.js';
@@ -16,6 +17,17 @@ import { clipLine, lineWidth, wrap } from './wrap.js';
 const C = (c: string) => c || undefined;
 
 export interface PanelItem { key: string; cols: Line; detail: string; markdown?: boolean; header?: boolean; immediateClick?: boolean }
+
+export function screenAvailable(m: Model, cmd: string): boolean {
+  switch (cmd) {
+    case 'policy': return m.features.approvalPolicy;
+    case 'stored-secrets': return m.features.secrets;
+    case 'usage': return m.features.usage;
+    case 'rooms': return m.features.rooms;
+    case 'tables': return m.features.sharedTables;
+    default: return true;
+  }
+}
 
 export function clampPanelIdx(items: PanelItem[], idx: number, dir: 1 | -1 = 1): number {
   if (!items.length) return 0;
@@ -194,38 +206,40 @@ export function panelItems(m: Model): PanelItem[] {
         detail: '',
       });
       for (const sc of SETTINGS_SCREENS) {
+        const enabled = screenAvailable(m, sc.cmd);
         rows.push({
           key: sc.key,
-          immediateClick: true,
+          header: !enabled,
+          immediateClick: enabled,
           cols: [
-            { text: a ? '> ' : '▸ ', style: { fg: C(t.accent) } },
+            { text: !enabled ? '  ' : a ? '> ' : '▸ ', style: { fg: C(t.accent) } },
             { text: sc.label.padEnd(11), style: { fg: C(t.strong), bold: true } },
-            { text: sc.desc, style: dim },
-            ...(sc.shortcut ? [{ text: `  (${sc.shortcut})`, style: { fg: C(t.faint) } }] : []),
+            { text: enabled ? sc.desc : 'Unavailable on this server', style: dim },
+            ...(enabled && sc.shortcut ? [{ text: `  (${sc.shortcut})`, style: { fg: C(t.faint) } }] : []),
           ],
           detail: '',
         });
       }
-      rows.push({
+      const embMode = m.panels.memSettings?.embeddings?.mode;
+      const helperCfg = m.panels.memSettings?.helperModel;
+      if (embMode || helperCfg || m.features.hybridMemory) rows.push({
         key: ':hdr-memory',
         header: true,
-        cols: [{ text: 'Memory & embeddings', style: { fg: C(t.accent), bold: true } }],
+        cols: [{ text: embMode || helperCfg ? 'Memory & embeddings' : 'Memory settings unavailable', style: { fg: C(t.accent), bold: true } }],
         detail: '',
       });
-      const embMode = m.panels.memSettings?.embeddings?.mode ?? 'local';
-      const helperCfg = m.panels.memSettings?.helperModel;
       const helperLabel = [helperCfg?.provider, helperCfg?.model].filter(Boolean).join(' / ') || 'primary model';
-      rows.push({
+      if (embMode) rows.push({
         key: ':mem-embeddings',
         immediateClick: true,
         cols: [
           { text: '  Memory embeddings ', style: dim },
           { text: embMode, style: { fg: C(embMode === 'openai' || embMode === 'gemini' ? t.warn : t.strong), bold: true } },
-          { text: embMode === 'local' ? '  (offline)' : embMode === 'local-http' ? '  (localhost)' : '  (cloud)', style: { fg: C(t.faint) } },
+          { text: embMode === 'local' ? '  (offline)' : embMode === 'local-http' ? '  (HTTP endpoint)' : '  (cloud)', style: { fg: C(t.faint) } },
         ],
         detail: '',
       });
-      rows.push({
+      if (helperCfg) rows.push({
         key: ':mem-helper',
         immediateClick: true,
         cols: [
@@ -241,33 +255,45 @@ export function panelItems(m: Model): PanelItem[] {
         cols: [{ text: 'Updates', style: { fg: C(t.accent), bold: true } }],
         detail: '',
       });
-      const autoLabel = m.cfg.autoUpdate ?? 'default (auto)';
+      const updates = updateSettings(m.cfg);
+      const latest = updates.shouldCheck && (!m.update?.channel || m.update.channel === updates.channel) ? m.update?.latest : undefined;
+      const ready = updates.shouldApply && m.update?.status === 'staged';
       rows.push({
         key: ':upd-auto',
-        immediateClick: true,
+        immediateClick: !updates.modeLock,
         cols: [
           { text: '  Auto-update ', style: dim },
-          { text: autoLabel, style: { fg: C(t.strong), bold: true } },
-          ...(m.update?.status === 'staged' && m.update.latest
-            ? [{ text: `  (${a ? '^' : '↑'} v${m.update.latest} ready)`, style: { fg: C(t.ok) } }]
-            : m.update?.status === 'available' && m.update.latest
-              ? [{ text: `  (${a ? '^' : '↑'} v${m.update.latest})`, style: { fg: C(t.accent2) } }]
-              : m.update?.status === 'rolled-back'
-                ? [{ text: '  (! rollback)', style: { fg: C(t.warn) } }]
-                : [{ text: '  (enter to cycle)', style: { fg: C(t.faint) } }]),
+          { text: updates.mode, style: { fg: C(t.strong), bold: true } },
+          { text: `  (${updates.modeLock ?? `enter: ${updates.nextMode}`})`, style: { fg: C(t.faint) } },
+          ...(m.update?.status === 'rolled-back'
+            ? [{ text: '  (! rollback)', style: { fg: C(t.warn) } }]
+            : latest ? [{ text: `  (${a ? '^' : '↑'} v${latest}${ready ? ' ready' : ''})`, style: { fg: C(ready ? t.ok : t.accent2) } }] : []),
         ],
         detail: '',
       });
       rows.push({
         key: ':upd-channel',
-        immediateClick: true,
+        immediateClick: !updates.channelLock,
         cols: [
           { text: '  Channel     ', style: dim },
-          { text: m.cfg.updateChannel, style: { fg: C(t.strong), bold: true } },
-          { text: '  (enter to switch stable / latest)', style: { fg: C(t.faint) } },
+          { text: updates.channel, style: { fg: C(t.strong), bold: true } },
+          { text: `  (${updates.channelLock ?? `enter: ${updates.nextChannel}`})`, style: { fg: C(t.faint) } },
         ],
         detail: '',
       });
+      if (m.localDrafts) {
+        rows.push({ key: ':hdr-local', header: true, cols: [{ text: 'This terminal · current server', style: { fg: C(t.accent), bold: true } }], detail: '' });
+        rows.push({
+          key: ':local-drafts',
+          immediateClick: true,
+          cols: [
+            { text: '  Recover text drafts  ', style: dim },
+            { text: m.localDrafts.enabled ? 'on' : 'off', style: { fg: C(t.strong), bold: true } },
+            { text: m.localDrafts.enabled ? '  (enter: turn off and erase)' : '  (enter: save locally)', style: dim },
+          ],
+          detail: '',
+        });
+      }
       return rows;
     }
     default: return [];
@@ -280,7 +306,7 @@ const TYPE_COLOR = (m: Model, type: string) => (type === 'preference' ? m.theme.
 /** Memories after the type and scope filters (servers without typed memory show everything). */
 export function memoryShown(m: Model) {
   const { memType, memScope } = m.panels;
-  return (m.panels.memory ?? []).filter((x) => (memType === 'all' || x.type === memType) && (memScope === 'all' || (memScope === 'shared' ? !x.agentId : !!m.openId && x.agentId === m.openId)));
+  return (m.panels.memory ?? []).filter((x) => (!m.features.identity || memType === 'all' || x.type === memType) && (memScope === 'all' || (memScope === 'shared' ? !x.agentId : !!m.openId && x.agentId === m.openId)));
 }
 
 const statusIcon = (s: string, a: boolean) => (s === 'done' ? (a ? 'v' : '✓') : s === 'error' ? (a ? 'x' : '✕') : s === 'running' ? (a ? '*' : '●') : s === 'queued' ? (a ? '.' : '◌') : (a ? '-' : '○'));
@@ -305,25 +331,25 @@ export function formatBudgetBar(budget: MemoryBudget, w: number, t: Theme, isAsc
   const maxW = Math.max(0, Math.floor(w));
   const promptPct = Number.isFinite(budget.promptPercent) ? Math.max(0, Math.round(budget.promptPercent)) : 0;
   const mdPct = Number.isFinite(budget.mdPercent) ? Math.max(0, Math.round(budget.mdPercent)) : 0;
-  const pct = Math.max(promptPct, mdPct);
-  const barW = maxW >= 60 ? 10 : maxW >= 46 ? 6 : 0;
-  const fill = barW ? Math.max(0, Math.min(barW, Math.round((Math.min(100, pct) / 100) * barW))) : 0;
+  const barW = maxW >= 70 ? 10 : maxW >= 56 ? 6 : 0;
+  const fill = Math.round(Math.min(100, promptPct) / 100 * barW);
   const fullCh = isAscii ? '#' : '█';
   const emptyCh = isAscii ? '.' : '░';
   const sep = isAscii ? ' | ' : ' · ';
   const color = budget.status === 'overflow' ? t.err : budget.status === 'warn' ? t.warn : t.accent;
-  const tag = budget.status === 'overflow' ? (isAscii ? ' OVER' : ' OVER') : budget.status === 'warn' ? ' WARN' : '';
+  const tag = budget.status === 'overflow' ? ' OVER' : budget.status === 'warn' ? ' WARN' : '';
   const omit = budget.omittedCount > 0 ? ` (-${budget.omittedCount})` : '';
   const raw: Line = [
     { text: 'Prompt ', style: { fg: C(t.dim) } },
+    { text: `${promptPct}%`, style: { fg: C(color), bold: true } },
     ...(barW ? [
-      { text: '[', style: { fg: C(t.dim) } },
+      { text: ' [', style: { fg: C(t.dim) } },
       { text: fullCh.repeat(fill), style: { fg: C(color) } },
       { text: emptyCh.repeat(barW - fill), style: { fg: C(t.faint) } },
-      { text: '] ', style: { fg: C(t.dim) } },
+      { text: ']', style: { fg: C(t.dim) } },
     ] : []),
-    { text: `${pct}%`, style: { fg: C(color), bold: true } },
-    { text: ` ${fmtCapK(budget.promptChars)}/${fmtCapK(budget.promptCap)}${sep}${budget.mdLines}/${budget.mdLineCap}L${omit}${tag}`, style: { fg: C(t.dim) } },
+    { text: `${sep}MEMORY.md ${mdPct}%${omit}${tag}`, style: { fg: C(color) } },
+    ...(maxW >= 70 ? [{ text: `${sep}${fmtCapK(budget.promptChars)}/${fmtCapK(budget.promptCap)} chars${sep}${budget.mdLines}/${budget.mdLineCap}L`, style: { fg: C(t.dim) } }] : []),
   ];
   return clipSafe(raw, maxW, isAscii);
 }
@@ -336,7 +362,7 @@ export function drawPanel(f: Frame, m: Model, r: Rect, headerH: number) {
   drawTabs(f, m, r, r.y + headerH);
   const x = r.x + 2, w = r.w - 4;
   let y = r.y + headerH + 2;
-  const memFilter = m.view === 'memory' ? [m.panels.memType !== 'all' ? m.panels.memType : '', m.panels.memScope === 'bot' ? `only ${agent?.name ?? 'this bot'}` : m.panels.memScope === 'shared' ? 'shared' : ''].filter(Boolean) : [];
+  const memFilter = m.view === 'memory' ? [m.features.identity && m.panels.memType !== 'all' ? m.panels.memType : '', m.panels.memScope === 'bot' ? `only ${agent?.name ?? 'this bot'}` : m.panels.memScope === 'shared' ? 'shared' : ''].filter(Boolean) : [];
   const scope = (m.view === 'tasks' || m.view === 'routines' || m.view === 'identity' || (m.view === 'skills' && m.features.identity)) && agent ? ` · ${agent.name}` : memFilter.length ? ` · ${memFilter.join(' · ')}` : '';
   const title = m.view === 'files' && m.panels.files ? `${TITLES.files}  ${m.panels.files.path}` : TITLES[m.view] + scope;
   f.text(x, y, truncate(title, w), { fg: C(t.strong), bold: true });
@@ -345,11 +371,31 @@ export function drawPanel(f: Frame, m: Model, r: Rect, headerH: number) {
   if (m.view === 'memory' && m.panels.memBudget) {
     f.line(x, y, formatBudgetBar(m.panels.memBudget, w, t, ascii(m)), w);
   }
+  if (m.view === 'files' && m.panels.files && !m.panels.loading && !m.panels.error) {
+    const v = m.panels.files;
+    const entry = v.type === 'dir' ? v.entries[m.panels.idx] : null;
+    let cursor = x;
+    const button = (label: string, action: 'panel-upload' | 'panel-download' | 'panel-up-dir' | 'open' | 'focus-next') => {
+      if (cursor + label.length > x + w) return;
+      f.text(cursor, y, label, { fg: C(t.accent) });
+      f.hits.add({ x: cursor, y, w: label.length, h: 1 }, { kind: 'footer-hint', action }, HIT_Z.control);
+      cursor += label.length + 2;
+    };
+    if (m.focus === 'bots') button('tab focus files', 'focus-next');
+    else {
+      if (m.conn.state === 'online') {
+        button('u upload', 'panel-upload');
+        if (v.type === 'file' || (entry && !entry.dir)) button('d download', 'panel-download');
+      } else cursor += f.text(x, y, 'offline', { fg: C(t.dim) }) + 2;
+      if (entry?.dir) button('enter open folder', 'open');
+      if (v.path !== '.') button('h parent', 'panel-up-dir');
+    }
+  }
   y += 1;
   if (m.panels.error) { for (const l of wrap([{ text: m.panels.error, style: { fg: C(t.err) } }], w)) f.line(x, y++, l, w); return; }
   const items = panelItems(m);
   const bottom = r.y + r.h;
-  if (m.view === 'settings' && m.panels.settings) {
+  if (m.view === 'settings' && m.panels.settings && bottom - y >= 6) {
     const s = m.panels.settings;
     if (bottom - y <= 15) {
       // Compact 2-line summary for 80x24 so the settings list keeps ample room with zero clipping.
@@ -369,7 +415,8 @@ export function drawPanel(f: Frame, m: Model, r: Rect, headerH: number) {
     for (let i = 0; y < bottom && start + i < all.length; i++) f.line(x, y++, all[start + i], w);
     return;
   }
-  const emptyText = m.view === 'memory' && (m.panels.memory?.length ?? 0) > 0 ? 'Nothing matches this filter. f changes the type, v who sees it.' : EMPTY[m.view];
+  const emptyText = m.view === 'memory' && (m.panels.memory?.length ?? 0) > 0
+    ? `Nothing matches this filter. ${m.features.identity ? 'f filters by type, ' : ''}v filters by scope.` : EMPTY[m.view];
   if (!items.length && !m.panels.loading) { for (const l of wrap([{ text: emptyText, style: { fg: C(t.dim) } }], w)) f.line(x, y++, l, w); return; }
   const idx = clampPanelIdx(items, m.panels.idx, 1);
   const detail = items[idx]?.detail;
@@ -389,9 +436,10 @@ export function drawPanel(f: Frame, m: Model, r: Rect, headerH: number) {
       continue;
     }
     const sel = itemIdx === idx;
-    const st: Style | undefined = sel ? (t.name === 'mono' ? { inverse: true } : { bg: C(t.selBg) }) : undefined;
+    const st: Style | undefined = sel ? (t.name === 'mono' ? { inverse: true } : { bg: C(t.selBg), fg: C(t.selFg) }) : undefined;
     if (st) f.fill({ x: x - 1, y, w: w + 2, h: 1 }, st);
-    f.line(x, y, clipLine(it.cols, w), w, sel ? { ...st } : undefined);
+    const line = clipLine(it.cols, w);
+    f.line(x, y, st ? line.map(s => ({ ...s, style: { ...s.style, ...st } })) : line, w);
     f.hits.add({ x: x - 1, y, w: w + 2, h: 1 }, { kind: 'panel-row', idx: itemIdx, key: it.key, immediate: it.immediateClick }, HIT_Z.control);
     y++;
   }

@@ -18,8 +18,8 @@ function dummyCtx(api: Api): Ctx {
     notify: () => {},
     copy: () => {},
     edit: async () => null,
-    saveLocal: () => {},
-    saveCfg: () => {},
+    persist: () => {},
+    saveConfig: () => {},
     connect: () => {},
     quit: () => {},
     openUrl: () => {},
@@ -49,7 +49,7 @@ describe('DELETE CSRF compatibility', () => {
     await api.deleteSkill('s1');
     await api.deleteIdentity('a1', 'SOUL.md');
     await api.deleteBotSkill('a1', 's1');
-    await api.deleteFile('foo.txt');
+    await api.deleteFile('foo.txt', 'a1');
     await api.deleteRoom('rm1');
     await api.deleteApprovalRule('ar1');
     await api.deleteBotSecret('a1', 'KEY');
