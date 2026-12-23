@@ -6,6 +6,7 @@
 import { adminOverlay, loadRows, openAdmin } from './admin.js';
 import { activeThread, type AdminRow, type Model } from './model.js';
 import { agentById, confirm, errText, field, form, run, toast, type Ctx } from './update.js';
+import { installedImportAvailable, openInstalledImport } from './installed-import.js';
 import { loadPolicy } from './approvals.js';
 import { ago } from '../ui/format.js';
 import { overlayScrollMax } from '../ui/overlays.js';
@@ -129,7 +130,13 @@ export function openMcp(m: Model, ctx: Ctx) {
       } },
       { keys: ['o'], label: 'o sign in', needsRow: true, run: (m, ctx, row) => run(ctx, ctx.api.mcpOauthStart(row!.data.id), async (m, r) => { toast(m, 'Opening the sign-in page…', 'info'); try { await ctx.openUrl(r.authorizeUrl); } catch { m.overlays.push({ kind: 'detail', title: 'Sign in', text: `Open this link in a browser that can reach the server:\n\n${r.authorizeUrl}`, scroll: 0 }); } }, (m, e) => toast(m, errText(e), 'error')) },
       { keys: ['O'], label: '', needsRow: true, run: (m, ctx, row) => run(ctx, ctx.api.mcpOauthDisconnect(row!.data.id), (m) => toast(m, 'Signed out.', 'ok'), (m, e) => toast(m, errText(e), 'error')) },
-      { keys: ['i'], label: 'i import', run: (m, ctx) => mcpImport(m, ctx) },
+      { keys: ['i'], label: 'i import', run: (m, ctx) => installedImportAvailable(m)
+        ? m.overlays.push({ kind: 'picker', title: 'Import MCP servers and skills', idx: 0, items: [
+          { label: 'Scan installed tools (Claude/Cursor/Codex)', value: 'scan', hint: 'preview, then confirm' },
+          { label: 'Paste JSON or a file path', value: 'json', hint: 'existing import' },
+        ], pick: (v) => { m.overlays.pop(); if (v === 'scan') openInstalledImport(m, ctx); else mcpImport(m, ctx); } })
+        : mcpImport(m, ctx) },
+      { keys: ['s'], label: 's scan', run: (m, ctx) => openInstalledImport(m, ctx) },
       { keys: ['d', 'delete'], label: 'd delete', needsRow: true, run: (m, ctx, row) => confirm(m, `Delete ${row!.data.name}?`, 'It stops, and its saved keys are deleted.', () => run(ctx, ctx.api.deleteMcp(row!.data.id), (m) => toast(m, 'Deleted.', 'ok'), (m, e) => toast(m, errText(e), 'error')), true) },
     ],
     reload: (m, ctx, a) => loadRows(m, ctx, a, ctx.api.mcpServers(), (l) => ({ rows: l.map((s) => mcpRow(m, s)) })),

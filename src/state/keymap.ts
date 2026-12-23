@@ -8,7 +8,7 @@ export type Action =
   | 'page-up' | 'page-down' | 'half-up' | 'half-down' | 'prev-block' | 'next-block' | 'toggle-block' | 'copy-block' | 'copy-last' | 'run-code' | 'pager' | 'focus-input' | 'retry' | 'clear-chat'
   | 'send' | 'newline' | 'editor' | 'attach-file' | 'run-settings'
   | 'peer-groups' | 'bot-connections' | 'bot-messaging' | 'messaging-limits' | 'run-setup'
-  | 'inspect-approval' | 'focus-secret' | 'approve' | 'deny' | 'later' | 'chains' | 'cancel-message' | 'answer-question' | 'secret-answer' | 'secret-decline' | 'secret-later' | 'answer-secret' | 'rooms' | 'usage' | 'policy' | 'policy-bot' | 'policy-chat' | 'stored-secrets' | 'mcp' | 'triggers' | 'export-bot' | 'import-bot' | 'prices' | 'panel-triggers' | 'pause-bot' | 'pause-all' | 'approve-bot' | 'approve-all-bots' | 'approve-like' | 'deny-like'
+  | 'inspect-approval' | 'focus-secret' | 'approve' | 'deny' | 'later' | 'chains' | 'cancel-message' | 'answer-question' | 'secret-answer' | 'secret-decline' | 'secret-later' | 'answer-secret' | 'rooms' | 'usage' | 'policy' | 'policy-bot' | 'policy-chat' | 'stored-secrets' | 'mcp' | 'installed-import' | 'triggers' | 'export-bot' | 'import-bot' | 'prices' | 'panel-triggers' | 'pause-bot' | 'pause-all' | 'approve-bot' | 'approve-all-bots' | 'approve-like' | 'deny-like'
   | 'chats' | 'prev-chat' | 'next-chat' | 'new-side-chat' | 'main-chat' | 'chat-tasks' | 'tables' | 'operator' | 'operator-search' | 'repo-tasks'
   | 'browser-view' | 'takeover-open' | 'takeover-headed' | 'takeover-view' | 'takeover-copy' | 'takeover-done' | 'takeover-cancel' | 'takeover-later'
   | 'panel-upload' | 'panel-download' | 'inspect-image' | 'save-image'
@@ -120,6 +120,7 @@ export const KEYMAP: Binding[] = [
   { ctx: 'panel', keys: ['r'], label: 'r', desc: 'Run now', action: 'panel-run', hint: 6, views: ['routines'] },
   { ctx: 'panel', keys: ['T'], label: 'T', desc: 'Triggers (webhook, file, git) and event log', action: 'panel-triggers', hint: 8, views: ['routines'] },
   { ctx: 'panel', keys: ['space'], label: 'space', desc: 'Enable / disable', action: 'panel-toggle', hint: 7, views: ['routines', 'skills'] },
+  { ctx: 'panel', keys: ['i'], label: 'i', desc: 'Scan installed tools (Claude/Cursor/Codex)', action: 'installed-import', views: ['skills'] },
   { ctx: 'panel', keys: ['f'], label: 'f', desc: 'Filter by type (fact, preference, workstream, journal)', action: 'memory-type', hint: 6, views: ['memory'] },
   { ctx: 'panel', keys: ['v'], label: 'v', desc: 'Show this bot / shared / all', action: 'memory-scope', hint: 7, views: ['memory'] },
   { ctx: 'panel', keys: ['t'], label: 't', desc: 'Change the type', action: 'memory-set-type', views: ['memory'] },

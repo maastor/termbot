@@ -236,7 +236,7 @@ exports[`render snapshots > command palette 1`] = `
 
 exports[`render snapshots > help overlay 1`] = `
 "╭────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────╮
-│              ╭─ Keyboard shortcuts ────────────────────────────────────────────────────────── 29% ────╮              │
+│              ╭─ Keyboard shortcuts ────────────────────────────────────────────────────────── 28% ────╮              │
 │ termBot      │                                                                                        │ ● connected  │
 │              │ Main screen                                                                            │              │
 │    ▄▄██▄▄    │   ^c          Stop the reply / clear input / quit (twice)                              │              │
