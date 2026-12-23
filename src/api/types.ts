@@ -290,6 +290,14 @@ export type SteerMode = 'steer' | 'redirect';
 export interface RepositoryOptions {
   repositories: string[];
   blocked: string | null;
+  modes?: Record<string, { worktree: boolean; default: 'clone' | 'worktree' }>;
+}
+
+export interface RepositoryWorkspace {
+  id: string;
+  path: string;
+  kind: 'repo' | 'folder';
+  repositories: { id: string; name: string }[];
 }
 
 export type RepositoryReview = RepositoryDelivery & {
@@ -312,7 +320,7 @@ export interface ChatTask {
   prompt: string;
   status: ChatTaskStatus;
   workspaceDir: string;
-  repository?: { id: string; baseCommit: string; branch: string };
+  repository?: { id: string; baseCommit: string; branch: string; mode?: 'clone' | 'worktree' };
   summary: string;
   result: string;
   error: string | null;
