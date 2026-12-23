@@ -4,7 +4,7 @@
  */
 import type { AppEvent, ChatSummary, ChatTask, ChatTaskStatus, Message, RouteSummary, SteerMode } from '../api/types.js';
 import type { Key } from '../term/input.js';
-import { chatIdFromThread, focusedBotId, MAIN_CHAT_ID, pendingComposer, selectedChatId, threadForChat, type Model, type Overlay } from './model.js';
+import { chatIdFromThread, DEFAULT_CHAT, focusedBotId, MAIN_CHAT_ID, pendingComposer, selectedChatId, threadForChat, type Model, type Overlay } from './model.js';
 import { forgetDraft, switchDraft } from './drafts.js';
 import { claim, invalidate } from './ownership.js';
 import { loadPolicy } from './approvals.js';
@@ -343,9 +343,11 @@ export function switchChat(m: Model, agentId: string, chatId: string, ctx: Ctx, 
   if (m.features.parallelTasks) loadThreadTasks(m, agentId, nextCid, ctx);
   loadRun(m, agentId, ctx);
   loadPolicy(m, ctx, agentId);
-  const cs = (m.chat[nextThread] ??= { scroll: 0, sel: null, expanded: {}, lastTotal: 0 });
+  const cs = (m.chat[nextThread] ??= DEFAULT_CHAT());
   cs.scroll = 0;
   cs.sel = null;
+  cs.mouseSel = null;
+  m.mouseDrag = null;
   if (focusInput) m.focus = 'input';
   ctx.persist();
 }
@@ -367,6 +369,42 @@ export function cycleChat(m: Model, dir: 1 | -1, ctx: Ctx) {
   const next = list[(idx + dir + list.length) % list.length];
   switchChat(m, agentId, next.id, ctx, m.focus === 'input');
   toast(m, `Chat: ${next.title}`, 'info');
+}
+
+/** Create a new chat for this bot and switch to it. Main keeps running: chats are separate sessions. */
+export function createSideChat(m: Model, ctx: Ctx, title?: string, agentId = m.openId) {
+  if (!m.features.multipleChats) {
+    toast(m, 'Multiple chats need a newer Maestro.', 'info');
+    return;
+  }
+  if (!agentId) { toast(m, 'Open a bot first.', 'info'); return; }
+  if (m.mutations.has(`create-chat:${agentId}`)) return;
+  m.mutations.add(`create-chat:${agentId}`);
+  const want = title?.trim() || undefined;
+  run(ctx, ctx.api.createChat(agentId, want), (m, created) => {
+    m.mutations.delete(`create-chat:${agentId}`);
+    if (!created?.id) { toast(m, 'The server did not create a chat.', 'error'); return; }
+    const cur = chatsForAgent(m, agentId).filter((c) => c.id !== created.id);
+    m.chats[agentId] = [...cur, created];
+    if (m.openId === agentId) switchChat(m, agentId, created.id, ctx, true);
+    toast(m, `Created chat "${created.title}".`, 'ok');
+  }, (m, e) => {
+    m.mutations.delete(`create-chat:${agentId}`);
+    toast(m, errText(e), 'error');
+  });
+}
+
+export function goMainChat(m: Model, ctx: Ctx, agentId = m.openId) {
+  if (!m.features.multipleChats) {
+    toast(m, 'Multiple chats need a newer Maestro.', 'info');
+    return;
+  }
+  if (!agentId) { toast(m, 'Open a bot first.', 'info'); return; }
+  if (selectedChatId(m, agentId) === MAIN_CHAT_ID) {
+    toast(m, 'Already in Main chat.', 'info');
+    return;
+  }
+  switchChat(m, agentId, MAIN_CHAT_ID, ctx, true);
 }
 
 // ---- Chats overlay (`c` / `/chat`) -------------------------------------------------------------------

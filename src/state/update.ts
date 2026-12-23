@@ -51,7 +51,8 @@ import { attachmentsReading, beginSend, chooseFailed, deliveryUncertain, draftLa
 import { ed, editKey, insert, vertical, type Editor } from './editor.js';
 import { isBound, lookup, lookupNotTyping, type Action } from './keymap.js';
 import { DEFAULT_CHAT, activeThread, focusedBotId, MAIN_CHAT_ID, pendingComposer, selectedChatId, thread, threadForChat, VIEWS, type ChatState, type Draft, type FormField, type Model, type Overlay, type View } from './model.js';
-import { activeTasksForThread, advertisesFeature, chatsForAgent, chatsOverlayKey, chatTasksOverlayKey, cycleChat, detectChatsAndTasks, forgetThread, hydrateActiveTasks, isHiddenMessage, loadThreadTasks, MULTIPLE_CHATS_FLAG, onChatTaskEvent, onTaskThreadStreamEvent, openChatsOverlay, openChatTasksOverlay, PARALLEL_TASKS_FLAG, pruneRoutesForThread, resolveAgentIdForThread, resolveRoutineChatInput, routineChatLabel, sortedTasksForThread } from './chats.js';
+import { activeTasksForThread, advertisesFeature, chatsForAgent, chatsOverlayKey, chatTasksOverlayKey, createSideChat, cycleChat, detectChatsAndTasks, forgetThread, goMainChat, hydrateActiveTasks, isHiddenMessage, loadThreadTasks, MULTIPLE_CHATS_FLAG, onChatTaskEvent, onTaskThreadStreamEvent, openChatsOverlay, openChatTasksOverlay, PARALLEL_TASKS_FLAG, pruneRoutesForThread, resolveAgentIdForThread, resolveRoutineChatInput, routineChatLabel, sortedTasksForThread } from './chats.js';
+import { chatBodyContains, chatPointAt, chatState, clearMouseSel, mouseSelectionText, samePoint } from './mouse-select.js';
 
 /** Side effects the update function may request. The runtime implements them; tests fake them. */
 export interface Ctx {
@@ -1128,6 +1129,8 @@ function send(m: Model, ctx: Ctx, retry?: Draft, confirmed = false) {
   }
   chatOf(m, thId).scroll = 0;
   chatOf(m, thId).sel = null;
+  chatOf(m, thId).mouseSel = null;
+  m.mouseDrag = null;
   const running = m.running;
   const optimistic = !m.features.parallelTasks && claim(running, thId);
   if (optimistic) running.add(thId);
@@ -1157,11 +1160,12 @@ function send(m: Model, ctx: Ctx, retry?: Draft, confirmed = false) {
 }
 
 const WORKSPACE_CMDS = ['/operator', '/search', '/repo', '/btw'];
-const KNOWN_SLASH_CMDS = new Set(['/clear', '/retry', '/copy', '/chat', '/chats', '/tasks', '/stop', '/cancel', '/steer', '/task', '/help', '/theme', '/attach', ...WORKSPACE_CMDS]);
+const KNOWN_SLASH_CMDS = new Set(['/clear', '/retry', '/copy', '/chat', '/chats', '/side', '/main', '/tasks', '/stop', '/cancel', '/steer', '/task', '/help', '/theme', '/attach', ...WORKSPACE_CMDS]);
 
 function slash(m: Model, s: string, ctx: Ctx): boolean {
   const [name] = s.split(/\s+/, 1);
-  const cmd = WORKSPACE_CMDS.includes(name.toLowerCase()) ? name.toLowerCase() : name;
+  const lower = name.toLowerCase();
+  const cmd = WORKSPACE_CMDS.includes(lower) || lower === '/side' || lower === '/main' ? lower : name;
   const arg = s.slice(cmd.length).trim();
   const clear = () => { m.input = ed(); m.histIdx = null; m.composerPopup = { idx: 0, dismissed: null }; };
   switch (cmd) {
@@ -1177,6 +1181,8 @@ function slash(m: Model, s: string, ctx: Ctx): boolean {
     case '/retry': clear(); act(m, 'retry', ctx); return true;
     case '/copy': clear(); act(m, 'copy-last', ctx); return true;
     case '/chat': case '/chats': clear(); openChatsOverlay(m, ctx); return true;
+    case '/side': clear(); createSideChat(m, ctx, arg); return true;
+    case '/main': clear(); goMainChat(m, ctx); return true;
     case '/tasks': clear(); openChatTasksOverlay(m, ctx); return true;
     case '/stop': {
       if (!arg) {
@@ -1642,6 +1648,8 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'peer-groups': case 'bot-connections': case 'bot-messaging': case 'messaging-limits': openMessaging(m, ctx, a); return;
     case 'run-setup': runSetupAgain(m, ctx); return;
     case 'chats': openChatsOverlay(m, ctx); return;
+    case 'new-side-chat': createSideChat(m, ctx); return;
+    case 'main-chat': goMainChat(m, ctx); return;
     case 'prev-chat': cycleChat(m, -1, ctx); return;
     case 'next-chat': cycleChat(m, 1, ctx); return;
     case 'chat-tasks': openChatTasksOverlay(m, ctx); return;
@@ -1944,7 +1952,40 @@ function scrollBy(offset: number, delta: number, max: number) {
   return Math.max(0, Math.min(start + delta, max));
 }
 
+function finishMouseDrag(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, ctx: Ctx) {
+  const drag = m.mouseDrag;
+  m.mouseDrag = null;
+  if (!drag) return;
+  const cs = m.chat[drag.threadId];
+  if (!cs?.mouseSel) return;
+  const pt = chatPointAt(m, ev.x, ev.y, true);
+  if (pt) cs.mouseSel = { ...cs.mouseSel, head: pt };
+  if (!drag.moved && samePoint(cs.mouseSel.anchor, cs.mouseSel.head)) {
+    cs.mouseSel = null;
+    return;
+  }
+  const text = mouseSelectionText(m);
+  if (!text) { cs.mouseSel = null; return; }
+  ctx.copy(text);
+  toast(m, 'Copied selection.', 'ok');
+}
+
 function mouse(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, ctx: Ctx) {
+  if (ev.pixels) return;
+  if (m.overlays.length && m.mouseDrag) m.mouseDrag = null;
+  if (m.mouseDrag && (ev.action === 'drag' || ev.action === 'up')) {
+    if (ev.action === 'drag' && ev.button !== 0) return;
+    const cs = m.chat[m.mouseDrag.threadId];
+    if (ev.action === 'drag' && cs?.mouseSel) {
+      const pt = chatPointAt(m, ev.x, ev.y, true);
+      if (pt) {
+        if (!samePoint(pt, cs.mouseSel.anchor)) m.mouseDrag.moved = true;
+        cs.mouseSel = { ...cs.mouseSel, head: pt };
+      }
+      return;
+    }
+    if (ev.action === 'up') { finishMouseDrag(m, ev, ctx); return; }
+  }
   if (ev.action === 'wheelup' || ev.action === 'wheeldown') {
     if (m.overlays.length) {
       const o = m.overlays[m.overlays.length - 1];
@@ -2030,10 +2071,22 @@ function mouse(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, ctx: Ctx) {
     case 'bots-area': m.focus = 'bots'; return;
     case 'header-model': act(m, 'run-settings', ctx); return;
     case 'header-chats': openChatsOverlay(m, ctx, m.openId); return;
+    case 'header-new-chat': createSideChat(m, ctx); return;
+    case 'header-main-chat': goMainChat(m, ctx); return;
     case 'header-tasks': case 'task-strip': openChatTasksOverlay(m, ctx, undefined, m.openId); return;
     case 'header-approvals': act(m, 'approvals', ctx); return;
     case 'chat-input': if (m.openId) { m.requestFocus = null; m.focus = 'input'; } return;
-    case 'chat-body': if (m.openId) m.focus = 'chat'; return;
+    case 'chat-body': {
+      if (!m.openId) return;
+      m.focus = 'chat';
+      const pt = chatPointAt(m, ev.x, ev.y);
+      const cs = chatState(m);
+      if (pt && cs && chatBodyContains(m, ev.x, ev.y)) {
+        cs.mouseSel = { anchor: pt, head: pt };
+        m.mouseDrag = { threadId: activeThread(m)!, moved: false };
+      } else clearMouseSel(m);
+      return;
+    }
     case 'panel-row': {
       if (h.immediate) {
         m.focus = 'chat';
@@ -2207,7 +2260,11 @@ function chatAction(m: Model, a: Action, ctx: Ctx) {
       else m.overlays.push({ kind: 'detail', title: b.kind === 'code' ? `Code (${b.code?.lang || 'text'})` : 'Message', text: b.kind === 'code' ? b.text : b.text, markdown: b.kind === 'message', scroll: 0 });
       return;
     }
-    case 'copy-block': { const b = selectedBlock(m); if (!b) return act(m, 'copy-last', ctx); ctx.copy(b.text); toast(m, `Copied ${b.kind === 'code' ? 'code' : b.kind === 'tool' ? 'tool output' : 'message'}.`, 'ok'); return; }
+    case 'copy-block': {
+      const mouseText = mouseSelectionText(m);
+      if (mouseText) { ctx.copy(mouseText); toast(m, 'Copied selection.', 'ok'); return; }
+      const b = selectedBlock(m); if (!b) return act(m, 'copy-last', ctx); ctx.copy(b.text); toast(m, `Copied ${b.kind === 'code' ? 'code' : b.kind === 'tool' ? 'tool output' : 'message'}.`, 'ok'); return;
+    }
     case 'pager': { const b = selectedBlock(m) ?? (() => { const r = lastReply(m); return r ? { text: r.content } : null; })(); if (b) run(ctx, ctx.page(b.text)); return; }
     case 'run-code': return runCode(m, ctx);
     case 'focus-input': m.focus = 'input'; return;

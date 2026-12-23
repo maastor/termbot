@@ -39,7 +39,7 @@ Options
       --no-color         no colours (also NO_COLOR=1)
       --color <depth>    force 16, 256 or truecolor
       --ascii            ASCII only: no box drawing, half blocks or emoji
-      --no-mouse         don't capture the mouse (lets the terminal select text)
+      --no-mouse         don't capture the mouse (terminal does its own selection)
       --notify[=mode]    notify on replies/approvals when you're elsewhere: bell, osc, all (default all)
       --no-links         don't emit OSC 8 hyperlinks
       --no-update-check  disable background update checks, downloads and installation this run

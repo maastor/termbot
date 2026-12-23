@@ -8,6 +8,8 @@ export type HitAction =
   | { kind: 'bots-area' }
   | { kind: 'header-model' }
   | { kind: 'header-chats' }
+  | { kind: 'header-new-chat' }
+  | { kind: 'header-main-chat' }
   | { kind: 'header-tasks' }
   | { kind: 'header-approvals' }
   | { kind: 'task-strip' }

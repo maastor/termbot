@@ -211,7 +211,11 @@ export function helpLines(m: Model, w: number): Line[] {
     ['/retry', 'Retry a failed message or the last ordinary chat message'],
     ['/copy', 'Copy the last reply'],
     ['/stop', 'Stop the reply'],
-    ...(m.features.multipleChats ? [['/chat', 'Open Chats switcher'] as [string, string]] : []),
+    ...(m.features.multipleChats ? [
+      ['/chat', 'Open Chats switcher'] as [string, string],
+      ['/side [title]', 'New side chat (Main keeps running)'] as [string, string],
+      ['/main', 'Return to Main chat'] as [string, string],
+    ] : []),
     ...(m.features.parallelTasks ? [
       ['/task <prompt>', 'Start a parallel background task'] as [string, string],
       ['/steer #N <text>', 'Steer or redirect task #N'] as [string, string],
@@ -231,7 +235,7 @@ export function helpLines(m: Model, w: number): Line[] {
   }
   out.push([]);
   out.push([{ text: 'Diagnostics: termbot doctor · bundled server: termbot server logs', style: { fg: C(t.dim) } }]);
-  if (m.cfg.mouse) out.push([{ text: 'Mouse: wheel scrolls the pane under the pointer; click a bot to open it.', style: { fg: C(t.dim) } }]);
+  if (m.cfg.mouse) out.push([{ text: 'Mouse: wheel scrolls; drag chat text to select and copy; click a bot to open it.', style: { fg: C(t.dim) } }]);
   return out.flatMap(line => lineWidth(line) > w ? wrap(line, w, [], [{ text: '    ' }]) : [line]);
 }
 

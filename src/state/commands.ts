@@ -33,6 +33,8 @@ export function commands(m: Model): Command[] {
   add('messaging-limits', 'Global messaging limits (all bots)', undefined, m.features.messagingV2);
   add('run-setup', 'Run setup again (Maestro server)');
   add('chats', 'Chats for this bot (switch, new, rename, archive)', 'c', m.features.multipleChats && open);
+  add('new-side-chat', 'New side chat for this bot', '/side', m.features.multipleChats && open);
+  add('main-chat', 'Back to Main chat', '/main', m.features.multipleChats && open);
   add('prev-chat', 'Previous chat', '[', m.features.multipleChats && open);
   add('next-chat', 'Next chat', ']', m.features.multipleChats && open);
   add('chat-tasks', 'Parallel tasks for this chat (inspect, steer, cancel)', 't', m.features.parallelTasks && open);

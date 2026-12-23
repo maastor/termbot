@@ -3,6 +3,15 @@
 All notable changes to termBot. The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- Drag across chat text to select it. Releasing copies the selection through OSC 52. Wheel, clicks, and the existing `y` / `Y` / `/copy` paths still work. `--no-mouse` still leaves selection to the terminal.
+- `/side [title]` creates a new chat for the open bot and switches to it. The header `+` does the same in one click. `/main` or the header `Main` control returns to Main chat. `/btw` stays the one-off side question.
+
+### Fixed
+- Chat text can be selected with the mouse while mouse capture is on. Capture previously swallowed the drag, and the chat ignored drag events.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added
