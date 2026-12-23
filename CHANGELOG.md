@@ -5,9 +5,15 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
 ### Added
 - Drag across chat text to select it. Releasing copies the selection through OSC 52. Wheel, clicks, and the existing `y` / `Y` / `/copy` paths still work. `--no-mouse` still leaves selection to the terminal.
 - `/side [title]` creates a new chat for the open bot and switches to it. The header `+` does the same in one click. `/main` or the header `Main` control returns to Main chat. `/btw` stays the one-off side question.
+- Scan installed Claude Code, Cursor, and Codex MCP servers and skills on the Maestro host. Preview shows names and sources, masks secret values, and imports only after confirmation.
+- In `/repo`, `w` registers or removes a local repository workspace. New tasks can use a worktree or a clone, and `c` cleans up a finished worktree.
+- Proactive check-ins can be turned on globally or per bot, with an interval and a test run. Suggestions arrive as toasts and leave the open chat in place.
+- Set a global or per-bot worker model and effort. Tasks show the resolved worker model, effort, and source.
 
 ### Fixed
 - Chat text can be selected with the mouse while mouse capture is on. Capture previously swallowed the drag, and the chat ignored drag events.
