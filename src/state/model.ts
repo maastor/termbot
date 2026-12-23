@@ -161,6 +161,8 @@ export interface Model {
   attachments: Draft['attachments'];
   panels: Panels;
   attachPane: boolean;
+  /** First visible tab when the tab bar overflows. Cleared when the view changes. */
+  tabShift?: number;
   overlays: Overlay[];
   toast: Toast | null;
   lastClick?: { at: number; id: string };

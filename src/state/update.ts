@@ -2078,7 +2078,8 @@ function mouse(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, ctx: Ctx) {
       else m.lastClick = { at: m.now, id: clickId };
       return;
     }
-    case 'tab': act(m, `view-${h.view}`, ctx); return;
+    case 'tab': m.tabShift = undefined; act(m, `view-${h.view}`, ctx); return;
+    case 'tab-shift': m.tabShift = Math.max(0, (m.tabShift ?? 0) + h.dir); return;
     case 'bot': m.botCursor = h.agentId; openAgent(m, h.agentId, ctx, true); return;
     case 'bots-area': m.focus = 'bots'; return;
     case 'header-model': act(m, 'run-settings', ctx); return;
