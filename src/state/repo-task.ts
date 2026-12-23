@@ -27,6 +27,7 @@ function reviewText({ task, steers, messages }: ChatTaskDetail, review: Reposito
   const repo = task.repository!;
   const lines = [
     `${repo.id} · #${task.taskNumber} ${task.status} · ${task.threadId}`,
+    ...(task.worker ? [`Worker: ${task.worker.model || 'default'}${task.worker.effort ? ` · ${task.worker.effort}` : ''} · ${task.worker.source}`] : []),
     `${task.agentId} / ${task.parentThreadId}`,
     `Branch: ${repo.branch}`, `Base: ${repo.baseCommit}`, `Checkout: ${task.workspaceDir}`,
     ...deliveryLines(review),

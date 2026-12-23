@@ -64,6 +64,12 @@ export interface Approval {
   /** From the policy engine (newer servers): risk class, always-ask kinds, what "Always allow" would match. */
   risk?: string; kinds?: string[]; target?: string; rememberTool?: string;
 }
+export interface WorkerDefaultsView {
+  model: string;
+  effort: string;
+  bots: Record<string, { model: string; effort: string }>;
+}
+
 export interface CheckinView {
   enabled: boolean;
   intervalMin: number;
@@ -330,6 +336,7 @@ export interface ChatTask {
   status: ChatTaskStatus;
   workspaceDir: string;
   repository?: { id: string; baseCommit: string; branch: string; mode?: 'clone' | 'worktree' };
+  worker?: { model: string; effort: string; source: 'task' | 'bot' | 'global' | 'parent' };
   summary: string;
   result: string;
   error: string | null;

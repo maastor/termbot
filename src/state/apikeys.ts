@@ -14,6 +14,7 @@ export const SETTINGS_SCREENS: readonly SettingsScreenItem[] = [
   { key: ':open-policy', cmd: 'policy', label: 'Policy', desc: 'Approval levels & rules' },
   { key: ':open-mcp', cmd: 'mcp', label: 'MCP', desc: 'MCP servers & tools' },
   { key: ':open-checkins', cmd: 'checkins', label: 'Check-ins', desc: 'Proactive check-ins' },
+  { key: ':open-worker', cmd: 'worker-defaults', label: 'Worker', desc: 'Worker model and effort' },
   { key: ':open-secrets', cmd: 'stored-secrets', label: 'Secrets', desc: 'Stored bot secrets' },
   { key: ':open-triggers', cmd: 'triggers', label: 'Triggers', desc: 'Routine triggers & events' },
   { key: ':open-usage', cmd: 'usage', label: 'Usage', desc: 'Usage, caps & prices', shortcut: 'U' },

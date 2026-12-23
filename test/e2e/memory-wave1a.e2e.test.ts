@@ -113,11 +113,11 @@ run('e2e: phase5 wave 1a (hybrid memory, budget gauge, undo journal, cloud conse
     // 7 Settings shows Memory embeddings & Upkeep helper (below global providers fold)
     await p.keys('7');
     await p.waitFor('Global providers & keys');
-    for (let i = 0; i < 30; i++) await p.keys(KEYS.down);
+    for (let i = 0; i < 40; i++) await p.keys(KEYS.down);
     await p.waitFor('Memory embeddings');
     await p.waitFor('Upkeep helper');
     // Move up from :upd-channel -> :upd-auto -> :mem-helper -> :mem-embeddings
-    await p.keys(KEYS.up, KEYS.up, KEYS.up, KEYS.enter);
+    await p.keys(KEYS.up, KEYS.up, KEYS.up, KEYS.up, KEYS.enter);
     await p.waitFor('OpenAI (cloud)');
     await p.keys(KEYS.down, KEYS.down, KEYS.enter);
     await p.waitFor('Enable OpenAI embeddings?');
