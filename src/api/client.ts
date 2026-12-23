@@ -111,6 +111,10 @@ export class Api {
   removeRepositoryWorkspace = (id: string) => this.del<{ ok: boolean }>(`/api/repository-workspaces/${enc(id)}`);
   cleanupRepositoryTask = (agentId: string, chatId: string, taskId: string) =>
     this.post<{ ok: boolean; removed: boolean }>(`/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/tasks/${enc(taskId)}/repository-cleanup`, {});
+  checkins = () => this.get<import('./types.js').CheckinView>('/api/checkins');
+  putCheckins = (body: { enabled?: boolean; intervalMin?: number; bots?: Record<string, { enabled?: boolean; intervalMin?: number }> }) =>
+    this.put<import('./types.js').CheckinView>('/api/checkins', body);
+  runCheckin = (agentId: string, force = true) => this.post<{ ran: boolean; text: string | null; quiet: boolean }>('/api/checkins/run', { agentId, force });
   repositoryReview = (agentId: string, chatId: string, taskId: string) =>
     this.get<RepositoryReview>(`/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/tasks/${enc(taskId)}/review`, { timeoutMs: 60_000 });
   repositoryDelivery = (agentId: string, chatId: string, taskId: string) =>

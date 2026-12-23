@@ -64,6 +64,12 @@ export interface Approval {
   /** From the policy engine (newer servers): risk class, always-ask kinds, what "Always allow" would match. */
   risk?: string; kinds?: string[]; target?: string; rememberTool?: string;
 }
+export interface CheckinView {
+  enabled: boolean;
+  intervalMin: number;
+  bots: { agentId: string; name: string; enabled: boolean; intervalMin: number; lastAt: number | null; lastText: string | null }[];
+}
+
 export interface InstalledScan {
   host?: string;
   sources?: { id: string; label: string; mcpPath?: string | null; skillsPath?: string | null; mcpFound?: boolean; skillsFound?: boolean }[];
@@ -225,7 +231,10 @@ export type AppEvent =
   | { type: 'channels_changed' }
   | { type: 'tables_changed'; tableName?: string }
   | { type: 'context.usage'; usage: ContextUsageSnapshot }
-  | { type: 'compaction.status'; threadId: string; agentId: string; compacting: boolean; compactedTurns?: number; compactionCount: number; lastCompactedAt: number | null; method?: string };
+  | { type: 'compaction.status'; threadId: string; agentId: string; compacting: boolean; compactedTurns?: number; compactionCount: number; lastCompactedAt: number | null; method?: string }
+  | { type: 'repositories_changed' }
+  | { type: 'checkin'; agentId: string; text: string; at: number }
+  | { type: 'checkins_changed'; checkins?: CheckinView };
 
 export interface ContextUsageSnapshot {
   threadId: string;
