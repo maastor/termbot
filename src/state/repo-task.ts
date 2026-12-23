@@ -1,6 +1,6 @@
 import { ApiError } from '../api/client.js';
 import type { RepositoryDelivery } from '../api/repository-delivery.js';
-import type { ChatTask, ChatTaskDetail, RepositoryOptions, RepositoryReview } from '../api/types.js';
+import type { ChatTask, ChatTaskDetail, RepositoryOptions, RepositoryReview, RepositoryWorkspace } from '../api/types.js';
 import { sanitize, sanitizeInline } from '../term/width.js';
 import { adminOverlay, openAdmin } from './admin.js';
 import { isActiveTaskStatus, openChatTasksOverlay } from './chats.js';
@@ -77,13 +77,13 @@ export function openRepoTasks(m: Model, ctx: Ctx, agentId = focusedBotId(m)) {
       a.error = undefined;
       a.loading = false;
       a.head = [sanitizeInline(available.blocked ?? (available.repositories.length
-        ? 'n starts an isolated copy of local HEAD. No remote or automatic commit.'
-        : 'No sources enabled. Set MAESTRO_REPOSITORIES on the Maestro server.'))];
+        ? (m.features.repositoryWorktree ? 'n starts a worktree or clone of local HEAD. No remote or automatic commit.' : 'n starts an isolated copy of local HEAD. No remote or automatic commit.')
+        : (m.features.repositoryWorkspaces ? 'No sources yet. w registers a local repo or folder.' : 'No sources enabled. Set MAESTRO_REPOSITORIES on the Maestro server.')))];
       const keep = selectId ?? a.rows[a.idx]?.id;
       selectId = undefined;
       a.rows = tasks.filter(owns).sort((a, b) => b.taskNumber - a.taskNumber).map((task) => ({
         id: task.id, data: task,
-        label: sanitizeInline(`#${task.taskNumber} ${task.status} · ${task.repository!.id} @ ${task.repository!.baseCommit.slice(0, 8)}`),
+        label: sanitizeInline(`#${task.taskNumber} ${task.status} · ${task.repository!.id} @ ${task.repository!.baseCommit.slice(0, 8)}${task.repository!.mode ? ` · ${task.repository!.mode}` : ''}`),
         detail: sanitizeInline(task.prompt),
         tone: task.awaitingHuman !== 'none' ? 'warn' : task.status === 'error' ? 'err' : undefined,
       }));
@@ -101,7 +101,7 @@ export function openRepoTasks(m: Model, ctx: Ctx, agentId = focusedBotId(m)) {
     screen, title: sanitizeInline(`Repository tasks · ${agent.name} / ${chatId}`), reload,
     empty: 'No repository tasks in this chat.',
     on: ['chat_task.created', 'chat_task.updated', 'chat_task.completed', 'chat_task.failed', 'chat_task.cancelled',
-      'chat_task.interrupted', 'pause_changed', 'computers_changed'],
+      'chat_task.interrupted', 'pause_changed', 'computers_changed', 'repositories_changed'],
     keys: [
       { keys: ['n'], label: 'n new', run(m, ctx, _, a) {
         if (!options || !current(a)) return;
@@ -112,19 +112,33 @@ export function openRepoTasks(m: Model, ctx: Ctx, agentId = focusedBotId(m)) {
           items: options.repositories.map((id) => ({ label: sanitizeInline(id), value: id, hint: 'committed HEAD' })),
           pick(repositoryId) {
             if (!current(a) || !options?.repositories.includes(repositoryId)) return;
-            form(m, sanitizeInline(`New repo task · ${agent.name} / ${repositoryId}`), [
-              field('prompt', 'Coding task', '', { multiline: true, hint: 'Isolated local branch · no remote · leave edits for review' }),
+            const modes = options.modes?.[repositoryId];
+            const askPrompt = (mode?: 'clone' | 'worktree') => form(m, sanitizeInline(`New repo task · ${agent.name} / ${repositoryId}${mode ? ` · ${mode}` : ''}`), [
+              field('prompt', 'Coding task', '', { multiline: true, hint: mode === 'worktree' ? 'Worktree of the source checkout · no remote · leave edits for review' : 'Isolated local branch · no remote · leave edits for review' }),
             ], ({ prompt }) => {
               const top = m.overlays.at(-1);
               if (top?.kind !== 'form' || !current(a)) return;
               if (!prompt.trim() || prompt.trim().length > 10_000) { top.error = 'Describe the task in 1–10,000 characters.'; return; }
-              submitForm(m, ctx, () => ctx.api.startRepositoryTask(agent.id, chatId, repositoryId, prompt.trim()), (m, { task }) => {
+              submitForm(m, ctx, () => mode ? ctx.api.startRepositoryTask(agent.id, chatId, repositoryId, prompt.trim(), mode) : ctx.api.startRepositoryTask(agent.id, chatId, repositoryId, prompt.trim()), (m, { task }) => {
                 if (!current(a) || !owns(task)) return;
                 selectId = task.id;
                 reload(m, ctx, a);
                 toast(m, `Repository task #${task.taskNumber} created. Enter to review.`, 'ok');
               });
             }, 'start repo task');
+            if (!m.features.repositoryWorktree || !modes) return askPrompt();
+            m.overlays.push({
+              kind: 'picker', title: 'Checkout mode', idx: modes.default === 'worktree' ? 0 : 1,
+              items: [
+                { label: 'Worktree of the source checkout', value: 'worktree', hint: modes.worktree ? 'default when supported' : 'not available for this repo' },
+                { label: 'Isolated clone', value: 'clone', hint: 'separate copy' },
+              ],
+              pick(mode) {
+                if (mode === 'worktree' && !modes.worktree) return toast(m, 'This repository cannot use a worktree. Choose clone.', 'info');
+                if (mode !== 'worktree' && mode !== 'clone') return;
+                askPrompt(mode);
+              },
+            });
           },
         });
       } },
@@ -196,6 +210,67 @@ export function openRepoTasks(m: Model, ctx: Ctx, agentId = focusedBotId(m)) {
         if (selectedChatId(m, agent.id) !== chatId) return toast(m, 'Chat changed. Reopen repository tasks.');
         openChatTasksOverlay(m, ctx, row!.id, agent.id);
       } },
+      { keys: ['w'], label: 'w workspaces', run(m, ctx) {
+        if (!m.features.repositoryWorkspaces) return toast(m, 'Workspace registration needs a newer Maestro.', 'info');
+        openRepositoryWorkspaces(m, ctx, () => { const screenAdmin = adminOverlay(m, screen); if (screenAdmin) reload(m, ctx, screenAdmin); });
+      } },
+      { keys: ['c'], label: 'c cleanup', needsRow: true, run(m, ctx, row, a) {
+        const task: ChatTask = row!.data;
+        if (!current(a) || !owns(task)) return;
+        if (!m.features.repositoryWorktree) return toast(m, 'Worktree cleanup needs a newer Maestro.', 'info');
+        if (task.repository?.mode !== 'worktree') return toast(m, 'Cleanup is for finished worktree tasks.', 'info');
+        if (task.status === 'queued' || task.status === 'running') return toast(m, 'Wait until the task finishes.', 'info');
+        run(whileCurrent(ctx, () => current(a)), ctx.api.cleanupRepositoryTask(agent.id, chatId, task.id), (m, r) => {
+          toast(m, r?.removed ? `Removed the worktree for #${task.taskNumber}.` : `Worktree for #${task.taskNumber} was already gone.`, 'ok');
+          reload(m, ctx, a);
+        }, (m, e) => toast(m, errText(e), 'error'));
+      } },
     ],
   });
+}
+
+function openRepositoryWorkspaces(m: Model, ctx: Ctx, onChanged: () => void) {
+  openAdmin(m, ctx, {
+    screen: 'repository-workspaces',
+    title: 'Repository workspaces',
+    empty: 'No registered workspaces. n registers a repo or a folder of projects.',
+    on: ['repositories_changed'],
+    keys: [
+      { keys: ['n'], label: 'n register', run(m, ctx, _r, a) {
+        form(m, 'Register a repo or folder', [field('path', 'Absolute path', '', { hint: 'a git repo, or a parent folder of repos' })], ({ path }) => {
+          const top = m.overlays.at(-1);
+          if (top?.kind !== 'form') return;
+          if (!path.trim().startsWith('/')) { top.error = 'Use an absolute path.'; return; }
+          submitForm(m, ctx, () => ctx.api.registerRepositoryWorkspace(path.trim()), (m) => {
+            toast(m, 'Workspace registered.', 'ok');
+            a.reload?.(m, ctx, a);
+            onChanged();
+          });
+        }, 'register');
+      } },
+      { keys: ['d', 'x'], label: 'd remove', needsRow: true, run(m, ctx, row, a) {
+        run(ctx, ctx.api.removeRepositoryWorkspace(row!.id), (m) => {
+          toast(m, 'Registration removed. Folders stay on disk.', 'ok');
+          a.reload?.(m, ctx, a);
+          onChanged();
+        }, (m, e) => toast(m, errText(e), 'error'));
+      } },
+    ],
+    reload: (m, ctx, a) => loadWorkspaceRows(m, ctx, a),
+  });
+}
+
+function loadWorkspaceRows(m: Model, ctx: Ctx, a: AdminState) {
+  a.loading = true;
+  run(ctx, ctx.api.repositoryWorkspaces(), (m, r: { workspaces?: RepositoryWorkspace[] }) => {
+    if (adminOverlay(m, 'repository-workspaces') !== a) return;
+    a.rows = (r.workspaces ?? []).map((w) => ({
+      id: w.id,
+      label: sanitizeInline(`${w.kind === 'folder' ? 'Folder' : 'Repo'} · ${w.path}`),
+      detail: sanitizeInline(w.repositories.map((x) => x.id).join(', ') || 'No repositories found'),
+      data: w,
+    }));
+    a.loading = false;
+    a.error = undefined;
+  }, (m, e) => { a.loading = false; a.rows = []; a.error = errText(e); });
 }

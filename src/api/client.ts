@@ -104,8 +104,13 @@ export class Api {
   chatTasks = (agentId: string, chatId = 'main') => this.get<ChatTask[]>(`/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/tasks`);
   repositoryOptions = (agentId: string, chatId: string) =>
     this.get<RepositoryOptions>(`/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/repositories`);
-  startRepositoryTask = (agentId: string, chatId: string, repositoryId: string, prompt: string) =>
-    this.req<{ task: ChatTask }>('POST', `/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/repository-tasks`, { repositoryId, prompt }, { timeoutMs: 120_000 });
+  startRepositoryTask = (agentId: string, chatId: string, repositoryId: string, prompt: string, mode?: 'clone' | 'worktree') =>
+    this.req<{ task: ChatTask }>('POST', `/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/repository-tasks`, { repositoryId, prompt, ...(mode ? { mode } : {}) }, { timeoutMs: 120_000 });
+  repositoryWorkspaces = () => this.get<{ workspaces: import('./types.js').RepositoryWorkspace[] }>('/api/repository-workspaces');
+  registerRepositoryWorkspace = (path: string) => this.post<{ workspace: import('./types.js').RepositoryWorkspace }>('/api/repository-workspaces', { path });
+  removeRepositoryWorkspace = (id: string) => this.del<{ ok: boolean }>(`/api/repository-workspaces/${enc(id)}`);
+  cleanupRepositoryTask = (agentId: string, chatId: string, taskId: string) =>
+    this.post<{ ok: boolean; removed: boolean }>(`/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/tasks/${enc(taskId)}/repository-cleanup`, {});
   repositoryReview = (agentId: string, chatId: string, taskId: string) =>
     this.get<RepositoryReview>(`/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/tasks/${enc(taskId)}/review`, { timeoutMs: 60_000 });
   repositoryDelivery = (agentId: string, chatId: string, taskId: string) =>
