@@ -31,8 +31,12 @@ import { activeRoomPopup, formatRoomTaskStrip } from '../state/rooms.js';
 const C = (c: string) => c || undefined;
 
 export function overlayRect(m: Model, w: number, h: number, top = false): Rect {
-  const W = Math.min(w, m.cols - 4), H = Math.min(h, m.rows - 2);
-  return { x: Math.floor((m.cols - W) / 2), y: top ? Math.min(m.rows - H - 1, Math.max(1, Math.floor(m.rows * 0.12))) : Math.floor((m.rows - H) / 2), w: W, h: H };
+  // Keep the modal above the footer row (rows - 2) and the frame's bottom border.
+  const footerY = m.rows - 2;
+  const W = Math.min(w, m.cols - 4), H = Math.min(h, Math.max(3, footerY - 1));
+  const maxY = Math.max(1, footerY - H);
+  const y = top ? Math.min(maxY, Math.max(1, Math.floor(m.rows * 0.12))) : Math.min(maxY, Math.max(1, Math.floor((footerY - H) / 2)));
+  return { x: Math.floor((m.cols - W) / 2), y, w: W, h: H };
 }
 
 function panel(f: Frame, m: Model, r: Rect, title: string, footer?: string, accent?: string, top = false) {
@@ -303,8 +307,11 @@ function approvals(f: Frame, m: Model, idx: number, top: boolean) {
       const ctxParts = cardContextParts(a, '');
       const where = ctxParts.length ? ` · ${ctxParts.join(' · ')}` : '';
       const exp = `expires ${ago(a.expiresAt, m.now)}`;
-      f.line(r.x + 10, y, clipLine([{ text: agent?.name ?? 'Unknown bot', style: { ...st, bold: true } }, { text: `  wants to use ${a.tool}${where}`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }], Math.max(10, r.w - 10 - width(exp) - 6)), r.w);
-      f.text(r.x + r.w - width(exp) - 3, y, exp, { ...st, fg: sel ? st.fg : C(t.faint) });
+      const title: Line = [{ text: agent?.name ?? 'Unknown bot', style: { ...st, bold: true } }, { text: `  wants to use ${a.tool}${where}`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }];
+      const beside = Math.max(10, r.w - 10 - width(exp) - 6);
+      const titleFits = lineWidth(title) <= beside;
+      f.line(r.x + 10, y, clipLine(title, titleFits ? beside : Math.max(10, r.w - 13)), r.w);
+      if (titleFits) f.text(r.x + r.w - width(exp) - 3, y, exp, { ...st, fg: sel ? st.fg : C(t.faint) });
       f.text(r.x + 10, y + 1, truncate(summaryOf(a), r.w - 13), { ...st, fg: sel ? st.fg : C(t.warn) });
       const viaPrefix = a.via ? `via ${viaLabel(a)} · ` : '';
       const reasonTxt = a.kinds?.length ? `always asks: ${kindsText(a)}${a.reason ? ` · ${a.reason}` : ''}` : a.reason || '';
@@ -553,7 +560,7 @@ function usageView(f: Frame, m: Model, o: Extract<Overlay, { kind: 'usage' }>, i
   f.text(r.x + 3, r.y + 3, truncate(`Cap for all bots: ${capsLine(d.caps?.global)}`, inner), { fg: C(t.dim), bg });
   const rows = botRows(m, d);
   const metric = o.metric ?? 'usd';
-  const chartH = r.h >= 22 && (d.byDay?.length ?? 0) > 0 ? 5 : 0;
+  const chartH = r.h >= 21 && (d.byDay?.length ?? 0) > 0 ? 5 : 0;
   let top = 5;
   if (chartH) {
     const lines = chartLines(d.byDay, metric, inner, chartH, ascii(m));

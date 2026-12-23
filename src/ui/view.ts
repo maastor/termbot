@@ -151,15 +151,19 @@ export function fileScrollMax(m: Model): number {
 }
 
 function drawOverlays(f: Frame, m: Model) {
+  if (m.overlays.length) {
+    // Blank the body so transcript and pane text cannot show beside a modal.
+    const t = m.theme;
+    f.fill({ x: 1, y: 1, w: m.cols - 2, h: Math.max(0, m.rows - 3) }, { bg: C(t.bg), fg: C(t.fg) });
+  }
   for (let i = 0; i < m.overlays.length; i++) drawOverlay(f, m, m.overlays[i], i === m.overlays.length - 1);
   if (m.toast && m.now - m.toast.at < 4000) {
     const t = m.theme;
     const color = m.toast.kind === 'error' ? t.err : m.toast.kind === 'ok' ? t.ok : t.accent;
     const icon = m.toast.kind === 'error' ? (ascii(m) ? '!' : '✕') : m.toast.kind === 'ok' ? (ascii(m) ? '*' : '✓') : (ascii(m) ? 'i' : '●');
-    const right = m.browser ? 22 : 2;
-    const text = truncate(m.toast.text, Math.max(10, m.cols - right - 10));
+    const text = truncate(m.toast.text, Math.max(10, m.cols - 12));
     const w = width(text) + 6;
-    const x = Math.max(1, m.cols - w - right), y = 0;
+    const x = Math.max(1, m.cols - w - 2), y = m.rows - 2;
     const st: Style = { bg: C(t.raised), fg: C(t.strong) };
     f.fill({ x, y, w, h: 1 }, st);
     f.line(x, y, [{ text: ` ${icon} `, style: { ...st, fg: C(color), bold: true } }, { text, style: st }, { text: '  ', style: st }], w);
@@ -447,19 +451,30 @@ export function drawTabs(f: Frame, m: Model, r: Rect, y: number) {
   f.text(r.x, y, (a ? '-' : '─').repeat(r.w), { fg: C(t.rule) });
   const names = { chat: 'Chat', tasks: 'Tasks', routines: 'Routines', memory: 'Memory', skills: 'Skills', files: 'Files', settings: 'Settings', identity: 'Identity' } as const;
   const shown = VIEWS.map((v, i) => ({ v, i })).filter(({ v }) => v !== 'identity' || m.features.identity); // identity only when the server has it
-  // full names if they fit; else the active tab in full and the others as 4 letters (Rout, Memo…); else just their keys
-  const fullL = (v: View, i: number) => ` ${i + 1} ${names[v]} `;
-  const shortL = (v: View, i: number) => ` ${i + 1} ${names[v].slice(0, 4)} `;
-  const keyL = (_v: View, i: number) => ` ${i + 1} `;
+  // Full names when they fit. Otherwise scroll full names so labels are never chopped mid-word.
+  const fullL = (v: View, i: number) => `${i + 1} ${names[v]}`;
   const maxW = Math.max(0, r.w - 4);
-  const totalFor = (other: (v: View, i: number) => string) => shown.reduce((n, { v, i }, idx) => n + width(m.view === v ? fullL(v, i) : other(v, i)) + (idx ? 1 : 0), 0);
-  const other = totalFor(fullL) <= maxW ? fullL : totalFor(shortL) <= maxW ? shortL : keyL;
+  const activeAt = Math.max(0, shown.findIndex(({ v }) => v === m.view));
+  let start = 0, end = shown.length;
+  const span = (from: number, to: number) => shown.slice(from, to).reduce((n, { v, i }, idx) => n + width(fullL(v, i)) + (idx ? 1 : 0), 0);
+  if (span(0, shown.length) > maxW) {
+    start = m.tabShift ?? activeAt; end = Math.min(shown.length, start + 1);
+    if (m.tabShift == null) {
+      start = activeAt; end = activeAt + 1;
+      while (start > 0 && span(start - 1, end) + 2 <= maxW) start--;
+    } else start = Math.max(0, Math.min(start, shown.length - 1));
+    end = start + 1;
+    while (end < shown.length && span(start, end + 1) + 2 <= maxW) end++;
+    while (start > 0 && span(start - 1, end) + 2 <= maxW) start--;
+  }
   const bar: Line = [];
   const tabRects: { view: View; offset: number; w: number }[] = [];
   let used = 0;
-  for (const { v, i } of shown) {
+  const shiftAt: { dir: -1 | 1; offset: number }[] = [];
+  if (start > 0) { shiftAt.push({ dir: -1, offset: 0 }); bar.push({ text: '‹', style: { fg: C(t.faint), bg: C(t.bg) } }); used += 1; }
+  for (const { v, i } of shown.slice(start, end)) {
     const active = m.view === v;
-    const label = active ? fullL(v, i) : other(v, i);
+    const label = fullL(v, i);
     const gap = bar.length ? 1 : 0;
     const lw = width(label);
     if (used + gap + lw > maxW) break;
@@ -473,11 +488,13 @@ export function drawTabs(f: Frame, m: Model, r: Rect, y: number) {
     });
     used += lw;
   }
+  if (end < shown.length) { shiftAt.push({ dir: 1, offset: used }); bar.push({ text: '›', style: { fg: C(t.faint), bg: C(t.bg) } }); used += 1; }
   if (!bar.length) return;
   const rightAlign = m.view === 'chat' && r.w >= 64;
   const x = rightAlign ? Math.max(r.x + 2, r.x + r.w - 2 - used) : r.x + 2;
   f.line(x, y, bar, used);
   for (const tr of tabRects) f.hits.add({ x: x + tr.offset, y, w: tr.w, h: 1 }, { kind: 'tab', view: tr.view }, HIT_Z.control);
+  for (const s of shiftAt) f.hits.add({ x: x + s.offset, y, w: 1, h: 1 }, { kind: 'tab-shift', dir: s.dir }, HIT_Z.control);
 }
 
 function drawChat(f: Frame, m: Model, r: Rect) {

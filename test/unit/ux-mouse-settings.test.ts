@@ -98,6 +98,10 @@ describe('1. Mouse clicks everywhere via hit-target registry', () => {
   ])('clicks tabs cleanly at $cols×$rows without pre-rendering', async ({ cols, rows }) => {
     const t = setupLayered({ cols, rows });
     // Compute tab coordinates from view(t.m), then test headless click on a fresh model of the same layout
+    for (let i = 0; i < 8 && !view(t.m).hits.regions.some((r) => r.action.kind === 'tab' && r.action.view === 'settings'); i++) {
+      const more = hitOf(t.m, (r) => r.action.kind === 'tab-shift' && r.action.dir === 1);
+      click(t.m, t.ctx, center(more).x, center(more).y);
+    }
     const settingsTab = hitOf(t.m, (r) => r.action.kind === 'tab' && r.action.view === 'settings');
     const pt = center(settingsTab);
     click(t.m, t.ctx, pt.x, pt.y);
@@ -105,6 +109,10 @@ describe('1. Mouse clicks everywhere via hit-target registry', () => {
     expect(t.m.view).toBe('settings');
     expect(t.m.focus).toBe('chat');
 
+    for (let i = 0; i < 8 && !view(t.m).hits.regions.some((r) => r.action.kind === 'tab' && r.action.view === 'chat'); i++) {
+      const more = hitOf(t.m, (r) => r.action.kind === 'tab-shift' && r.action.dir === -1);
+      click(t.m, t.ctx, center(more).x, center(more).y);
+    }
     const chatTab = hitOf(t.m, (r) => r.action.kind === 'tab' && r.action.view === 'chat');
     click(t.m, t.ctx, center(chatTab).x, center(chatTab).y);
     expect(t.m.view).toBe('chat');
