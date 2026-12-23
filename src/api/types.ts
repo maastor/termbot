@@ -64,6 +64,15 @@ export interface Approval {
   /** From the policy engine (newer servers): risk class, always-ask kinds, what "Always allow" would match. */
   risk?: string; kinds?: string[]; target?: string; rememberTool?: string;
 }
+export interface InstalledScan {
+  host?: string;
+  sources?: { id: string; label: string; mcpPath?: string | null; skillsPath?: string | null; mcpFound?: boolean; skillsFound?: boolean }[];
+  mcp?: { id: string; name: string; source?: string; sourceLabel?: string; transport?: string; command?: string; args?: string[]; url?: string; secretEnv?: string[]; secretHeaders?: string[]; alreadyImported?: boolean; skipReason?: string | null }[];
+  skills?: { id: string; name: string; description?: string; source?: string; sourceLabel?: string; alreadyImported?: boolean; skipReason?: string | null }[];
+  skipped?: { kind?: string; name?: string; source?: string; reason?: string }[];
+  warnings?: string[];
+}
+
 export interface Health {
   ok: boolean; version: string; uptimeSec: number; schemaVersion: number; shellSandbox?: unknown;
   apiVersion?: number; minClientVersion?: string;

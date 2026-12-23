@@ -370,6 +370,9 @@ export class Api {
   mcpLogs = (id: string) => this.get<{ log: string }>(`/api/mcp/servers/${enc(id)}/logs`);
   patchMcpTools = (id: string, tools: { name: string; enabled?: boolean; policy?: string }[]) => this.patch<any>(`/api/mcp/servers/${enc(id)}/tools`, { tools });
   importMcp = (json: string | object, o: { agentId?: string; dryRun?: boolean } = {}) => this.post<{ created: any[]; skipped: { name: string; reason: string }[]; preview: any[] }>('/api/mcp/import', { json, ...o });
+  scanInstalled = () => this.get<import('./types.js').InstalledScan>('/api/import/installed');
+  importInstalled = (body: { confirm: true; mcp?: string[]; skills?: string[]; agentId?: string | null; skillScope?: 'shared' | 'bot' }) =>
+    this.post<{ created: { name: string }[]; importedSkills: { name: string; scope: string }[]; skipped: { kind?: string; name: string; reason: string }[] }>('/api/import/installed', body);
   mcpOauthStart = (id: string) => this.post<{ authorizeUrl: string; redirectUri?: string }>(`/api/mcp/servers/${enc(id)}/oauth/start`, {});
   mcpOauthDisconnect = (id: string) => this.post<any>(`/api/mcp/servers/${enc(id)}/oauth/disconnect`, {});
 
