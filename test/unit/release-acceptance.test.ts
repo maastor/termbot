@@ -97,6 +97,47 @@ describe('test report evidence', () => {
 });
 
 describe('release acceptance', () => {
+  it.skipIf(process.platform === 'win32')('preserves runner failures and reports only public test diagnostics', () => {
+    const root = temp();
+    const fixture = `
+      const file = process.argv.find(a => a.startsWith('--outputFile=')).split('=')[1];
+      console.error('PRIVATE runner output');
+      if (process.env.REPORT) require('node:fs').writeFileSync(file, process.env.REPORT);
+      process.exitCode = Number(process.env.STATUS);
+    `;
+    const run = (suite: string, report: string, status = 17) => {
+      const result = spawnSync('sh', [path.join(scripts, 'run-tests.sh'), suite, process.execPath, '-e', fixture, '--'], {
+        encoding: 'utf8', env: { PATH: process.env.PATH, RUNNER_TEMP: root, REPORT: report, STATUS: String(status) },
+      });
+      const output = result.stdout + result.stderr;
+      expect(output).not.toMatch(/PRIVATE|::warning::/);
+      expect(result.status, output).toBe(status || 1);
+      return output;
+    };
+    const file = path.resolve(import.meta.dirname, '../integration/server.test.ts');
+    const line = fs.readFileSync(file, 'utf8').split('\n').findIndex(s => s.includes('expect(isMaestroHealth(h)).toBe(')) + 1;
+    const failure = {
+      title: 'health passes the version handshake', status: 'failed',
+      failureMessages: [`AssertionError: PRIVATE payload\n    at ${file}:${line}:7\n::warning::PRIVATE`],
+    };
+    const report = JSON.stringify({ success: false, testResults: [
+      { name: file, status: 'failed', assertionResults: [failure, {
+        title: 'PRIVATE dynamic title', status: 'failed',
+        failureMessages: ['Error: Property failed\n{ seed: -24, path: "1:8", endOnFailure: true }\nCounterexample: PRIVATE'],
+      }] },
+      { name: '/PRIVATE/test/PRIVATE.test.ts', status: 'failed', message: 'PRIVATE setup error' },
+    ] });
+    expect(run('unit', '')).toContain('report');
+    expect(run('unit', 'PRIVATE invalid JSON')).toContain('report');
+    expect(run('unit', '{"success":true,"testResults":[]}')).toContain('17');
+    const output = run('server', report);
+    expect(output).toContain(`test/integration/server.test.ts:${line}:7`);
+    expect(output).toContain('AssertionError: toBe');
+    expect(output).toContain('seed: -24, path: "1:8"');
+    expect(run('server', report, 0)).toContain('health passes the version handshake');
+    expect(run('maestro', report)).not.toMatch(/handshake|server\.test|AssertionError/);
+  });
+
   function check(suite: string, cases: Record<string, string[]>, alter?: (results: {
     name: string; status: string; assertionResults: { title: string; status: string }[];
   }[]) => void) {

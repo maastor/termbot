@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { KEYS, Pty } from '../harness/pty.js';
-import { TestServer, freePort, serverAvailable } from '../harness/server.js';
+import { TestServer, freePort, reserveDiscoveryPorts, serverAvailable } from '../harness/server.js';
 import { home, launch, sleep } from './env.js';
 
 const run = serverAvailable() ? describe : describe.skip;
@@ -32,20 +32,26 @@ run('e2e: connection', () => {
     } finally { await p.kill(); }
   });
 
-  it('first run with no config: discovery finds nothing and shows onboarding steps; q quits cleanly', async () => {
+  it('first run with no config: discovery finds nothing and shows diagnostics; q quits cleanly', async () => {
+    const releasePorts = await reserveDiscoveryPorts();
     const h = home();
-    const p = new Pty({ env: { TERMBOT_HOME: h } });
+    const p = new Pty({ env: { TERMBOT_HOME: h, TERMBOT_ROOT: path.join(h, 'no-install') } });
     try {
-      // Discovery probes 7777–7787; on a shared box something may answer there, so accept either outcome.
-      const s = await p.waitFor(/Welcome to termBot|termBot\s/, 15_000);
-      if (s.includes('Welcome to termBot')) {
-        expect(s).toContain('Start the server');
-        await p.keys('q');
-        // Exit 1 = quit before ever connecting (documented in termbot(1)), so scripts can tell.
-        expect(await Promise.race([p.exited, sleep(4000).then(() => -1)])).toBe(1);
-        restored(p);
-      }
-    } finally { await p.kill(); }
+      const s = await p.waitFor('No server found on 127.0.0.1:7777–7787', 15_000);
+      expect(s).toContain('Welcome to termBot');
+      expect(s).toContain("Can't reach Maestro");
+      expect(s).toContain('Diagnostics: termbot doctor');
+      expect(s).toContain('Bundled Maestro: termbot server logs');
+      expect(s).toContain('r retry now · s server URL · q quit');
+      await p.keys('q');
+      // Exit 1 = quit before ever connecting (documented in termbot(1)), so scripts can tell.
+      expect(await Promise.race([p.exited, sleep(4000).then(() => -1)])).toBe(1);
+      restored(p);
+    } finally {
+      releasePorts();
+      await p.kill();
+      fs.rmSync(h, { recursive: true, force: true });
+    }
   });
 
   it('s on the can\'t-reach screen changes the server URL and connects', async () => {

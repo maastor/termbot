@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 
 // Require whole files, with a floor for truncated reports and named lifecycle checks
 // that an unrelated new test cannot replace.
@@ -59,11 +60,45 @@ const suites = {
     'repository-delivery': { min: 16 },
   },
 };
-const [suite, file] = process.argv.slice(2);
+// Reports can contain private server responses, screenshots and interpolated test data.
+// Only print public source literals, numeric locations and known error categories.
+function describeFailures(results) {
+  for (const result of results) {
+    if (result?.status !== 'failed' || typeof result.name !== 'string') continue;
+    const name = path.relative(path.resolve(import.meta.dirname, '../..'), result.name);
+    if (!/^test\/(?:(?:unit|integration|e2e)\/)?[\w.-]+\.test\.ts$/.test(name)) continue;
+    const source = fs.readFileSync(result.name, 'utf8');
+    const lines = source.split('\n');
+    console.error(`Failed ${name}`);
+    for (const [index, test] of result.assertionResults.entries()) {
+      if (test.status !== 'failed') continue;
+      const title = typeof test.title === 'string' && !/[\r\n\x1b]|::|##\[/.test(test.title)
+        && source.includes(`('${test.title}',`) ? test.title : `case #${index + 1}`;
+      const message = test.failureMessages?.[0] ?? '';
+      const location = message.split(`${name}:`)[1]?.match(/^\d+:\d+/)?.[0];
+      const kind = message.match(/^(AssertionError|TestTimeoutError|HookTimeoutError|TypeError|RangeError|Error: timed out waiting|Error: process exited|Error: Property failed)\b/)?.[0] ?? 'Error';
+      const matcher = location && lines[parseInt(location, 10) - 1]?.match(/\.(to[A-Z]\w*)\(/)?.[1];
+      const seed = message.match(/^\{ seed: -?\d+, path: "[\d:]*"/m)?.[0];
+      console.error(`  ${name}${location ? `:${location}` : ''} — ${title} (${kind}${matcher ? `: ${matcher}` : ''})${seed ? ` ${seed} }` : ''}`);
+    }
+  }
+}
+
+const [suite, file, status = '0'] = process.argv.slice(2);
 if (!Object.hasOwn(suites, suite) || !file) throw new Error('Usage: check-tests.mjs unit|server|maestro report.json');
-const report = JSON.parse(fs.readFileSync(file, 'utf8'));
-if (report.success !== true || report.numFailedTests !== 0 || report.numFailedTestSuites !== 0) {
-  throw new Error(`Failed ${suite} test report.`);
+let report;
+try {
+  report = JSON.parse(fs.readFileSync(file, 'utf8'));
+} catch {
+  throw new Error(`Missing or invalid ${suite} test report (runner exit ${status}).`);
+}
+if (status !== '0' || report?.success !== true || report.numFailedTests !== 0 || report.numFailedTestSuites !== 0) {
+  console.error(`Failed ${suite} test report (runner exit ${status}).`);
+  if (suite !== 'maestro') {
+    try { describeFailures(report.testResults); }
+    catch { console.error('Incomplete failure details.'); }
+  }
+  process.exit(1);
 }
 for (const [name, { min, required = [], optional = [] }] of Object.entries(suites[suite])) {
   const suffix = `/test/${name}.test.ts`;

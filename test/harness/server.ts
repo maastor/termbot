@@ -12,6 +12,34 @@ export async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => resolve(p)); }); s.on('error', reject); });
 }
 
+// Maestro also searches common install directories outside PATH.
+export function noHostClis(home: string) {
+  const missing = path.join(home, 'no-cli');
+  return {
+    CLAUDE_CODE_BIN: missing, CURSOR_AGENT_BIN: missing, GEMINI_CLI_BIN: missing,
+    CODEX_BIN: missing, GROK_BIN: missing, ANTIGRAVITY_BIN: missing,
+  };
+}
+
+// Auto-start must never discover or configure an unrelated local Maestro.
+export async function reserveDiscoveryPorts() {
+  const listeners: net.Server[] = [];
+  const close = () => { for (const server of listeners) server.close(); };
+  try {
+    for (let port = 7777; port <= 7787; port++) {
+      const server = net.createServer(socket => socket.destroy());
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject).listen(port, '127.0.0.1', resolve);
+      });
+      listeners.push(server);
+    }
+    return close;
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
 /**
  * A real Maestro server with the mock provider in a temp DATA_DIR. `restart()` keeps the data
  * (for reconnect tests); `stop()` kills it.

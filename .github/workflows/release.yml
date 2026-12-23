@@ -84,10 +84,9 @@ jobs:
           test -s test-results/verify-maestro/build.json
           test -s dist/server/index.js
           test -s dist/web/index.html
-          env -i HOME="$(mktemp -d)" PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" LLM_PROVIDER=mock MAESTRO_DISABLE_UPDATE_CHECK=1 \
-            npm run test:contracts -- test/operator.test.ts test/operator-actions.test.ts test/repository-tasks.test.ts test/repository-delivery.test.ts \
-            --reporter=json --outputFile="$RUNNER_TEMP/maestro.json" >"$RUNNER_TEMP/contracts.log" 2>&1
-          node ../termbot/scripts/release/check-tests.mjs maestro "$RUNNER_TEMP/maestro.json" >>"$RUNNER_TEMP/contracts.log" 2>&1
+          sh ../termbot/scripts/release/run-tests.sh maestro \
+            env -i HOME="$(mktemp -d)" PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" LLM_PROVIDER=mock MAESTRO_DISABLE_UPDATE_CHECK=1 \
+            npm run test:contracts -- test/operator.test.ts test/operator-actions.test.ts test/repository-tasks.test.ts test/repository-delivery.test.ts
       - name: Run required unit, integration and end-to-end suites
         working-directory: termbot
         env:
@@ -95,10 +94,8 @@ jobs:
         run: |
           npm ci
           npm run typecheck
-          npm test -- --reporter=json --outputFile="$RUNNER_TEMP/unit.json"
-          node scripts/release/check-tests.mjs unit "$RUNNER_TEMP/unit.json"
-          npm run test:integration -- --reporter=json --outputFile="$RUNNER_TEMP/server.json" >"$RUNNER_TEMP/integration.log" 2>&1
-          node scripts/release/check-tests.mjs server "$RUNNER_TEMP/server.json"
+          sh scripts/release/run-tests.sh unit npm test --
+          sh scripts/release/run-tests.sh server npm run test:integration --
       - name: Require the offline Web and PTY operator journey
         working-directory: termbot
         env:

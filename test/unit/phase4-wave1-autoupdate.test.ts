@@ -258,24 +258,30 @@ describe('MT-16 update policy & candidate selection properties', () => {
 });
 
 describe('MT-16 tamper rejection, lockfile, lifecycle & rollback', () => {
-  it('property: single-byte mutations to manifest, signature, or archive always fail before writing staging/', async () => {
+  it.each(['manifest', 'signature', 'metadata', 'archive'] as const)('property: a changed %s byte fails before writing staging/', async (target) => {
     const key = makeKeyPair();
     const bundle = makeSignedBundle({ version: '0.4.0', binScript: '#!/bin/sh\necho "0.4.0"\n', key });
 
     await fc.assert(
       fc.asyncProperty(
-        fc.constantFrom<'manifest' | 'sig' | 'archive'>('manifest', 'sig', 'archive'),
         fc.nat({ max: 500 }),
-        async (target, idxRaw) => {
+        async (idxRaw) => {
           const root = makeInstalledRoot('0.3.0');
           const mBytes = Buffer.from(bundle.manifestBytes);
           const sBytes = Buffer.from(bundle.sigBytes);
           const aBytes = Buffer.from(bundle.archiveBytes);
-          const buf = target === 'manifest' ? mBytes : target === 'sig' ? sBytes : aBytes;
+          // Changing base64 padding need not change the signature. Mutate its decoded bytes.
+          const envelope = JSON.parse(sBytes.toString());
+          const buf = {
+            manifest: mBytes, archive: aBytes, metadata: sBytes.subarray(0, sBytes.indexOf('"sig":')),
+            signature: Buffer.from(envelope.sig, 'base64'),
+          }[target];
           const idx = idxRaw % buf.length;
           buf[idx] = buf[idx]! ^ 0x01;
-
-          const mutated = { ...bundle, manifestBytes: mBytes, sigBytes: sBytes, archiveBytes: aBytes };
+          const sigBytes = target === 'signature'
+            ? Buffer.from(JSON.stringify({ ...envelope, sig: buf.toString('base64') }) + '\n')
+            : sBytes;
+          const mutated = { ...bundle, manifestBytes: mBytes, sigBytes, archiveBytes: aBytes };
           const res = await stageBackgroundUpdate({
             root,
             policy: { mode: 'apply', channel: 'stable', shouldCheck: true, shouldStage: true, shouldApply: true },
@@ -290,7 +296,7 @@ describe('MT-16 tamper rejection, lockfile, lifecycle & rollback', () => {
           expect(fs.existsSync(stagingRoot(root))).toBe(false);
         },
       ),
-      { numRuns: 25 },
+      { numRuns: 10 },
     );
   });
 
@@ -371,11 +377,12 @@ describe('MT-16 tamper rejection, lockfile, lifecycle & rollback', () => {
     expect(rStageLatest).toEqual({ status: 'staged', channel: 'latest', version: '0.5.0-rc.1' });
   });
 
-  it('property: sequences of stage/apply-pass/apply-fail preserve data/ bit-for-bit', async () => {
+  // Each activation runs a real binary probe. Give each sequence length its own test and cleanup.
+  it.each([1, 2, 3, 4])('property: %i stage/apply-pass/apply-fail steps preserve data/ bit-for-bit', async (length) => {
     const key = makeKeyPair();
     const opArb = fc.constantFrom<'good' | 'bad'>('good', 'bad');
     await fc.assert(
-      fc.asyncProperty(fc.array(opArb, { minLength: 1, maxLength: 4 }), async (ops) => {
+      fc.asyncProperty(fc.array(opArb, { minLength: length, maxLength: length }), async (ops) => {
         const sentinel = `data-${Math.random()}-payload`;
         const root = makeInstalledRoot('0.3.0', sentinel);
         let curVer = '0.3.0';
@@ -408,7 +415,7 @@ describe('MT-16 tamper rejection, lockfile, lifecycle & rollback', () => {
           expect(fs.readFileSync(path.join(root, 'data', 'maestro.db'), 'utf8')).toBe(sentinel);
         }
       }),
-      { numRuns: 10 },
+      { numRuns: 3 },
     );
   });
 
@@ -525,7 +532,7 @@ describe('MT-16 tamper rejection, lockfile, lifecycle & rollback', () => {
     );
   });
 
-  it('property: mid-swap failure with pre-existing previous/ restores working current version and leaves data/ untouched', async () => {
+  it.each(Array.from({ length: 11 }, (_, i) => i + 1))('property: failure at rename #%i restores current, previous/ and data/', async (failAtRename) => {
     const key = makeKeyPair();
     const bundles = new Map<number, ReturnType<typeof makeSignedBundle>>();
     for (let offset = 0; offset <= 3; offset++) {
@@ -536,10 +543,9 @@ describe('MT-16 tamper rejection, lockfile, lifecycle & rollback', () => {
     await fc.assert(
       fc.asyncProperty(
         fc.constantFrom<'full' | 'half-empty'>('full', 'half-empty'),
-        fc.integer({ min: 1, max: 11 }),
         fc.integer({ min: 0, max: 3 }),
         fc.stringMatching(/^data-[a-z0-9]{6,12}$/),
-        async (stalePrevLayout, failAtRename, patchOffset, sentinel) => {
+        async (stalePrevLayout, patchOffset, sentinel) => {
           const stalePrevVer = '0.1.0';
           const currentVer = `0.3.${patchOffset}`;
           const stagedVer = `0.4.${patchOffset}`;
@@ -579,6 +585,7 @@ describe('MT-16 tamper rejection, lockfile, lifecycle & rollback', () => {
             const realRename = fs.renameSync.bind(fs);
             let calls = 0;
             const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+              if (!String(from).startsWith(root + path.sep)) return realRename(from, to);
               calls++;
               if (calls === failAtRename) {
                 throw Object.assign(new Error(`simulated EIO at rename #${calls}`), { code: 'EIO' });
@@ -592,8 +599,7 @@ describe('MT-16 tamper rejection, lockfile, lifecycle & rollback', () => {
               spy.mockRestore();
             }
 
-            expect(res.status).toBe('rolled-back');
-            if (res.status === 'rolled-back') expect(res.failedVersion).toBe(stagedVer);
+            expect(res).toMatchObject({ status: 'rolled-back', failedVersion: stagedVer, reason: `simulated EIO at rename #${failAtRename}` });
 
             const binContent = fs.readFileSync(path.join(root, 'app', 'bin', 'termbot'), 'utf8');
             expect(binContent).toContain(currentVer);
@@ -612,7 +618,7 @@ describe('MT-16 tamper rejection, lockfile, lifecycle & rollback', () => {
           }
         },
       ),
-      { numRuns: 30 },
+      { numRuns: 3 },
     );
   });
 

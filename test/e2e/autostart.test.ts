@@ -7,9 +7,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { discover } from '../../src/discover.js';
 import { KEYS, Pty, ROOT, sleep } from '../harness/pty.js';
-import { SERVER_DIR, freePort, serverAvailable } from '../harness/server.js';
+import { SERVER_DIR, freePort, noHostClis, reserveDiscoveryPorts, serverAvailable } from '../harness/server.js';
 
 const BIN = path.join(ROOT, 'bin', 'termbot.js');
 const tmps: string[] = [];
@@ -24,15 +23,16 @@ function fakeCli(): string {
 }
 
 function envFor(root: string, home: string, extra: Record<string, string | undefined> = {}) {
-  const env: Record<string, string | undefined> = { ...process.env, TERMBOT_ROOT: root, TERMBOT_HOME: home, TERMBOT_BUNDLED_SERVER: SERVER_DIR, TERMBOT_NO_UPDATE_CHECK: '1', ...extra };
+  const env: Record<string, string | undefined> = {
+    ...process.env, HOME: home, ...noHostClis(home), TERMBOT_ROOT: root, TERMBOT_HOME: home,
+    TERMBOT_BUNDLED_SERVER: SERVER_DIR, TERMBOT_NO_UPDATE_CHECK: '1', ...extra,
+  };
   for (const k of Object.keys(env)) if (/_API_KEY$|^LLM_/.test(k) || k === 'XAI_MODEL' || k === 'OPENAI_BASE_URL') delete env[k];
   for (const [k, v] of Object.entries(extra)) if (v === undefined) delete env[k];
   return env as Record<string, string>;
 }
 const cli = (env: Record<string, string>, ...args: string[]) => spawnSync(process.execPath, [BIN, ...args], { env, encoding: 'utf8', timeout: 90_000 });
 
-let free = false;
-beforeAll(async () => { free = !(await discover()); }); // something already on 7777–7787 would hide the auto-start
 afterAll(() => {
   for (const r of roots) {
     try { process.kill(JSON.parse(fs.readFileSync(path.join(r, 'run', 'server.json'), 'utf8')).pid, 'SIGKILL'); } catch { /* never started */ }
@@ -87,13 +87,14 @@ suite('termbot server start|stop|status|logs', () => {
 });
 
 suite('first run: auto-start and provider onboarding', () => {
+  beforeAll(reserveDiscoveryPorts);
+
   it('no server → "Starting Maestro…" → connects → picks a CLI with the arrow keys → keeps the server for next time', async (t) => {
-    if (!free) return t.skip();
     const root = tmp('termbot-root-'); roots.push(root);
     const home = tmp('termbot-home-');
     const fake = fakeCli();
     const port = await freePort();
-    const env = envFor(root, home, { TERMBOT_SERVER_PORT: String(port), PATH: `${fake}:${process.env.PATH}` });
+    const env = envFor(root, home, { TERMBOT_SERVER_PORT: String(port), CLAUDE_CODE_BIN: '', PATH: `${fake}:${process.env.PATH}` });
     const p = new Pty({ env });
     try {
       await p.waitFor(/Welcome to termBot: pick a brain|Pick a bot to start chatting/, 60_000);
@@ -104,20 +105,20 @@ suite('first run: auto-start and provider onboarding', () => {
         await p.kill(); cli(env, 'server', 'stop');
         return t.skip();
       }
-      await p.waitFor(/Welcome to termBot: pick a brain/, 10_000);
-      let s = p.screen();
+      // The PTY can deliver the picker header before its last row.
+      const s = await p.waitFor('Decide later', 10_000);
+      expect(s).toContain('Welcome to termBot: pick a brain');
+      expect(s).toContain('Found 1 coding-agent CLI on the server');
       expect(s).toMatch(/Claude Code\s+installed/);
       expect(s).toMatch(/Gemini CLI\s+not installed/);
       expect(s).toContain('Mock (offline demo, no AI)');
-      expect(s).toContain('Decide later');
       // installed first: Claude Code is highlighted; arrows move, and a missing CLI can't be chosen
       await p.keys(KEYS.down, KEYS.enter);
       await p.waitFor(/not installed/, 5000);
       expect(p.screen()).toContain('Welcome to termBot: pick a brain'); // still open
       await p.keys(KEYS.up, KEYS.enter);
-      await p.waitFor('Default provider set to Claude Code.', 8000);
-      s = p.screen();
-      expect(s).not.toContain('pick a brain');
+      const saved = await p.waitFor('Default provider set to Claude Code.', 8000);
+      expect(saved).not.toContain('pick a brain');
       const providers = await fetch(`http://127.0.0.1:${port}/api/providers`).then((r) => r.json()) as { default: { provider: string } };
       expect(providers.default.provider).toBe('claude-code');
       await p.keys(KEYS.ctrl('c'), KEYS.ctrl('c'));
@@ -138,8 +139,7 @@ suite('first run: auto-start and provider onboarding', () => {
     expect(cli(env, 'server', 'stop').status).toBe(0);
   }, 180_000);
 
-  it('--no-autostart: shows the can\'t-reach screen and starts nothing', async (t) => {
-    if (!free) return t.skip();
+  it('--no-autostart: shows the can\'t-reach screen and starts nothing', async () => {
     const root = tmp('termbot-root-'); roots.push(root);
     const p = new Pty({ args: ['--no-autostart'], env: envFor(root, tmp('termbot-home-')) });
     try {

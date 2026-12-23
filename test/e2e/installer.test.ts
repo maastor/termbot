@@ -5,13 +5,12 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Api } from '../../src/api/client.js';
 import { KEYS, Pty, ROOT, sleep } from '../harness/pty.js';
-import { SERVER_DIR, freePort, serverAvailable } from '../harness/server.js';
+import { SERVER_DIR, freePort, noHostClis, reserveDiscoveryPorts, serverAvailable } from '../harness/server.js';
 
 const posix = process.platform !== 'win32';
 const pkgVer = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version as string;
@@ -40,37 +39,15 @@ afterEach(() => {
 });
 
 function cleanEnv(home: string, extra: Record<string, string> = {}) {
-  // Maestro also looks for CLIs outside PATH on macOS. Never run the host's installed agents.
-  const missing = path.join(home, 'no-cli');
   const env: Record<string, string> = {
     HOME: home, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, LANG: 'en_US.UTF-8',
     TMPDIR: home, XDG_CONFIG_HOME: path.join(home, '.config'), XDG_CACHE_HOME: path.join(home, '.cache'),
     XDG_DATA_HOME: path.join(home, '.local/share'), XDG_STATE_HOME: path.join(home, '.local/state'),
-    CLAUDE_CODE_BIN: missing, CURSOR_AGENT_BIN: missing, GEMINI_CLI_BIN: missing,
-    CODEX_BIN: missing, GROK_BIN: missing, ANTIGRAVITY_BIN: missing,
+    ...noHostClis(home),
     TERMBOT_NO_UPDATE_CHECK: '1', MAESTRO_DISABLE_UPDATE_CHECK: '1', MAESTRO_ONBOARDING: 'on', LLM_PROVIDER: 'mock',
     DO_NOT_TRACK: '1', npm_config_update_notifier: 'false', npm_config_globalconfig: '/dev/null', ...extra,
   };
   return env;
-}
-
-// Auto-start must never discover or configure an unrelated local Maestro.
-async function reserveDiscoveryPorts() {
-  const listeners: net.Server[] = [];
-  const close = () => { for (const server of listeners) server.close(); };
-  try {
-    for (let port = 7777; port <= 7787; port++) {
-      const server = net.createServer(socket => socket.destroy());
-      await new Promise<void>((resolve, reject) => {
-        server.once('error', reject).listen(port, '127.0.0.1', resolve);
-      });
-      listeners.push(server);
-    }
-    return close;
-  } catch (error) {
-    close();
-    throw error;
-  }
 }
 
 function stopped(pid: number) {
