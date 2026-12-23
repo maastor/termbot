@@ -8,7 +8,7 @@
  *
  * termbot starts it in the background when it finds no server, and leaves it running for the web UI.
  */
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -220,15 +220,45 @@ export async function start(env: NodeJS.ProcessEnv = process.env, waitMs = 60_00
   }
 }
 
+const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
+
+async function waitUntil(check: () => boolean | Promise<boolean>, tries: number, ms: number): Promise<boolean> {
+  for (let i = 0; i < tries; i++) {
+    if (await check()) return true;
+    await sleep(ms);
+  }
+  return check();
+}
+
+/** Windows does not deliver SIGTERM to a process tree. Kill the recorded PID and its children. */
+export function taskkillTree(pid: number, force: boolean): Promise<void> {
+  return new Promise((resolve) => {
+    execFile('taskkill', ['/PID', String(pid), '/T', ...(force ? ['/F'] : [])], { windowsHide: true }, () => resolve());
+  });
+}
+
+/** Test seam so Windows tree-kill can be mocked on Linux. */
+export const windowsStop = { taskkillTree };
+
 export async function stop(env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
   const p = serverPaths(env);
   const r = readRun(env);
   if (!r || !alive(r.pid)) { fs.rmSync(p.run, { force: true }); return false; }
-  try { process.kill(process.platform === 'win32' ? r.pid : -r.pid, 'SIGTERM'); } catch { try { process.kill(r.pid, 'SIGTERM'); } catch { /* gone */ } }
-  for (let i = 0; i < 40 && alive(r.pid); i++) await new Promise((res) => setTimeout(res, 125));
-  if (alive(r.pid)) { try { process.kill(r.pid, 'SIGKILL'); } catch { /* gone */ } }
-  for (let i = 0; i < 16 && alive(r.pid); i++) await new Promise((res) => setTimeout(res, 125));
-  if (alive(r.pid)) throw new Error(`Could not stop the server (pid ${r.pid}). See ${p.log}`);
+  if (process.platform === 'win32') {
+    // Kill the tree while the parent PID is still alive, or child processes keep server/ locked.
+    await windowsStop.taskkillTree(r.pid, false);
+    if (!(await waitUntil(() => !alive(r.pid), 40, 125))) await windowsStop.taskkillTree(r.pid, true);
+    if (!(await waitUntil(() => !alive(r.pid), 16, 125))) throw new Error(`Could not stop the server (pid ${r.pid}). See ${p.log}`);
+  } else {
+    try { process.kill(-r.pid, 'SIGTERM'); } catch { try { process.kill(r.pid, 'SIGTERM'); } catch { /* gone */ } }
+    if (!(await waitUntil(() => !alive(r.pid), 40, 125))) {
+      try { process.kill(r.pid, 'SIGKILL'); } catch { /* gone */ }
+    }
+    if (!(await waitUntil(() => !alive(r.pid), 16, 125))) throw new Error(`Could not stop the server (pid ${r.pid}). See ${p.log}`);
+  }
+  if (r.port && !(await waitUntil(() => portFree(r.port), 16, 125))) {
+    throw new Error(`The server stopped but port ${r.port} is still in use. See ${p.log}`);
+  }
   fs.rmSync(p.run, { force: true });
   return true;
 }

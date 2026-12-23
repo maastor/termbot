@@ -63,6 +63,25 @@ export class ActivationError extends UpdateError {
   }
 }
 
+const TRANSIENT_RENAME = new Set(['EBUSY', 'EPERM', 'EACCES']);
+
+/** Windows can keep a directory locked briefly after the process exits. Retry only those errors. */
+export async function renameWithRetry(from: string, to: string, attempts = 6): Promise<void> {
+  let last: NodeJS.ErrnoException | undefined;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (error) {
+      last = error as NodeJS.ErrnoException;
+      if (!TRANSIENT_RENAME.has(last.code ?? '')) throw error;
+      if (i === attempts - 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 40 * 2 ** i));
+    }
+  }
+  throw new Error(`Could not move ${from} to ${to}: ${last?.message ?? 'rename failed'}`);
+}
+
 function launcher(root: string, app: string, windows: boolean): string {
   if (windows) return `@echo off\r\nset "TERMBOT_ROOT=${root}"\r\n"${root}\\${app}\\bin\\termbot.exe" %*\r\n`;
   const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -89,8 +108,8 @@ export async function activate(o: Activation): Promise<{ newBin: string; restart
   const work = fs.mkdtempSync(path.join(root, '.activate-'));
   const backup = path.join(work, 'backup');
   const moves: [string, string][] = [];
-  function move(from: string, to: string) {
-    fs.renameSync(from, to);
+  async function move(from: string, to: string) {
+    await renameWithRetry(from, to);
     moves.push([from, to]);
   }
   const shim = path.join(root, 'bin', windows ? 'termbot.cmd' : 'termbot');
@@ -133,22 +152,22 @@ export async function activate(o: Activation): Promise<{ newBin: string; restart
       if (!stopped) throw new Error('Could not confirm the bundled server stopped.');
     }
     // The running Windows exe stays in its versioned directory. Switch its launcher instead.
-    if (!windows) move(path.join(root, 'app'), path.join(backup, 'app'));
-    if (fs.existsSync(liveServer)) move(liveServer, path.join(backup, 'server'));
-    move(path.join(root, 'install.json'), path.join(backup, 'install.json'));
-    if (fs.existsSync(shim)) move(shim, path.join(work, 'old-launcher'));
-    if (!windows || !rollback) move(stagedApp, path.join(root, app));
-    if (!next.noServer) move(stagedServer, liveServer);
-    move(path.join(stage, 'install.json'), path.join(root, 'install.json'));
-    move(path.join(work, 'launcher'), shim);
+    if (!windows) await move(path.join(root, 'app'), path.join(backup, 'app'));
+    if (fs.existsSync(liveServer)) await move(liveServer, path.join(backup, 'server'));
+    await move(path.join(root, 'install.json'), path.join(backup, 'install.json'));
+    if (fs.existsSync(shim)) await move(shim, path.join(work, 'old-launcher'));
+    if (!windows || !rollback) await move(stagedApp, path.join(root, app));
+    if (!next.noServer) await move(stagedServer, liveServer);
+    await move(path.join(stage, 'install.json'), path.join(root, 'install.json'));
+    await move(path.join(work, 'launcher'), shim);
     if (stopped && !next.noServer) {
       o.say?.('› Restarting bundled Maestro server');
       attemptedStart = true;
       await restart(server, env);
     }
-    if (fs.existsSync(previous)) move(previous, path.join(work, 'old-previous'));
-    move(backup, previous);
-    if (fs.existsSync(path.join(root, 'staging'))) move(path.join(root, 'staging'), path.join(work, 'staging'));
+    if (fs.existsSync(previous)) await move(previous, path.join(work, 'old-previous'));
+    await move(backup, previous);
+    if (fs.existsSync(path.join(root, 'staging'))) await move(path.join(root, 'staging'), path.join(work, 'staging'));
     const from = install.version;
     writeUpdateState(root, rollback ? {
       version: 1, failedVersion: from, lastRollback: { from: next.version, failedVersion: from, reason: 'manual rollback', at: now },
@@ -162,7 +181,7 @@ export async function activate(o: Activation): Promise<{ newBin: string; restart
     let restarted = false;
     try {
       if (attemptedStart) await server.stop(env);
-      for (const [from, to] of moves.reverse()) fs.renameSync(to, from);
+      for (const [from, to] of moves.reverse()) await renameWithRetry(to, from);
       if (stopped) {
         await restart(server, env);
         restarted = true;
