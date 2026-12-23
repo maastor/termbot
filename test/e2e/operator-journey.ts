@@ -82,7 +82,7 @@ await pairedJourney(async ({ server, terminal: p, web, repo, grok, nova, action,
   assert.equal(task.agentId, grok);
   assert.equal(task.parentThreadId, side.threadId);
   assert.equal(task.prompt, prompt);
-  assert.deepEqual(task.repository, { id: 'demo', baseCommit: repo.baseCommit, branch: `maestro/${task.id}` });
+  assert.deepEqual(task.repository, { id: 'demo', baseCommit: repo.baseCommit, branch: `maestro/${task.id}`, mode: 'worktree' });
   const taskPath = `${owner}/tasks/${task.id}`;
   async function checkout() {
     const { task, messages } = await get<ChatTaskDetail>(taskPath);
@@ -94,7 +94,7 @@ await pairedJourney(async ({ server, terminal: p, web, repo, grok, nova, action,
   const before = await checkout();
   save('checkout.json', before);
   assert.equal(before.local.head, repo.baseCommit);
-  assert(before.local.branches.includes(`* maestro/${task.id}`));
+  assert.equal(before.local.branches, `* maestro/${task.id}\n+ main`);
   assert.equal(before.local.remotes, '');
   assert.equal(before.local.local, null);
   assert.equal(before.local.code, 'paired edit');

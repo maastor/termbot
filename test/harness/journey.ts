@@ -205,7 +205,11 @@ export async function pairedJourney(drive: (journey: Journey) => Promise<void>) 
       const end = { builds: builds(), source: repo.snapshot(repo.source) };
       save('end.json', end);
       assert.deepEqual(end.builds, built, 'Build changed during the journey. Rebuild and retry.');
-      assert.deepEqual(end.source, source, 'Source checkout changed');
+      const { branches: endBranches, ...endTree } = end.source;
+      const { branches: startBranches, ...startTree } = source;
+      assert.deepEqual(endTree, startTree, 'Source checkout changed');
+      assert.equal(startBranches, '* main');
+      assert.match(endBranches, /^\+ maestro\/[a-z0-9]+\n\* main$/, 'Worktree task should add its branch on the source checkout');
     }
     await capture('after');
     await pty.keys(KEYS.ctrl('c'), KEYS.ctrl('c'));

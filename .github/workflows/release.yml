@@ -104,15 +104,21 @@ jobs:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/browsers
         run: |
           test ! -e .tmp/verify-termbot/build.json
-          ./node_modules/.bin/tsx .cursor/skills/verify-termbot/verify.ts build >"$RUNNER_TEMP/client-build.log" 2>&1
+          if ! ./node_modules/.bin/tsx .cursor/skills/verify-termbot/verify.ts build >"$RUNNER_TEMP/client-build.log" 2>&1; then
+            cat "$RUNNER_TEMP/client-build.log"
+            exit 1
+          fi
           test -s .tmp/verify-termbot/build.json
           ./node_modules/.bin/playwright-core install --no-shell chromium
           chrome="$(node -p "require('playwright-core').chromium.executablePath()")"
           test -x "$chrome"
           test ! -e .tmp/operator-journey
-          env -i HOME="$(mktemp -d)" PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" \
+          if ! env -i HOME="$(mktemp -d)" PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" \
             CHROME_PATH="$chrome" TERMBOT_SERVER_DIR="$TERMBOT_SERVER_DIR" \
-            ./node_modules/.bin/tsx test/e2e/operator-journey.ts >"$RUNNER_TEMP/journey.log" 2>&1
+            ./node_modules/.bin/tsx test/e2e/operator-journey.ts >"$RUNNER_TEMP/journey.log" 2>&1; then
+            cat "$RUNNER_TEMP/journey.log"
+            exit 1
+          fi
           grep -q '^PASS operator journey\. Evidence:' "$RUNNER_TEMP/journey.log"
           test -s .tmp/operator-journey/run-*/stored.json
           test -s .tmp/operator-journey/run-*/cleanup.json
