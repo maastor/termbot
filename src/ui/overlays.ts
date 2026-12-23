@@ -680,6 +680,7 @@ function chatTasksOverlay(f: Frame, m: Model, o: Extract<Overlay, { kind: 'chat-
       { text: statusText, style: { fg: C(tk.status === 'error' ? t.err : tk.status === 'done' ? t.ok : isActiveTaskStatus(tk.status) ? t.running : t.warn), bold: true, bg } },
       { text: `   Folder: ${workspaceShortLabel(tk.workspaceDir) || '(isolated)'}`, style: { fg: C(t.dim), bg } },
     ], inner));
+    if (tk.worker) lines.push(clipLine([{ text: `Worker: ${tk.worker.model || 'default'}${tk.worker.effort ? ` · ${tk.worker.effort}` : ''} · ${tk.worker.source}`, style: { fg: C(t.dim), bg } }], inner));
     if (tk.error) lines.push(clipLine([{ text: `Error: ${tk.error}`, style: { fg: C(t.err), bg } }], inner));
     if (tk.summary) {
       lines.push([]);
@@ -774,6 +775,7 @@ function chatTasksOverlay(f: Frame, m: Model, o: Extract<Overlay, { kind: 'chat-
       { text: `#${tk.taskNumber} `, style: { ...st, bold: true } },
       { text: tk.title, style: { ...st, bold: sel } },
       ...(folder ? [{ text: `  ${folder}`, style: { ...st, fg: sel ? st.fg : C(t.faint) } }] : []),
+      ...(tk.worker ? [{ text: `  ${tk.worker.model || 'default'}${tk.worker.effort ? ` · ${tk.worker.effort}` : ''} · ${tk.worker.source}`, style: { ...st, fg: sel ? st.fg : C(t.faint) } }] : []),
     ];
     f.line(r.x + 3, y, clipLine(left, leftBudget));
   }

@@ -115,6 +115,9 @@ export class Api {
   putCheckins = (body: { enabled?: boolean; intervalMin?: number; bots?: Record<string, { enabled?: boolean; intervalMin?: number }> }) =>
     this.put<import('./types.js').CheckinView>('/api/checkins', body);
   runCheckin = (agentId: string, force = true) => this.post<{ ran: boolean; text: string | null; quiet: boolean }>('/api/checkins/run', { agentId, force });
+  workerDefaults = () => this.get<import('./types.js').WorkerDefaultsView>('/api/worker-defaults');
+  putWorkerDefaults = (body: { model?: string; effort?: string; bots?: Record<string, { model?: string; effort?: string }> }) =>
+    this.put<import('./types.js').WorkerDefaultsView>('/api/worker-defaults', body);
   repositoryReview = (agentId: string, chatId: string, taskId: string) =>
     this.get<RepositoryReview>(`/api/agents/${enc(agentId)}/chats/${enc(chatId || 'main')}/tasks/${enc(taskId)}/review`, { timeoutMs: 60_000 });
   repositoryDelivery = (agentId: string, chatId: string, taskId: string) =>

@@ -30,6 +30,7 @@ import { openRepoTasks } from './repo-task.js';
 import { openPolicy, pickLevel, openSecretsList, openMcp } from './manage.js';
 import { openInstalledImport } from './installed-import.js';
 import { onCheckinEvent, openCheckins } from './checkins.js';
+import { openWorkerDefaults } from './worker-defaults.js';
 import { openTriggers } from './triggers.js';
 import { exportBot, importBot } from './portable.js';
 import { addMemory, editUpkeepHelperModel, exportMemoryMd, importMemoryMd, isMemoryBudget, openMemoryUpkeep, pickMemoryEmbeddings, toggleMemoryRecall } from './memory-ops.js';
@@ -101,7 +102,7 @@ export function createModel(o: InitOpts): Model {
     openId: null, view: 'chat', threads: {}, chat: {}, input: ed(), drafts: {}, draftAttachments: {}, sending: new Map(), failedSends: {}, clearing: new Set(), mutations: new Set(), histIdx: null, histDraft: '', attachments: [],
     panels: { idx: 0, loading: false, filesPath: '.', scroll: 0, memType: 'all', memScope: 'all', memBudget: null, memSettings: null }, attachPane: false, overlays: [], toast: null, quitArmedAt: 0, termFocused: true,
     takeovers: [], dismissedTakeovers: new Set(), browserSessions: {}, browser: null, termInfo: { cell: null, pixelMouse: false, da1: null },
-    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false, multipleChats: false, parallelTasks: false, scheduledBackups: false, sidebarSync: false, hybridMemory: false, unifiedOrchestration: false, sharedTables: false, installedImport: false, repositoryWorktree: false, repositoryWorkspaces: false, proactiveCheckins: false }, sidebarRevision: 0, composerSkills: {}, composerMcp: {}, composerPopup: { idx: 0, dismissed: null }, chats: {}, chatTasks: {}, routes: {}, lastBootId: null, templates: [], runSettings: {}, contextUsage: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], roomUnread: {}, roomSeeded: new Set(), pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
+    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false, multipleChats: false, parallelTasks: false, scheduledBackups: false, sidebarSync: false, hybridMemory: false, unifiedOrchestration: false, sharedTables: false, installedImport: false, repositoryWorktree: false, repositoryWorkspaces: false, proactiveCheckins: false, workerModel: false }, sidebarRevision: 0, composerSkills: {}, composerMcp: {}, composerPopup: { idx: 0, dismissed: null }, chats: {}, chatTasks: {}, routes: {}, lastBootId: null, templates: [], runSettings: {}, contextUsage: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], roomUnread: {}, roomSeeded: new Set(), pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
   } as Model;
 }
 
@@ -158,6 +159,7 @@ export function onHealth(m: Model, h: unknown, ctx: Ctx): boolean {
   m.features.repositoryWorktree = advertisesFeature(h, 'repository-worktree');
   m.features.repositoryWorkspaces = advertisesFeature(h, 'repository-workspaces');
   m.features.proactiveCheckins = advertisesFeature(h, 'proactive-checkins');
+  m.features.workerModel = advertisesFeature(h, 'worker-model');
   ctx.log.info('server', { version: h.version, apiVersion: compat.apiVersion, schema: h.schemaVersion });
   return true;
 }
@@ -1636,6 +1638,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'mcp': openMcp(m, ctx); return;
     case 'installed-import': openInstalledImport(m, ctx); return;
     case 'checkins': openCheckins(m, ctx); return;
+    case 'worker-defaults': openWorkerDefaults(m, ctx); return;
     case 'backups': openBackups(m, ctx); return;
     case 'computers': openComputers(m, ctx); return;
     case 'assign-computer': assignComputerToOpenBot(m, ctx); return;
