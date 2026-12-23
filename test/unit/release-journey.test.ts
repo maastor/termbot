@@ -68,7 +68,9 @@ it.skipIf(process.platform === 'win32')('requires a fresh isolated operator jour
         },
       });
       if (result.error) throw result.error;
-      expect(result.stdout + result.stderr).not.toContain('private output');
+      const output = result.stdout + result.stderr;
+      if (mode === 'failed') expect(output).toContain('private output');
+      else expect(output).not.toContain('private output');
       return result.status;
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
