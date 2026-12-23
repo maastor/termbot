@@ -49,6 +49,7 @@ export function commands(m: Model): Command[] {
   add('stored-secrets', 'Stored secrets (list, delete)', undefined, m.features.secrets);
   add('mcp', 'MCP servers (add, edit, test, tool modes)');
   add('installed-import', 'Scan installed tools (Claude/Cursor/Codex)', undefined, m.features.installedImport);
+  add('checkins', 'Proactive check-ins (global and per bot)', undefined, m.features.proactiveCheckins);
   add('backups', 'Backups & restore (schedule, download, restore)');
   add('computers', 'Computers (sandboxed machines)');
   add('assign-computer', 'Assign computer to this bot', undefined, open);

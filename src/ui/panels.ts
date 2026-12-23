@@ -25,6 +25,7 @@ export function screenAvailable(m: Model, cmd: string): boolean {
     case 'usage': return m.features.usage;
     case 'rooms': return m.features.rooms;
     case 'tables': return m.features.sharedTables;
+    case 'checkins': return m.features.proactiveCheckins;
     default: return true;
   }
 }
