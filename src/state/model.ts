@@ -16,11 +16,15 @@ export const VIEWS = ['chat', 'tasks', 'routines', 'memory', 'skills', 'files', 
 export type View = (typeof VIEWS)[number];
 
 export interface Thread { messages: Message[]; hasMore: boolean; oldestId: string | null; loaded: boolean; loading: boolean; loadingOlder: boolean; error?: string }
+export interface MousePoint { line: number; col: number }
+export interface MouseSel { anchor: MousePoint; head: MousePoint }
 export interface ChatState {
   /** Lines scrolled up from the bottom; 0 = following new output. */
   scroll: number;
   /** Index into the transcript's selectable blocks, or null. */
   sel: number | null;
+  /** Mouse drag selection over transcript cells, or null. */
+  mouseSel: MouseSel | null;
   expanded: Record<string, boolean>;
   /** Total transcript lines at the last layout (keeps the view still while scrolled up). */
   lastTotal: number;
@@ -160,6 +164,8 @@ export interface Model {
   overlays: Overlay[];
   toast: Toast | null;
   lastClick?: { at: number; id: string };
+  /** Active chat-body drag, if the left button is down on the transcript. */
+  mouseDrag?: { threadId: string; moved: boolean } | null;
   quitArmedAt: number;
   termFocused: boolean;
   /** Server features detected at connect. */
@@ -199,7 +205,7 @@ export interface Model {
   welcome?: () => void;
 }
 
-export const DEFAULT_CHAT = (): ChatState => ({ scroll: 0, sel: null, expanded: {}, lastTotal: 0 });
+export const DEFAULT_CHAT = (): ChatState => ({ scroll: 0, sel: null, mouseSel: null, expanded: {}, lastTotal: 0 });
 export const MAIN_CHAT_ID = 'main';
 export const thread = (id: string) => `agent:${id}`;
 export const threadForChat = (agentId: string, chatId?: string | null) => (!chatId || chatId === MAIN_CHAT_ID ? `agent:${agentId}` : `chat:${chatId}`);

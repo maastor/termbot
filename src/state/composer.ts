@@ -71,6 +71,8 @@ export function termbotSlashCommands(opts: { multipleChats?: boolean; parallelTa
     ] : []),
     ...(opts.multipleChats ? [
       { name: 'chats', description: 'Open Chats switcher', usage: 'Use: /chats', insertText: '/chats' },
+      { name: 'side', description: 'New side chat for this bot (main keeps running)', usage: 'Use: /side [title]', insertText: '/side ' },
+      { name: 'main', description: 'Return to Main chat', usage: 'Use: /main', insertText: '/main' },
     ] : []),
     { name: 'clear', description: 'Clear chat history', usage: 'Use: /clear', insertText: '/clear' },
     { name: 'retry', description: 'Retry last message', usage: 'Use: /retry', insertText: '/retry' },

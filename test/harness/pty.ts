@@ -18,6 +18,9 @@ export const KEYS = {
   wheelUp: (x: number, y: number) => `\x1b[<64;${x + 1};${y + 1}M`,
   wheelDown: (x: number, y: number) => `\x1b[<65;${x + 1};${y + 1}M`,
   click: (x: number, y: number) => `\x1b[<0;${x + 1};${y + 1}M\x1b[<0;${x + 1};${y + 1}m`,
+  mouseDown: (x: number, y: number) => `\x1b[<0;${x + 1};${y + 1}M`,
+  mouseDrag: (x: number, y: number) => `\x1b[<32;${x + 1};${y + 1}M`,
+  mouseUp: (x: number, y: number) => `\x1b[<0;${x + 1};${y + 1}m`,
 };
 
 export interface PtyOpts { cols?: number; rows?: number; env?: Record<string, string | undefined>; args?: string[]; cmd?: string[] }

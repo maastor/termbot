@@ -4,7 +4,7 @@ import { Frame, type Rect } from '../term/frame.js';
 import type { Line, Style } from '../term/style.js';
 import { sanitizeInline, truncate, width } from '../term/width.js';
 import { hints, type KeyCtx } from '../state/keymap.js';
-import { activeThread, DEFAULT_CHAT, thread, VIEWS, type Model, type View } from '../state/model.js';
+import { activeThread, DEFAULT_CHAT, MAIN_CHAT_ID, selectedChatId, thread, VIEWS, type Model, type View } from '../state/model.js';
 import { activeChatTitle, activeTasksForThread, agentActiveTaskCount, agentHasRunningWork, cardContextParts, compareActiveTasks, isActiveTaskStatus, tasksForThread } from '../state/chats.js';
 import { avatarLines } from './avatar.js';
 import { shortWhen, SPINNER, SPINNER_ASCII, startOfDay } from './format.js';
@@ -24,6 +24,7 @@ import { CARD_H, drawTakeoverCard, drawViewer } from './browser.js';
 import { security } from '../browser/protocol.js';
 import { buildTranscript, messageRevision, prependTranscript, visible, type Transcript } from './transcript.js';
 import { clipLine, lineWidth, wrap } from './wrap.js';
+import { cellInSel } from '../state/mouse-select.js';
 import type { Theme } from './theme.js';
 
 export const spriteMode = (m: Model): 'color' | 'ascii' => (m.cfg.avatars === 'ascii' || !m.caps.unicode || m.caps.color === 0 ? 'ascii' : m.cfg.avatars === 'color' ? 'color' : 'color');
@@ -351,15 +352,29 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
   const star = m.local.primary === agent.id ? (ascii(m) ? ' *' : ' ★') : '';
   const chatTitle = m.features.multipleChats ? activeChatTitle(m, agent.id) : '';
   if (chatTitle) {
+    const onMain = selectedChatId(m, agent.id) === MAIN_CHAT_ID;
+    const plus = ' +';
+    const mainBtn = onMain ? '' : ' Main';
+    const reserve = width(plus) + width(mainBtn);
     const headLine: Line = [
       { text: agent.name, style: { fg: C(t.strong), bold: true } },
       ...(star ? [{ text: star, style: { fg: C(t.star) } }] : []),
       { text: ' · ', style: { fg: C(t.faint) } },
       { text: chatTitle, style: { fg: C(chatTitle === 'Main chat' ? t.dim : t.accent2) } },
     ];
-    const clippedHead = clipLine(headLine, Math.max(8, nameW));
+    const clippedHead = clipLine(headLine, Math.max(8, nameW - reserve));
     f.line(tx, ty, clippedHead);
     f.hits.add({ x: tx, y: ty, w: lineWidth(clippedHead), h: 1 }, { kind: 'header-chats' }, HIT_Z.control);
+    let hx = tx + lineWidth(clippedHead);
+    if (mainBtn && hx + width(mainBtn) + width(plus) <= tx + nameW) {
+      f.text(hx, ty, mainBtn, { fg: C(t.accent), bold: true });
+      f.hits.add({ x: hx, y: ty, w: width(mainBtn), h: 1 }, { kind: 'header-main-chat' }, HIT_Z.control);
+      hx += width(mainBtn);
+    }
+    if (hx + width(plus) <= tx + Math.max(nameW, width(plus))) {
+      f.text(hx, ty, plus, { fg: C(t.accent), bold: true });
+      f.hits.add({ x: hx, y: ty, w: width(plus), h: 1 }, { kind: 'header-new-chat' }, HIT_Z.control);
+    }
   } else {
     f.text(tx, ty, truncate(agent.name, nameW), { fg: C(t.strong), bold: true });
     if (star) f.text(tx + width(truncate(agent.name, nameW)), ty, star, { fg: C(t.star) });
@@ -498,6 +513,12 @@ function drawChat(f: Frame, m: Model, r: Rect) {
     const inSel = sel && li >= sel.start && li < sel.end && m.focus === 'chat';
     if (inSel) f.text(g.body.x - 2, g.body.y + i, ascii(m) ? '>' : '▌', { fg: C(t.accent) });
     f.line(g.body.x, g.body.y + i, l, g.body.w);
+    if (cs.mouseSel) {
+      const paint = t.name === 'mono' ? { inverse: true } : { bg: C(t.selBg), fg: C(t.selFg) };
+      for (let col = 0; col < g.body.w; col++) {
+        if (cellInSel(cs.mouseSel, li, col)) f.recolor(g.body.x + col, g.body.y + i, paint);
+      }
+    }
   }
   const cardActive = !!focusedCard(m);
   if (start === 0 && th?.hasMore) {

@@ -53,6 +53,8 @@ preferences and optional [draft recovery](#local-draft-recovery) stay on this de
 - **Other controls:** tasks, routines, memory, skills, files and settings views (`1`–`7`),
   new / edit / rename / delete bots, pins, a primary bot and sections, a fuzzy command palette (`^k`),
   image attachments (`^x`), `$EDITOR` / `$PAGER` (`^o`), copy via OSC 52 (`y`).
+  Drag across chat text to select and copy it. `/side [title]` opens a new chat for the same bot;
+  `/main` returns to Main chat. `/btw` is still a one-off side question.
 - **Terminal sizes.** At 100 columns or more, the sidebar and chat share the screen. Below that, `esc` returns
   to the bot list. The minimum is 50×14. Use `--perf` to log render timings on your terminal.
 - **Accessible output:** three themes, `NO_COLOR`, 16/256/truecolor, `--ascii`, wide-character-safe rendering.
@@ -200,7 +202,7 @@ Precedence: flags › environment › config file › defaults.
 | `-t, --theme <name>` | | `theme` | `navy` (default), `light`, `contrast`; `^t` cycles |
 | `--no-color`, `--color <16\|256\|truecolor>` | `NO_COLOR`, `FORCE_COLOR`, `COLORTERM` | | Colour depth |
 | `--ascii` | `TERMBOT_ASCII=1` | `avatars: "ascii"` | No box drawing or pixel avatars |
-| `--no-mouse` | | `mouse` | Leave the mouse to the terminal |
+| `--no-mouse` | | `mouse` | Leave the mouse to the terminal (in-app drag selection needs mouse capture) |
 | `--notify[=bell\|osc\|all\|off]` | | `notify` | Notify when a reply or approval arrives while you're elsewhere |
 | `--no-links` | `TERMBOT_LINKS=1` forces them on in tmux | `links` | OSC 8 hyperlinks |
 | `--no-update-check`, `--no-auto-update` | `TERMBOT_NO_UPDATE_CHECK=1`, `CI` | `updateCheck` | Disable background checks and automatic installation |

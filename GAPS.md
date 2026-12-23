@@ -84,4 +84,3 @@ does not guarantee `operator-workspace`, repository tasks or other optional feat
 ## Not planned
 
 - Running without a Maestro server (termBot is a pure client by design).
-- Mouse text selection inside the app: use `--no-mouse` or your terminal's modifier (shift/option) to select.

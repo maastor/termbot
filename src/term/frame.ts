@@ -147,6 +147,21 @@ export class Frame {
     label(opts.footer, y2, false); label(opts.footerRight, y2, true);
   }
 
+  /** Recolour a cell without changing its glyph. Wide characters keep both halves in sync. */
+  recolor(x: number, y: number, style: Style) {
+    if (x < 0 || y < 0 || x >= this.cols || y >= this.rows) return;
+    const i = y * this.cols + x;
+    const cell = this.cells[i];
+    if (cell.cont && x > 0) {
+      const lead = this.cells[i - 1];
+      lead.style = { ...lead.style, ...style };
+      cell.style = { ...cell.style, ...style };
+      return;
+    }
+    cell.style = { ...cell.style, ...style };
+    if (gwidth(cell.ch) === 2 && x + 1 < this.cols) this.cells[i + 1].style = { ...this.cells[i + 1].style, ...style };
+  }
+
   /** Plain text of the frame (for tests and snapshots). */
   toText(): string {
     const out: string[] = [];
