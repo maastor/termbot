@@ -27,6 +27,7 @@ export function screenAvailable(m: Model, cmd: string): boolean {
     case 'tables': return m.features.sharedTables;
     case 'checkins': return m.features.proactiveCheckins;
     case 'worker-defaults': return m.features.workerModel;
+    case 'repo-workspaces': return m.features.repositoryWorkspaces;
     default: return true;
   }
 }

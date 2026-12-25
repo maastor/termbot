@@ -25,6 +25,7 @@ export const SETTINGS_SCREENS: readonly SettingsScreenItem[] = [
   { key: ':open-channels', cmd: 'channels', label: 'Channels', desc: 'Telegram bots & pairing' },
   { key: ':open-rooms', cmd: 'rooms', label: 'Rooms', desc: 'Group chats', shortcut: 'M' },
   { key: ':open-tables', cmd: 'tables', label: 'Tables', desc: 'Shared structured tables', shortcut: 'T' },
+  { key: ':open-workspaces', cmd: 'repo-workspaces', label: 'Workspaces', desc: 'Registered git repos for all bots', shortcut: '/workspaces' },
 ];
 
 /** Mask every code point of a secret so raw key material is never rendered. */

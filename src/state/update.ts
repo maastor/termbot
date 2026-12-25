@@ -26,7 +26,7 @@ import { detectMessaging, onBotMsgEvent, refreshPeer, openChains, cancelMessage,
 import { openMessaging } from './messaging-controls.js';
 import { adminKey, onAdminEvent } from './admin.js';
 import { askOnSide, openOperator, openOperatorSearch, operatorAvailable } from './operator.js';
-import { openRepoTasks } from './repo-task.js';
+import { openRepositoryWorkspaces, openRepoTasks } from './repo-task.js';
 import { openPolicy, pickLevel, openSecretsList, openMcp } from './manage.js';
 import { openInstalledImport } from './installed-import.js';
 import { onCheckinEvent, openCheckins } from './checkins.js';
@@ -1172,7 +1172,7 @@ function send(m: Model, ctx: Ctx, retry?: Draft, confirmed = false) {
   });
 }
 
-const WORKSPACE_CMDS = ['/operator', '/search', '/repo', '/btw'];
+const WORKSPACE_CMDS = ['/operator', '/search', '/repo', '/workspaces', '/btw'];
 const KNOWN_SLASH_CMDS = new Set(['/clear', '/retry', '/copy', '/chat', '/chats', '/side', '/main', '/tasks', '/stop', '/cancel', '/steer', '/task', '/help', '/theme', '/attach', ...WORKSPACE_CMDS]);
 const SINGLE_SLASH_WORD_RE = /^\/[a-zA-Z][a-zA-Z0-9_-]*$/;
 
@@ -1191,6 +1191,7 @@ function slash(m: Model, s: string, ctx: Ctx): boolean {
       else openOperatorSearch(m, ctx);
       return true;
     case '/repo': clear(); openRepoTasks(m, ctx, m.openId); return true;
+    case '/workspaces': clear(); openRepositoryWorkspaces(m, ctx); return true;
     case '/clear': clear(); act(m, 'clear-chat', ctx); return true;
     case '/retry': clear(); act(m, 'retry', ctx); return true;
     case '/copy': clear(); act(m, 'copy-last', ctx); return true;
@@ -1641,6 +1642,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'operator': openOperator(m, ctx); return;
     case 'operator-search': openOperatorSearch(m, ctx); return;
     case 'repo-tasks': openRepoTasks(m, ctx); return;
+    case 'repo-workspaces': openRepositoryWorkspaces(m, ctx); return;
     case 'focus-secret': focusSecret(m); return;
     case 'rooms': openRooms(m, ctx); return;
     case 'tables': openSharedTables(m, ctx); return;

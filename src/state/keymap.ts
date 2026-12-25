@@ -9,7 +9,7 @@ export type Action =
   | 'send' | 'newline' | 'editor' | 'attach-file' | 'run-settings'
   | 'peer-groups' | 'bot-connections' | 'bot-messaging' | 'messaging-limits' | 'run-setup'
   | 'inspect-approval' | 'focus-secret' | 'approve' | 'deny' | 'later' | 'chains' | 'cancel-message' | 'answer-question' | 'secret-answer' | 'secret-decline' | 'secret-later' | 'answer-secret' | 'rooms' | 'usage' | 'policy' | 'policy-bot' | 'policy-chat' | 'stored-secrets' | 'mcp' | 'installed-import' | 'checkins' | 'worker-defaults' | 'triggers' | 'export-bot' | 'import-bot' | 'prices' | 'panel-triggers' | 'pause-bot' | 'pause-all' | 'approve-bot' | 'approve-all-bots' | 'approve-like' | 'deny-like'
-  | 'chats' | 'prev-chat' | 'next-chat' | 'new-side-chat' | 'main-chat' | 'chat-tasks' | 'tables' | 'operator' | 'operator-search' | 'repo-tasks'
+  | 'chats' | 'prev-chat' | 'next-chat' | 'new-side-chat' | 'main-chat' | 'chat-tasks' | 'tables' | 'operator' | 'operator-search' | 'repo-tasks' | 'repo-workspaces'
   | 'browser-view' | 'takeover-open' | 'takeover-headed' | 'takeover-view' | 'takeover-copy' | 'takeover-done' | 'takeover-cancel' | 'takeover-later'
   | 'panel-upload' | 'panel-download' | 'inspect-image' | 'save-image'
   | 'panel-new' | 'panel-delete' | 'panel-edit' | 'panel-run' | 'panel-toggle' | 'panel-cancel' | 'panel-up-dir' | 'panel-refresh' | 'panel-key' | 'panel-model' | 'panel-provider'

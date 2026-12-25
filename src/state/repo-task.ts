@@ -55,6 +55,96 @@ function reviewText({ task, steers, messages }: ChatTaskDetail, review: Reposito
   return sanitize(lines.join('\n'));
 }
 
+type WorkspaceScreenMode =
+  | { kind: 'list'; workspaces: RepositoryWorkspace[] }
+  | { kind: 'registered'; workspace: RepositoryWorkspace };
+
+type WorkspaceRowData =
+  | { kind: 'workspace'; workspace: RepositoryWorkspace }
+  | { kind: 'repo'; repositoryId: string; workspace: RepositoryWorkspace };
+
+const WORKSPACES_LIST_HEAD = [
+  'Allow-lists repos for all bots on this server, no restart.',
+  'Normal chat is unchanged; bots touch repos only in a repo task.',
+  'Isolated git worktree: source checkout untouched, cannot push.',
+];
+
+const WORKSPACES_REGISTERED_HEAD = [
+  'Registered. These repos are now available to all bots.',
+  'Chat is unchanged. Start a repo task to work on a repo.',
+  'No restart. Isolated git worktree: source untouched, cannot push.',
+];
+
+function beginRepoTaskForRepository(
+  m: Model,
+  ctx: Ctx,
+  target: { agentId: string; agentName: string; chatId: string },
+  repositoryId: string,
+  options: RepositoryOptions,
+  isAlive: () => boolean,
+  onCreated: (task: ChatTask) => void,
+) {
+  if (!isAlive() || !options.repositories.includes(repositoryId)) return;
+  const modes = options.modes?.[repositoryId];
+  const askPrompt = (mode?: 'clone' | 'worktree') => form(m, sanitizeInline(`New repo task · ${target.agentName} / ${repositoryId}${mode ? ` · ${mode}` : ''}`), [
+    field('prompt', 'Coding task', '', { multiline: true, hint: mode === 'worktree' ? 'Worktree of the source checkout · no remote · leave edits for review' : 'Isolated local branch · no remote · leave edits for review' }),
+  ], ({ prompt }) => {
+    const top = m.overlays.at(-1);
+    if (top?.kind !== 'form' || !isAlive()) return;
+    if (!prompt.trim() || prompt.trim().length > 10_000) { top.error = 'Describe the task in 1–10,000 characters.'; return; }
+    submitForm(m, ctx, () => mode
+      ? ctx.api.startRepositoryTask(target.agentId, target.chatId, repositoryId, prompt.trim(), mode)
+      : ctx.api.startRepositoryTask(target.agentId, target.chatId, repositoryId, prompt.trim()), (_m, { task }) => {
+      if (!isAlive()) return;
+      onCreated(task);
+    });
+  }, 'start repo task');
+  if (!m.features.repositoryWorktree || !modes) return askPrompt();
+  m.overlays.push({
+    kind: 'picker', title: 'Checkout mode', idx: modes.default === 'worktree' ? 0 : 1,
+    items: [
+      { label: 'Worktree of the source checkout', value: 'worktree', hint: modes.worktree ? 'default when supported' : 'not available for this repo' },
+      { label: 'Isolated clone', value: 'clone', hint: 'separate copy' },
+    ],
+    pick(mode) {
+      if (mode === 'worktree' && !modes.worktree) return toast(m, 'This repository cannot use a worktree. Choose clone.', 'info');
+      if (mode !== 'worktree' && mode !== 'clone') return;
+      askPrompt(mode);
+    },
+  });
+}
+
+function startRepoTaskForRepo(
+  m: Model,
+  ctx: Ctx,
+  repositoryId: string,
+  isAlive: () => boolean,
+  onChanged?: () => void,
+) {
+  const agentId = focusedBotId(m) ?? m.openId ?? m.agents[0]?.id;
+  const agent = agentById(m, agentId);
+  if (!agent || !agentId) { toast(m, 'Choose a bot first.'); return; }
+  const chatId = selectedChatId(m, agent.id);
+  run(whileCurrent(ctx, isAlive), ctx.api.repositoryOptions(agent.id, chatId), (m, options) => {
+    if (!isAlive()) return;
+    if (options.blocked) { toast(m, options.blocked, 'error'); return; }
+    if (!options.repositories.includes(repositoryId)) {
+      toast(m, `Repository ${sanitizeInline(repositoryId)} is not available for ${sanitizeInline(agent.name)}.`, 'error');
+      return;
+    }
+    beginRepoTaskForRepository(
+      m, ctx,
+      { agentId: agent.id, agentName: agent.name, chatId },
+      repositoryId, options,
+      isAlive,
+      (task) => {
+        toast(m, `Repository task #${task.taskNumber} created.`, 'ok');
+        onChanged?.();
+      },
+    );
+  }, (m, e) => toast(m, errText(e), 'error'));
+}
+
 /** Capture one chat for the lifetime of this screen, including nested picker and form callbacks. */
 export function openRepoTasks(m: Model, ctx: Ctx, agentId = focusedBotId(m)) {
   const agent = agentById(m, agentId);
@@ -113,33 +203,18 @@ export function openRepoTasks(m: Model, ctx: Ctx, agentId = focusedBotId(m)) {
           items: options.repositories.map((id) => ({ label: sanitizeInline(id), value: id, hint: 'committed HEAD' })),
           pick(repositoryId) {
             if (!current(a) || !options?.repositories.includes(repositoryId)) return;
-            const modes = options.modes?.[repositoryId];
-            const askPrompt = (mode?: 'clone' | 'worktree') => form(m, sanitizeInline(`New repo task · ${agent.name} / ${repositoryId}${mode ? ` · ${mode}` : ''}`), [
-              field('prompt', 'Coding task', '', { multiline: true, hint: mode === 'worktree' ? 'Worktree of the source checkout · no remote · leave edits for review' : 'Isolated local branch · no remote · leave edits for review' }),
-            ], ({ prompt }) => {
-              const top = m.overlays.at(-1);
-              if (top?.kind !== 'form' || !current(a)) return;
-              if (!prompt.trim() || prompt.trim().length > 10_000) { top.error = 'Describe the task in 1–10,000 characters.'; return; }
-              submitForm(m, ctx, () => mode ? ctx.api.startRepositoryTask(agent.id, chatId, repositoryId, prompt.trim(), mode) : ctx.api.startRepositoryTask(agent.id, chatId, repositoryId, prompt.trim()), (m, { task }) => {
-                if (!current(a) || !owns(task)) return;
+            beginRepoTaskForRepository(
+              m, ctx,
+              { agentId: agent.id, agentName: agent.name, chatId },
+              repositoryId, options,
+              () => current(a),
+              (task) => {
+                if (!owns(task)) return;
                 selectId = task.id;
                 reload(m, ctx, a);
                 toast(m, `Repository task #${task.taskNumber} created. Enter to review.`, 'ok');
-              });
-            }, 'start repo task');
-            if (!m.features.repositoryWorktree || !modes) return askPrompt();
-            m.overlays.push({
-              kind: 'picker', title: 'Checkout mode', idx: modes.default === 'worktree' ? 0 : 1,
-              items: [
-                { label: 'Worktree of the source checkout', value: 'worktree', hint: modes.worktree ? 'default when supported' : 'not available for this repo' },
-                { label: 'Isolated clone', value: 'clone', hint: 'separate copy' },
-              ],
-              pick(mode) {
-                if (mode === 'worktree' && !modes.worktree) return toast(m, 'This repository cannot use a worktree. Choose clone.', 'info');
-                if (mode !== 'worktree' && mode !== 'clone') return;
-                askPrompt(mode);
               },
-            });
+            );
           },
         });
       } },
@@ -212,7 +287,6 @@ export function openRepoTasks(m: Model, ctx: Ctx, agentId = focusedBotId(m)) {
         openChatTasksOverlay(m, ctx, row!.id, agent.id);
       } },
       { keys: ['w'], label: 'w workspaces', run(m, ctx) {
-        if (!m.features.repositoryWorkspaces) return toast(m, 'Workspace registration needs a newer Maestro.', 'info');
         openRepositoryWorkspaces(m, ctx, () => { const screenAdmin = adminOverlay(m, screen); if (screenAdmin) reload(m, ctx, screenAdmin); });
       } },
       { keys: ['c'], label: 'c cleanup', needsRow: true, run(m, ctx, row, a) {
@@ -230,48 +304,154 @@ export function openRepoTasks(m: Model, ctx: Ctx, agentId = focusedBotId(m)) {
   });
 }
 
-function openRepositoryWorkspaces(m: Model, ctx: Ctx, onChanged: () => void) {
+export function openRepositoryWorkspaces(m: Model, ctx: Ctx, onChanged?: () => void) {
+  if (!m.features.repositoryWorkspaces) {
+    toast(m, 'Workspace registration needs a newer Maestro.', 'info');
+    return;
+  }
+  const server = m.conn.url;
+  let mode: WorkspaceScreenMode = { kind: 'list', workspaces: [] };
+  const isAlive = (a: AdminState) => m.conn.url === server && adminOverlay(m, 'repository-workspaces') === a && ctx.current?.() !== false;
+
+  const openRegisterForm = (m: Model, ctx: Ctx, a: AdminState) => {
+    form(m, 'Register a repo or folder', [field('path', 'Absolute path', '', { hint: 'a git repo, or a parent folder of repos' })], ({ path }) => {
+      const top = m.overlays.at(-1);
+      if (top?.kind !== 'form' || !isAlive(a)) return;
+      if (!path.trim().startsWith('/')) { top.error = 'Use an absolute path.'; return; }
+      submitForm(m, ctx, () => ctx.api.registerRepositoryWorkspace(path.trim()), (m, res) => {
+        if (!isAlive(a)) return;
+        if (res?.workspace) {
+          a.loading = false;
+          a.error = undefined;
+          applyMode(a, { kind: 'registered', workspace: res.workspace });
+          toast(m, 'Registered. These repos are now available to all bots.', 'ok');
+          onChanged?.();
+          return;
+        }
+        toast(m, 'Registered. These repos are now available to all bots.', 'ok');
+        reload(m, ctx, a);
+        onChanged?.();
+      });
+    }, 'register');
+  };
+
+  const listKeys: AdminState['keys'] = [
+    { keys: ['enter'], label: 'enter Start repo task', needsRow: true, run(m, ctx, row, a) {
+      const data = row!.data as WorkspaceRowData;
+      if (data.kind !== 'workspace') return;
+      const repos = data.workspace.repositories;
+      if (!repos.length) return toast(m, 'No git repositories discovered in this workspace.', 'info');
+      if (repos.length === 1) return startRepoTaskForRepo(m, ctx, repos[0].id, () => isAlive(a), onChanged);
+      m.overlays.push({
+        kind: 'picker',
+        title: 'Start repo task',
+        idx: 0,
+        items: repos.map((repo) => ({
+          label: sanitizeInline(repo.name || repo.id),
+          value: repo.id,
+          hint: sanitizeInline(repo.name && repo.name !== repo.id ? repo.id : 'Start repo task'),
+        })),
+        pick(repositoryId) {
+          if (!isAlive(a)) return;
+          startRepoTaskForRepo(m, ctx, repositoryId, () => isAlive(a), onChanged);
+        },
+      });
+    } },
+    { keys: ['n'], label: 'n register', run(m, ctx, _r, a) { openRegisterForm(m, ctx, a); } },
+    { keys: ['d', 'x'], label: 'd remove', needsRow: true, run(m, ctx, row, a) {
+      run(whileCurrent(ctx, () => isAlive(a)), ctx.api.removeRepositoryWorkspace(row!.id), (m) => {
+        toast(m, 'Registration removed. Folders stay on disk.', 'ok');
+        reload(m, ctx, a);
+        onChanged?.();
+      }, (m, e) => toast(m, errText(e), 'error'));
+    } },
+  ];
+
+  const registeredKeys: AdminState['keys'] = [
+    { keys: ['enter'], label: 'enter Start repo task', needsRow: true, run(m, ctx, row, a) {
+      const data = row!.data as WorkspaceRowData;
+      if (data.kind !== 'repo') return;
+      startRepoTaskForRepo(m, ctx, data.repositoryId, () => isAlive(a), onChanged);
+    } },
+    { keys: ['n'], label: 'n register', run(m, ctx, _r, a) { openRegisterForm(m, ctx, a); } },
+    { keys: ['b'], label: 'b all', run(m, ctx, _r, a) {
+      applyMode(a, { kind: 'list', workspaces: [] });
+      reload(m, ctx, a);
+    } },
+    { keys: ['d', 'x'], label: 'd remove', run(m, ctx, _r, a) {
+      if (mode.kind !== 'registered') return;
+      const wsId = mode.workspace.id;
+      run(whileCurrent(ctx, () => isAlive(a)), ctx.api.removeRepositoryWorkspace(wsId), (m) => {
+        toast(m, 'Registration removed. Folders stay on disk.', 'ok');
+        applyMode(a, { kind: 'list', workspaces: [] });
+        reload(m, ctx, a);
+        onChanged?.();
+      }, (m, e) => toast(m, errText(e), 'error'));
+    } },
+  ];
+
+  const applyMode = (a: AdminState, next: WorkspaceScreenMode) => {
+    const sameKind = mode.kind === next.kind;
+    const keepId = sameKind ? a.rows[a.idx]?.id : undefined;
+    mode = next;
+    a.title = 'Repository workspaces';
+    if (next.kind === 'list') {
+      a.head = WORKSPACES_LIST_HEAD;
+      a.empty = 'No registered workspaces. n registers a repo or a folder of projects.';
+      a.rows = next.workspaces.map((w) => ({
+        id: w.id,
+        label: sanitizeInline(`${w.kind === 'folder' ? 'Folder' : 'Repo'} · ${w.path}`),
+        detail: sanitizeInline(w.repositories.map((x) => x.id).join(', ') || 'No git repos found'),
+        data: { kind: 'workspace', workspace: w } satisfies WorkspaceRowData,
+      }));
+      a.keys = listKeys;
+    } else {
+      const ws = next.workspace;
+      a.head = [...WORKSPACES_REGISTERED_HEAD, sanitizeInline(`Path: ${ws.path}`)];
+      a.empty = 'No git repositories found in this path.';
+      a.rows = ws.repositories.map((repo) => ({
+        id: `repo:${repo.id}`,
+        label: sanitizeInline(repo.name || repo.id),
+        detail: sanitizeInline(repo.name && repo.name !== repo.id ? `${repo.id} · Start repo task` : 'Start repo task'),
+        data: { kind: 'repo', repositoryId: repo.id, workspace: ws } satisfies WorkspaceRowData,
+      }));
+      a.keys = registeredKeys;
+    }
+    const at = keepId ? a.rows.findIndex((r) => r.id === keepId) : -1;
+    a.idx = at >= 0 ? at : 0;
+  };
+
+  const reload = (m: Model, ctx: Ctx, a: AdminState) => {
+    if (!isAlive(a)) return;
+    const latest = claim(a, 'workspaces');
+    a.loading = true;
+    run(whileCurrent(ctx, () => isAlive(a) && latest()), ctx.api.repositoryWorkspaces(), (_m, r: { workspaces?: RepositoryWorkspace[] }) => {
+      const workspaces = r.workspaces ?? [];
+      a.loading = false;
+      a.error = undefined;
+      if (mode.kind === 'registered') {
+        const targetId = mode.workspace.id;
+        const refreshed = workspaces.find((w) => w.id === targetId);
+        if (refreshed) {
+          applyMode(a, { kind: 'registered', workspace: refreshed });
+          return;
+        }
+      }
+      applyMode(a, { kind: 'list', workspaces });
+    }, (_m, e) => {
+      a.loading = false;
+      a.rows = [];
+      a.error = errText(e);
+    });
+  };
+
   openAdmin(m, ctx, {
     screen: 'repository-workspaces',
     title: 'Repository workspaces',
+    head: WORKSPACES_LIST_HEAD,
     empty: 'No registered workspaces. n registers a repo or a folder of projects.',
     on: ['repositories_changed'],
-    keys: [
-      { keys: ['n'], label: 'n register', run(m, ctx, _r, a) {
-        form(m, 'Register a repo or folder', [field('path', 'Absolute path', '', { hint: 'a git repo, or a parent folder of repos' })], ({ path }) => {
-          const top = m.overlays.at(-1);
-          if (top?.kind !== 'form') return;
-          if (!path.trim().startsWith('/')) { top.error = 'Use an absolute path.'; return; }
-          submitForm(m, ctx, () => ctx.api.registerRepositoryWorkspace(path.trim()), (m) => {
-            toast(m, 'Workspace registered.', 'ok');
-            a.reload?.(m, ctx, a);
-            onChanged();
-          });
-        }, 'register');
-      } },
-      { keys: ['d', 'x'], label: 'd remove', needsRow: true, run(m, ctx, row, a) {
-        run(ctx, ctx.api.removeRepositoryWorkspace(row!.id), (m) => {
-          toast(m, 'Registration removed. Folders stay on disk.', 'ok');
-          a.reload?.(m, ctx, a);
-          onChanged();
-        }, (m, e) => toast(m, errText(e), 'error'));
-      } },
-    ],
-    reload: (m, ctx, a) => loadWorkspaceRows(m, ctx, a),
+    keys: listKeys,
+    reload,
   });
-}
-
-function loadWorkspaceRows(m: Model, ctx: Ctx, a: AdminState) {
-  a.loading = true;
-  run(ctx, ctx.api.repositoryWorkspaces(), (m, r: { workspaces?: RepositoryWorkspace[] }) => {
-    if (adminOverlay(m, 'repository-workspaces') !== a) return;
-    a.rows = (r.workspaces ?? []).map((w) => ({
-      id: w.id,
-      label: sanitizeInline(`${w.kind === 'folder' ? 'Folder' : 'Repo'} · ${w.path}`),
-      detail: sanitizeInline(w.repositories.map((x) => x.id).join(', ') || 'No repositories found'),
-      data: w,
-    }));
-    a.loading = false;
-    a.error = undefined;
-  }, (m, e) => { a.loading = false; a.rows = []; a.error = errText(e); });
 }
