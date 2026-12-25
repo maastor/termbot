@@ -588,7 +588,7 @@ describe('5. Review hardening: rollback, offline guard, mouse button filter, sen
   });
 
   it('ignores right-click (button 2) and middle-click (button 1) everywhere, including confirm and tabs', () => {
-    const t = setupLayered({ cols: 120, rows: 36 });
+    const t = setupLayered({ cols: 140, rows: 36 });
     const settingsTab = hitOf(t.m, (r) => r.action.kind === 'tab' && r.action.view === 'settings');
     const tabPt = center(settingsTab);
     update(t.m, { type: 'mouse', action: 'down', button: 2, x: tabPt.x, y: tabPt.y }, t.ctx);

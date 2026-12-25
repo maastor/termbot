@@ -56,7 +56,7 @@ describe('feature detection', () => {
     expect(on.m.features.identity).toBe(false);
     loadAll(on.m, on.ctx); await settle(on.ctx);
     expect(on.m.features.identity).toBe(true);
-    expect(on.screen()).toContain('8 Identity');
+    expect(on.screen()).toContain('9 Identity');
     expect(filteredCommands(on.m, 'identity').map((c) => c.label)).toEqual(expect.arrayContaining([expect.stringContaining('Identity')]));
 
     const off = setup({ templates: new ApiError(404, 'http_404', 'Not found') }, { identity: false });
@@ -65,7 +65,7 @@ describe('feature detection', () => {
     expect(off.m.features.identity).toBe(false);
     expect(off.screen()).not.toContain('Identity');
     expect(filteredCommands(off.m, 'identity')).toEqual([]);
-    off.press('8');
+    off.press('9');
     expect(off.m.view).toBe('chat');
     expect(off.m.toast?.text).toMatch(/no bot identity files/);
     expect(off.calls('identity')).toEqual([]);
@@ -75,11 +75,11 @@ describe('feature detection', () => {
 describe('identity view', () => {
   it('lists the files with source, size, prompt and workspace rows', async () => {
     const t = setup();
-    await open(t, '8');
+    await open(t, '9');
     expect(t.m.view).toBe('identity');
     expect(t.calls('identity')[0].args[0]).toBe(A.id);
     const s = t.screen();
-    expect(s).toContain('8 Identity');
+    expect(s).toContain('9 Identity');
     expect(s).toContain('SOUL.md'); expect(s).toContain('25 / 12,000 chars');
     expect(s).toMatch(/AGENTS\.md\s+Operating rules\s+not set/);
     expect(s).toMatch(/USER\.md\s+User\s+shared with every bot/);
@@ -89,7 +89,7 @@ describe('identity view', () => {
 
   it('e edits in $EDITOR and saves with the file hash as baseHash; no change = no request', async () => {
     const t = setup();
-    await open(t, '8');
+    await open(t, '9');
     t.ctx.edit = async (text) => { expect(text).toBe('You are a frugal shopper.'); return 'You are a frugal, friendly shopper.'; };
     t.press('e'); await settle(t.ctx);
     expect(t.calls('putIdentity')[0].args).toEqual([A.id, 'SOUL.md', 'You are a frugal, friendly shopper.', IDENT.files[0].hash]);
@@ -108,7 +108,7 @@ describe('identity view', () => {
   it('on a 409 conflict it never overwrites silently: mine / theirs / merge', async () => {
     let fail = true;
     const t = setup({ putIdentity: (_id: string, f: string) => { if (fail) return conflict(); return file(f, 'ok'); } });
-    await open(t, '8');
+    await open(t, '9');
     t.ctx.edit = async () => 'My version';
     t.press('e'); await settle(t.ctx);
     let o = t.top();
@@ -143,7 +143,7 @@ describe('identity view', () => {
 
   it('reports a 413 (over 64 KB) plainly', async () => {
     const t = setup({ putIdentity: new ApiError(413, 'too_large', 'too big') });
-    await open(t, '8');
+    await open(t, '9');
     t.ctx.edit = async () => 'x';
     t.press('e'); await settle(t.ctx);
     expect(t.m.toast?.text).toMatch(/over the 64 KB limit/);
@@ -151,7 +151,7 @@ describe('identity view', () => {
 
   it('x removes an optional file after confirming, and refuses SOUL.md and files that do not exist', async () => {
     const t = setup();
-    await open(t, '8');
+    await open(t, '9');
     t.press('x');
     expect(t.m.toast?.text).toMatch(/SOUL\.md can't be deleted/);
     expect(t.m.overlays).toHaveLength(0);
@@ -165,7 +165,7 @@ describe('identity view', () => {
 
   it('the prompt row shows the exact system prompt; the workspace row flips own/shared', async () => {
     const t = setup();
-    await open(t, '8');
+    await open(t, '9');
     t.press('p'); await settle(t.ctx);
     let o = t.top();
     expect(o.kind).toBe('detail');
@@ -179,7 +179,7 @@ describe('identity view', () => {
 
   it('reloads when the bot edits its own files (identity_changed over SSE)', async () => {
     const t = setup();
-    await open(t, '8');
+    await open(t, '9');
     const n = t.calls('identity').length;
     const { onEvent } = await import('../../src/state/update.js');
     onEvent(t.m, { type: 'identity_changed', agentId: B.id, file: 'SOUL.md' }, t.ctx); // another bot: ignored
@@ -192,7 +192,7 @@ describe('identity view', () => {
 describe('memory: type badges and filters', () => {
   it('shows a type badge and who sees each memory', async () => {
     const t = setup();
-    await open(t, '4');
+    await open(t, '5');
     const s = t.screen();
     expect(s).toMatch(/preference\s+Max prefers window seats/);
     expect(s).toMatch(/workstream\s+Trip to Lisbon/);
@@ -202,7 +202,7 @@ describe('memory: type badges and filters', () => {
 
   it('f cycles the type filter and v cycles who sees it; both show in the title', async () => {
     const t = setup();
-    await open(t, '4');
+    await open(t, '5');
     t.press('f'); // fact
     expect(t.screen()).toContain('Memory · fact');
     expect(t.screen()).toContain('Max lives in London');
@@ -225,7 +225,7 @@ describe('memory: type badges and filters', () => {
 
   it('t changes the type and s moves a memory between this bot and shared', async () => {
     const t = setup();
-    await open(t, '4');
+    await open(t, '5');
     t.press('t');
     expect(t.top().items.map((i) => i.value)).toEqual(['fact', 'preference', 'workstream', 'journal']);
     expect(t.top().items[1].hint).toBe('current'); // the first row is the preference
@@ -243,7 +243,7 @@ describe('memory: type badges and filters', () => {
     const write = Promise.withResolvers<Memory>();
     let note = MEMORIES[0];
     const t = setup({ memory: () => [note], patchMemory: () => write.promise });
-    await open(t, '4');
+    await open(t, '5');
     t.press('f', 'f', 't', 'up', 'enter');
     expect(t.calls('patchMemory').map(c => c.args)).toEqual([['m1', { type: 'fact' }]]);
     note = { ...note, type: 'fact' };
@@ -268,7 +268,7 @@ describe('memory: type badges and filters', () => {
   it('does not treat a refresh as a successful write or let an old picker write again', async () => {
     const write = Promise.withResolvers<void>();
     const t = setup({ patchMemory: () => write.promise });
-    await open(t, '4');
+    await open(t, '5');
     t.press('s', 'down', 't');
     expect(t.top().title).toBe('Memory type');
     onEvent(t.m, { type: 'memory_changed' }, t.ctx);
@@ -284,15 +284,15 @@ describe('memory: type badges and filters', () => {
   it.each(['bot', 'server', 'view', 'reopened', 'filter'])('ignores a late memory write after changing context: %s', async change => {
     const write = Promise.withResolvers<void>();
     const t = setup({ deleteMemory: () => write.promise });
-    await open(t, '4');
+    await open(t, '5');
     t.press('x', 'y');
     expect(t.calls('deleteMemory').map(c => c.args)).toEqual([['m1']]);
     onEvent(t.m, { type: 'memory_changed' }, t.ctx);
     await Promise.resolve();
     if (change === 'bot') t.m.openId = B.id;
     if (change === 'server') t.m.conn.url = 'http://127.0.0.1:8888';
-    if (change === 'view') t.press('5');
-    if (change === 'reopened') t.press('5', '4');
+    if (change === 'view') t.press('6');
+    if (change === 'reopened') t.press('6', '5');
     if (change === 'filter') t.press('v');
     const reads = t.calls('memory').length;
     write.resolve();
@@ -303,7 +303,7 @@ describe('memory: type badges and filters', () => {
 
   it('adds a memory with a type, and rejects an unknown type', async () => {
     const t = setup();
-    await open(t, '4');
+    await open(t, '5');
     t.press('n');
     const f = t.top();
     expect(f.fields.map((x) => x.key)).toEqual(['content', 'scope', 'type']);
@@ -317,7 +317,7 @@ describe('memory: type badges and filters', () => {
   it('on a server without typed memory: no badges, no type field, t and s explain', async () => {
     const plain = MEMORIES.map(({ type: _t, source: _s, ...r }) => r as Memory);
     const t = setup({ memory: plain }, { identity: false });
-    await open(t, '4');
+    await open(t, '5');
     expect(t.screen()).toContain('Max prefers window seats');
     expect(t.screen()).not.toMatch(/preference\s/);
     t.press('t');
@@ -334,7 +334,7 @@ describe('memory: type badges and filters', () => {
 describe('skills: this bot vs shared', () => {
   it('lists the bot\'s skills first-class beside shared ones, with the off switch visible', async () => {
     const t = setup();
-    await open(t, '5');
+    await open(t, '6');
     expect(t.calls('botSkills')[0].args[0]).toBe(A.id);
     expect(t.calls('skills')).toEqual([]);
     const s = t.screen();
@@ -346,7 +346,7 @@ describe('skills: this bot vs shared', () => {
 
   it('space switches a shared skill on or off for this bot only; the bot\'s own skills are always on', async () => {
     const t = setup();
-    await open(t, '5');
+    await open(t, '6');
     t.press('space'); await settle(t.ctx); // code-review (on) → off
     expect(t.calls('setSharedSkill')[0].args).toEqual([A.id, 'code-review', false]);
     t.press('down', 'space'); await settle(t.ctx); // web-research (off) → on
@@ -360,7 +360,7 @@ describe('skills: this bot vs shared', () => {
     const write = Promise.withResolvers<void>();
     let enabled = true;
     const t = setup({ setSharedSkill: () => write.promise, botSkills: () => [{ ...SKILLS[0], enabled }] });
-    await open(t, '5');
+    await open(t, '6');
     t.press('space');
     enabled = false;
     const changed = () => onEvent(t.m, { type: 'skills_changed', agentId: A.id }, t.ctx);
@@ -385,7 +385,7 @@ describe('skills: this bot vs shared', () => {
     const write = Promise.withResolvers<void>();
     let skills = SKILLS;
     const t = setup({ deleteSkill: () => write.promise, botSkills: () => skills });
-    await open(t, '5');
+    await open(t, '6');
     t.press('x', 'y');
     expect(t.calls('deleteSkill').map(c => c.args)).toEqual([['code-review']]);
     skills = SKILLS.slice(1);
@@ -403,7 +403,7 @@ describe('skills: this bot vs shared', () => {
     const edit = Promise.withResolvers<string>();
     const t = setup({ setSharedSkill: () => write.promise });
     t.ctx.edit = () => edit.promise;
-    await open(t, '5');
+    await open(t, '6');
     t.press('space', 'e');
     onEvent(t.m, { type: 'skills_changed', agentId: A.id }, t.ctx);
     expect(t.m.toast).toBeNull();
@@ -417,13 +417,13 @@ describe('skills: this bot vs shared', () => {
   it.each(['bot', 'view', 'reopened', 'row'])('ignores a late toggle after changing context: %s', async change => {
     const write = Promise.withResolvers<void>();
     const t = setup({ setSharedSkill: () => write.promise });
-    await open(t, '5');
+    await open(t, '6');
     t.press('space');
     onEvent(t.m, { type: 'skills_changed', agentId: A.id }, t.ctx);
     await Promise.resolve();
     if (change === 'bot') t.m.openId = B.id;
-    if (change === 'view') t.press('4');
-    if (change === 'reopened') t.press('4', '5');
+    if (change === 'view') t.press('5');
+    if (change === 'reopened') t.press('5', '6');
     if (change === 'row') t.press('down');
     const snapshot = t.m.panels.snapshot;
     write.resolve();
@@ -434,11 +434,11 @@ describe('skills: this bot vs shared', () => {
 
   it('x deletes the bot\'s own skill, and warns before deleting a shared one for everybody', async () => {
     const t = setup();
-    await open(t, '5');
+    await open(t, '6');
     t.press('down', 'down', 'x');
     (t.m.overlays.at(-1) as { yes: () => void; body: string }).yes(); await settle(t.ctx);
     expect(t.calls('deleteBotSkill')[0].args).toEqual([A.id, 'my-checklist']);
-    t.press('escape'); t.press('5'); await settle(t.ctx);
+    t.press('escape'); t.press('6'); await settle(t.ctx);
     t.press('x');
     const c = t.m.overlays.at(-1) as { body: string; yes: () => void };
     expect(c.body).toMatch(/every bot loses it/);
@@ -449,7 +449,7 @@ describe('skills: this bot vs shared', () => {
   it('n creates a skill for this bot by default, or a shared one when told', async () => {
     const t = setup();
     t.ctx.edit = async () => '# steps';
-    await open(t, '5');
+    await open(t, '6');
     t.press('n');
     expect(t.top().fields.map((x) => x.key)).toEqual(['name', 'description', 'own']);
     t.top().submit({ name: 'bad name', description: '', own: 'y' });
@@ -464,7 +464,7 @@ describe('skills: this bot vs shared', () => {
   it('e edits a bot skill through the bot endpoint and a shared skill through the shared one', async () => {
     const t = setup();
     t.ctx.edit = async () => '# new body';
-    await open(t, '5');
+    await open(t, '6');
     t.press('e'); await settle(t.ctx); // code-review (shared)
     expect(t.calls('saveSkill')[0].args).toEqual(['code-review', 'Review code', '# new body']);
     t.press('down', 'down', 'e'); await settle(t.ctx);
@@ -473,7 +473,7 @@ describe('skills: this bot vs shared', () => {
 
   it('without identity it is the old shared list', async () => {
     const t = setup({ skills: [{ name: 'a', description: 'd', body: 'b' }] }, { identity: false });
-    await open(t, '5');
+    await open(t, '6');
     expect(t.calls('botSkills')).toEqual([]);
     expect(t.calls('skills')).toHaveLength(1);
     expect(t.screen()).toMatch(/a\s+d/);

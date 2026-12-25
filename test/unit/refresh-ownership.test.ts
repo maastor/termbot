@@ -115,7 +115,7 @@ describe('usage and computer snapshots', () => {
 describe('private memory', () => {
   it('never turns a bot-only save into a shared one when its bot disappears', async () => {
     const { m, ctx, press, calls } = setup({ agents: [peer] });
-    press('4');
+    press('5');
     await settle(ctx);
     press('n', 'x', 'tab', 'ctrl+u', 'y');
     onEvent(m, { type: 'agents_changed' }, ctx);
@@ -127,7 +127,7 @@ describe('private memory', () => {
   it('invalidates the old selection and confirmation on a failed refresh', async () => {
     const read = vi.fn().mockReturnValueOnce(memory).mockRejectedValue(new Error('could not load notes'));
     const { m, ctx, press, calls } = setup({ memory: read });
-    press('4');
+    press('5');
     await settle(ctx);
     press('x');
     onEvent(m, { type: 'memory_changed' }, ctx);
@@ -146,7 +146,7 @@ describe('private memory', () => {
     const edit = Promise.withResolvers<string>();
     const { m, ctx, press, calls } = setup({ memory: vi.fn().mockReturnValueOnce(memory).mockReturnValue([]) });
     ctx.edit = () => edit.promise;
-    press('4');
+    press('5');
     await settle(ctx);
     press('e');
     onEvent(m, { type: 'memory_changed' }, ctx);

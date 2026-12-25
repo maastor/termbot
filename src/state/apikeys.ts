@@ -1,5 +1,5 @@
 /**
- * Pure helpers for masked provider API key management and surfaced admin/parity screens in 7 Settings.
+ * Pure helpers for masked provider API key management and surfaced admin/parity screens in 8 Settings.
  */
 
 export interface SettingsScreenItem {

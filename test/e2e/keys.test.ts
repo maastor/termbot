@@ -200,17 +200,18 @@ run('e2e: keymap and screens', () => {
     await p.keys(KEYS.esc);
   });
 
-  it('1–7 switch views: tasks, routines, memory (add), skills, files, settings, chat', async () => {
+  it('1–8 switch views: side chats, tasks, routines, memory (add), skills, files, settings, chat', async () => {
     await p.keys(KEYS.esc);
-    await p.keys('2'); await p.waitFor(/Tasks/);
-    await p.keys('3'); await p.waitFor(/Routines/);
-    await p.keys('4'); await p.waitFor(/Memory/);
+    await p.keys('2'); await p.waitFor(/Side chats/);
+    await p.keys('3'); await p.waitFor(/Tasks/);
+    await p.keys('4'); await p.waitFor(/Routines/);
+    await p.keys('5'); await p.waitFor(/Memory/);
     await p.keys('n'); await p.waitFor(/Remember|memory/i);
     await p.type('Max likes flat whites'); await p.keys(KEYS.enter);
     await p.waitFor('flat whites');
-    await p.keys('5'); await p.waitFor(/Skills/);
-    await p.keys('6'); await p.waitFor(/Files/);
-    await p.keys('7'); await p.waitFor(/mock/);
+    await p.keys('6'); await p.waitFor(/Skills/);
+    await p.keys('7'); await p.waitFor(/Files/);
+    await p.keys('8'); await p.waitFor(/mock/);
     await p.keys('1'); await p.waitFor('Message Shopping');
   });
 

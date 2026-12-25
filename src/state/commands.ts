@@ -77,9 +77,9 @@ export function commands(m: Model): Command[] {
   add('memory-import', 'Import MEMORY.md');
   add('identity-user', 'Edit shared USER.md', undefined, m.features.identity);
   add('identity-approval', 'Identity edit approval policy', undefined, m.features.identity);
-  add('view-chat', 'Go to Chat', '1'); add('view-tasks', 'Go to Tasks', '2'); add('view-routines', 'Go to Routines', '3');
-  add('view-memory', 'Go to Memory', '4'); add('view-skills', 'Go to Skills', '5'); add('view-files', 'Go to Files', '6'); add('view-settings', 'Go to Settings', '7');
-  if (m.features.identity) add('view-identity', 'Go to Identity (soul, rules, prompt)', '8');
+  add('view-chat', 'Go to Chat', '1'); add('view-side-chats', 'Go to Side chats', '2'); add('view-tasks', 'Go to Tasks', '3'); add('view-routines', 'Go to Routines', '4');
+  add('view-memory', 'Go to Memory', '5'); add('view-skills', 'Go to Skills', '6'); add('view-files', 'Go to Files', '7'); add('view-settings', 'Go to Settings', '8');
+  if (m.features.identity) add('view-identity', 'Go to Identity (soul, rules, prompt)', '9');
   add('theme', 'Switch theme', '^t');
   add('server', 'Change server URL');
   add('notify', 'Notifications: cycle off / bell / osc / all');

@@ -270,7 +270,7 @@ export async function doctor(p: Parsed, out: (s: string) => void = (s) => proces
         const apiLabel = compat.kind === 'compatible' ? `api v${compat.apiVersion}` : compat.kind === 'legacy-compatible' ? 'legacy api' : 'incompatible';
         line(bad ? 'fail' : 'ok', 'server', `${url} · Maestro ${h.version} (${apiLabel}, schema ${h.schemaVersion}) · up ${h.uptimeSec}s`, bad ? compat.reason : undefined);
         const prov = h.checks?.provider;
-        line(prov === 'ok' ? 'ok' : 'warn', 'provider', `${h.provider}${h.model ? ` · ${h.model}` : ''}${prov !== 'ok' ? ' (not ready: pick a coding-agent CLI or add an API key in 7 Settings)' : ''}`);
+        line(prov === 'ok' ? 'ok' : 'warn', 'provider', `${h.provider}${h.model ? ` · ${h.model}` : ''}${prov !== 'ok' ? ' (not ready: pick a coding-agent CLI or add an API key in 8 Settings)' : ''}`);
         const agents = await api.agents();
         const ap = await api.approvals();
         line('ok', 'data', `${agents.length} bots, ${ap.length} pending approvals`);

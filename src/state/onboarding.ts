@@ -176,7 +176,7 @@ function onboardingForm(m: Model, ctx: Ctx, state: SetupView, manual = false) {
       let extra = 'No new bot or routine.';
       if (choice) {
         const target = template ? `new bot ${body.botName ?? choice.name} (${choice.name} template)` : `${choice.name} (${choice.id})`;
-        extra = time ? `Add a daily brief at ${time} ${tz} for ${target} while Maestro is running. Manage it in 3 Routines.` : `Create ${target}.`;
+        extra = time ? `Add a daily brief at ${time} ${tz} for ${target} while Maestro is running. Manage it in 4 Routines.` : `Create ${target}.`;
       }
       const prior = previous ? `\nCurrent section to replace:\n${previous}` : '';
       confirm(m, time ? 'Schedule daily brief?' : 'Finish setup?', summary + extra + prior, save, true);

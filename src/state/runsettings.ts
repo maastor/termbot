@@ -132,7 +132,7 @@ export function readContext(r: RunInfo, body: any) {
   if (!r.model && body?.model) r.model = String(body.model);
 }
 
-/** Human-readable source label for Model settings & 7 Settings rows. */
+/** Human-readable source label for Model settings & 8 Settings rows. */
 export function sourceLabel(src: string | null | undefined, cliConfigSource?: string): string {
   if (!src) return '';
   switch (src) {

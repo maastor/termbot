@@ -225,7 +225,7 @@ describe('Multiple Chats: switcher, CRUD, drafts, cycling, routines', () => {
       createRoutine: { id: 'r2', agentId: A.id, name: 'Trip check', cron: '', prompt: 'Check fares', enabled: true, chatId: cTrip.id, lastRunAt: null, nextRunAt: null, createdAt: NOW },
     });
     s.m.chats[A.id] = [cMain, cTrip];
-    s.press('escape', '3');
+    s.press('escape', '4');
     await settle(s.ctx);
     expect(s.screen()).toContain('→ Trip planning');
 

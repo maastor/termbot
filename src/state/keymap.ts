@@ -3,7 +3,7 @@ import type { View } from './model.js';
 export type KeyCtx = 'global' | 'bots' | 'chat' | 'input' | 'approval' | 'secret' | 'takeover' | 'panel';
 export type Action =
   | 'quit-or-stop' | 'palette' | 'help' | 'approvals' | 'focus-next' | 'focus-prev' | 'attach-pane' | 'theme' | 'escape'
-  | 'view-chat' | 'view-tasks' | 'view-routines' | 'view-memory' | 'view-skills' | 'view-files' | 'view-settings' | 'view-identity'
+  | 'view-chat' | 'view-side-chats' | 'view-tasks' | 'view-routines' | 'view-memory' | 'view-skills' | 'view-files' | 'view-settings' | 'view-identity'
   | 'up' | 'down' | 'left' | 'right' | 'open' | 'filter' | 'top' | 'bottom' | 'new-agent' | 'rename-agent' | 'delete-agent' | 'pin' | 'primary' | 'section' | 'edit-agent'
   | 'page-up' | 'page-down' | 'half-up' | 'half-down' | 'prev-block' | 'next-block' | 'toggle-block' | 'copy-block' | 'copy-last' | 'run-code' | 'pager' | 'focus-input' | 'retry' | 'clear-chat'
   | 'send' | 'newline' | 'editor' | 'attach-file' | 'run-settings'
@@ -114,7 +114,7 @@ export const KEYMAP: Binding[] = [
   { ctx: 'panel', keys: ['up', 'k'], label: '↑↓', desc: 'Move', action: 'up' },
   { ctx: 'panel', keys: ['down', 'j'], label: '', desc: '', action: 'down' },
   { ctx: 'panel', keys: ['enter'], label: 'enter', desc: 'Open / view', action: 'open', hint: 2 },
-  { ctx: 'panel', keys: ['n'], label: 'n', desc: 'New', action: 'panel-new', hint: 3, views: ['tasks', 'routines', 'memory', 'skills', 'files'] },
+  { ctx: 'panel', keys: ['n'], label: 'n', desc: 'New', action: 'panel-new', hint: 3, views: ['side-chats', 'tasks', 'routines', 'memory', 'skills', 'files'] },
   { ctx: 'panel', keys: ['e'], label: 'e', desc: 'Edit ($EDITOR for long text)', action: 'panel-edit', hint: 4, views: ['routines', 'memory', 'skills', 'files', 'identity'] },
   { ctx: 'panel', keys: ['x', 'delete'], label: 'x', desc: 'Delete / clear key', action: 'panel-delete', hint: 5, views: ['routines', 'memory', 'skills', 'files', 'identity', 'settings'] },
   { ctx: 'panel', keys: ['r'], label: 'r', desc: 'Run now', action: 'panel-run', hint: 6, views: ['routines'] },
@@ -146,14 +146,15 @@ export const KEYMAP: Binding[] = [
 export const NOT_TYPING: Binding[] = [
   { ctx: 'global', keys: [':'], label: ':', desc: 'Command palette', action: 'palette' },
   { ctx: 'global', keys: ['?'], label: '?', desc: 'This help', action: 'help', hint: 7 },
-  { ctx: 'global', keys: ['1'], label: '1–8', desc: 'Chat, Tasks, Routines, Memory, Skills, Files, Settings, Identity', action: 'view-chat' },
-  { ctx: 'global', keys: ['2'], label: '', desc: '', action: 'view-tasks' },
-  { ctx: 'global', keys: ['3'], label: '', desc: '', action: 'view-routines' },
-  { ctx: 'global', keys: ['4'], label: '', desc: '', action: 'view-memory' },
-  { ctx: 'global', keys: ['5'], label: '', desc: '', action: 'view-skills' },
-  { ctx: 'global', keys: ['6'], label: '', desc: '', action: 'view-files' },
-  { ctx: 'global', keys: ['7'], label: '', desc: '', action: 'view-settings' },
-  { ctx: 'global', keys: ['8'], label: '', desc: '', action: 'view-identity' },
+  { ctx: 'global', keys: ['1'], label: '1–9', desc: 'Chat, Side chats, Tasks, Routines, Memory, Skills, Files, Settings, Identity', action: 'view-chat' },
+  { ctx: 'global', keys: ['2'], label: '', desc: '', action: 'view-side-chats' },
+  { ctx: 'global', keys: ['3'], label: '', desc: '', action: 'view-tasks' },
+  { ctx: 'global', keys: ['4'], label: '', desc: '', action: 'view-routines' },
+  { ctx: 'global', keys: ['5'], label: '', desc: '', action: 'view-memory' },
+  { ctx: 'global', keys: ['6'], label: '', desc: '', action: 'view-skills' },
+  { ctx: 'global', keys: ['7'], label: '', desc: '', action: 'view-files' },
+  { ctx: 'global', keys: ['8'], label: '', desc: '', action: 'view-settings' },
+  { ctx: 'global', keys: ['9'], label: '', desc: '', action: 'view-identity' },
   { ctx: 'global', keys: ['S'], label: 'S', desc: 'Answer a bot that is asking for a secret', action: 'answer-secret' },
   { ctx: 'global', keys: ['O'], label: 'O', desc: 'Operator workspace · / search · i inspect · y copy handoff', action: 'operator' },
   { ctx: 'global', keys: ['M'], label: 'M', desc: 'Group chats (rooms)', action: 'rooms' },

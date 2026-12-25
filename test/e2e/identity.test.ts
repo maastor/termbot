@@ -36,13 +36,13 @@ printf '\\nAlways answer in one line.\\n' >> "$1"
   });
   afterAll(async () => { await L?.done(); fs.rmSync(dir, { recursive: true, force: true }); });
 
-  it('8 opens the identity view; e edits SOUL.md in $EDITOR and the server has it', async (t) => {
+  it('9 opens the identity view; e edits SOUL.md in $EDITOR and the server has it', async (t) => {
     if (!has) return t.skip();
     await open();
-    await p.keys('8');
+    await p.keys('9');
     await p.waitFor(/SOUL\.md\s+Soul/);
     const s = p.screen();
-    expect(s).toContain('8 Identity');
+    expect(s).toContain('9 Identity');
     expect(s).toMatch(/AGENTS\.md\s+Operating rules/);
     expect(s).toContain('System prompt');
     await p.keys('e');
@@ -140,7 +140,7 @@ printf '\\nAlways answer in one line.\\n' >> "$1"
     await open();
     await sleep(500);
     expect(p.screen()).not.toContain('Identity');
-    await p.keys('8');
+    await p.keys('9');
     await p.waitFor('no bot identity files');
     await p.keys(KEYS.esc, KEYS.esc, KEYS.esc, 'n');
     await p.waitFor('New bot');

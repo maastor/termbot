@@ -184,7 +184,7 @@ export function helpLines(m: Model, w: number): Line[] {
       if (views && !views.length) continue;
       const view = views ? `  (${views.join(', ')})` : '';
       const oldTabs = b.action === 'view-chat' && !m.features.identity;
-      const label = oldTabs ? '1–7' : b.label;
+      const label = oldTabs ? '1–8' : b.label;
       const desc = oldTabs ? b.desc.replace(', Identity', '')
         : b.action === 'pause-bot' ? 'Pause / resume this bot · U then P for all bots'
         : b.desc;
@@ -231,7 +231,7 @@ export function helpLines(m: Model, w: number): Line[] {
   ];
   for (const [k, d] of slashRows) out.push([{ text: `  ${k.padEnd(30)}`, style: { fg: C(t.strong) } }, { text: d, style: { fg: C(t.fg) } }]);
   out.push([]);
-  out.push([{ text: 'Admin & parity screens (7 Settings or ^k)', style: { fg: C(t.accent), bold: true } }]);
+  out.push([{ text: 'Admin & parity screens (8 Settings or ^k)', style: { fg: C(t.accent), bold: true } }]);
   for (const sc of SETTINGS_SCREENS) {
     if (!screenAvailable(m, sc.cmd)) continue;
     const keyHint = sc.shortcut ? ` (${sc.shortcut})` : '';

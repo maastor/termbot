@@ -12,7 +12,7 @@ import type { Editor } from './editor.js';
 import type { Ctx } from './update.js';
 
 export type Focus = 'bots' | 'chat' | 'input';
-export const VIEWS = ['chat', 'tasks', 'routines', 'memory', 'skills', 'files', 'settings', 'identity'] as const;
+export const VIEWS = ['chat', 'side-chats', 'tasks', 'routines', 'memory', 'skills', 'files', 'settings', 'identity'] as const;
 export type View = (typeof VIEWS)[number];
 
 export interface Thread { messages: Message[]; hasMore: boolean; oldestId: string | null; loaded: boolean; loading: boolean; loadingOlder: boolean; error?: string }
@@ -94,7 +94,7 @@ export interface Panels {
   memType: MemoryType | 'all'; memScope: 'all' | 'bot' | 'shared';
   /** Live MEMORY.md & prompt budget gauge (null when unavailable). */
   memBudget: MemoryBudget | null;
-  /** Hybrid embedding & helper-model settings displayed in 7 Settings. */
+  /** Hybrid embedding & helper-model settings displayed in 8 Settings. */
   memSettings?: MemorySettings | null;
   files?: WorkspaceView; filesPath: string;
   settings?: Settings; providers?: Providers;

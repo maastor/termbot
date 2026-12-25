@@ -449,7 +449,7 @@ export function drawTabs(f: Frame, m: Model, r: Rect, y: number) {
   const t = m.theme;
   const a = ascii(m);
   f.text(r.x, y, (a ? '-' : '─').repeat(r.w), { fg: C(t.rule) });
-  const names = { chat: 'Chat', tasks: 'Tasks', routines: 'Routines', memory: 'Memory', skills: 'Skills', files: 'Files', settings: 'Settings', identity: 'Identity' } as const;
+  const names = { chat: 'Chat', 'side-chats': 'Side chats', tasks: 'Tasks', routines: 'Routines', memory: 'Memory', skills: 'Skills', files: 'Files', settings: 'Settings', identity: 'Identity' } as const;
   const shown = VIEWS.map((v, i) => ({ v, i })).filter(({ v }) => v !== 'identity' || m.features.identity); // identity only when the server has it
   // Full names when they fit. Otherwise scroll full names so labels are never chopped mid-word.
   const fullL = (v: View, i: number) => `${i + 1} ${names[v]}`;
@@ -763,7 +763,7 @@ function drawAttach(f: Frame, m: Model, r: Rect, transcriptWidth: number) {
     output: for (const o of out) {
       for (const l of wrap([{ text: o || ' ', style: { fg: C(t.codeFg), bg: C(t.codeBg) } }], w)) {
         if (y >= bottom - tasksRoom) {
-          const hint = tool.meta?.fullOutput ? 'full output: 6 Files'
+          const hint = tool.meta?.fullOutput ? 'full output: 7 Files'
             : m.focus === 'chat' && selectedTool ? '^o full output' : 'transcript: [ ] then ^o';
           put([{ text: `… ${hint}`, style: { fg: C(t.dim) } }]);
           break output;

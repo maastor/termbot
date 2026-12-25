@@ -1,10 +1,10 @@
 import type { Frame, Rect } from '../term/frame.js';
 import type { Line, Style } from '../term/style.js';
-import { truncate, width } from '../term/width.js';
+import { sanitizeInline, truncate, width } from '../term/width.js';
 import type { MemoryBudget } from '../api/types.js';
 import type { Model } from '../state/model.js';
 import type { Theme } from './theme.js';
-import { routineChatLabel } from '../state/chats.js';
+import { isChatRunning, routineChatLabel, sideChatsForAgent } from '../state/chats.js';
 import { SETTINGS_SCREENS } from '../state/apikeys.js';
 import { sourceLabel, tokens } from '../state/runsettings.js';
 import { updateSettings } from '../update/policy.js';
@@ -46,13 +46,46 @@ export function stepPanelIdx(items: PanelItem[], idx: number, dir: 1 | -1): numb
   return clampPanelIdx(items, idx, dir);
 }
 
+function padCell(s: string, w: number): string {
+  const t = truncate(s, w);
+  return t + ' '.repeat(Math.max(0, w - width(t)));
+}
+
+function sideChatColWidths(w: number) {
+  const stateW = 13;
+  const actW = w >= 48 ? 13 : 10;
+  const titleW = Math.max(10, w - actW - stateW - 4);
+  return { titleW, actW, stateW };
+}
+
 /** The rows of the current panel; update.ts uses the same list for actions on the selection. */
-export function panelItems(m: Model): PanelItem[] {
+export function panelItems(m: Model, w = 60): PanelItem[] {
   const t = m.theme;
   const dim: Style = { fg: C(t.dim) };
   const a = ascii(m);
   const agentName = (id: string | null) => (id ? m.agents.find((x) => x.id === id)?.name ?? 'deleted bot' : 'all bots');
   switch (m.view) {
+    case 'side-chats': {
+      const { titleW, actW, stateW } = sideChatColWidths(w);
+      return sideChatsForAgent(m, m.openId).map((c) => {
+        const ts = c.lastMessageAt ?? c.updatedAt;
+        const activity = ts ? ago(ts, m.now) : (a ? '-' : '—');
+        const running = isChatRunning(m, c);
+        const stateText = running ? (a ? '* running' : '● running') : 'idle';
+        return {
+          key: c.id,
+          immediateClick: true,
+          cols: [
+            { text: padCell(sanitizeInline(c.title || 'Untitled'), titleW), style: { fg: C(t.strong) } },
+            { text: '  ', style: dim },
+            { text: padCell(activity, actW), style: dim },
+            { text: '  ', style: dim },
+            { text: truncate(stateText, stateW), style: running ? { fg: C(t.running), bold: true } : dim },
+          ],
+          detail: '',
+        };
+      });
+    }
     case 'tasks': return (m.panels.tasks ?? []).filter((x) => !m.openId || x.agentId === m.openId).map((x) => ({
       key: x.id,
       cols: [{ text: `${statusIcon(x.status, a)} `, style: { fg: C(x.status === 'error' ? t.err : x.status === 'done' ? t.ok : x.status === 'running' ? t.running : t.dim) } }, { text: x.title || x.prompt.slice(0, 60), style: { fg: C(t.strong) } }, { text: `  ${x.status} · ${shortWhen(x.createdAt, m.now)}`, style: dim }],
@@ -313,8 +346,8 @@ export function memoryShown(m: Model) {
 
 const statusIcon = (s: string, a: boolean) => (s === 'done' ? (a ? 'v' : '✓') : s === 'error' ? (a ? 'x' : '✕') : s === 'running' ? (a ? '*' : '●') : s === 'queued' ? (a ? '.' : '◌') : (a ? '-' : '○'));
 
-const TITLES = { tasks: 'Background tasks', routines: 'Routines', memory: 'Memory', skills: 'Skills', files: 'Workspace files', settings: 'Providers', identity: 'Identity', chat: '' } as const;
-const EMPTY = { tasks: 'No background tasks. n starts one (the bot works on it in the background).', routines: 'No routines. n schedules a prompt with cron, e.g. 0 9 * * 1-5.', memory: 'Nothing remembered yet. n adds a fact every bot can recall.', skills: 'No skills. n creates one (a Markdown playbook bots can load).', files: 'This folder is empty.', settings: 'Loading providers…', identity: 'Loading the identity files…', chat: '' } as const;
+const TITLES = { 'side-chats': 'Side chats', tasks: 'Background tasks', routines: 'Routines', memory: 'Memory', skills: 'Skills', files: 'Workspace files', settings: 'Providers', identity: 'Identity', chat: '' } as const;
+const EMPTY = { 'side-chats': 'No side chats yet', tasks: 'No background tasks. n starts one (the bot works on it in the background).', routines: 'No routines. n schedules a prompt with cron, e.g. 0 9 * * 1-5.', memory: 'Nothing remembered yet. n adds a fact every bot can recall.', skills: 'No skills. n creates one (a Markdown playbook bots can load).', files: 'This folder is empty.', settings: 'Loading providers…', identity: 'Loading the identity files…', chat: '' } as const;
 
 const fmtCapK = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n % 1000 === 0 ? 0 : 1)}k` : String(Math.max(0, Math.round(n))));
 const toPrintableAscii = (s: string) => s.replace(/[^\x20-\x7e]/g, '?');
@@ -365,11 +398,19 @@ export function drawPanel(f: Frame, m: Model, r: Rect, headerH: number) {
   const x = r.x + 2, w = r.w - 4;
   let y = r.y + headerH + 2;
   const memFilter = m.view === 'memory' ? [m.features.identity && m.panels.memType !== 'all' ? m.panels.memType : '', m.panels.memScope === 'bot' ? `only ${agent?.name ?? 'this bot'}` : m.panels.memScope === 'shared' ? 'shared' : ''].filter(Boolean) : [];
-  const scope = (m.view === 'tasks' || m.view === 'routines' || m.view === 'identity' || (m.view === 'skills' && m.features.identity)) && agent ? ` · ${agent.name}` : memFilter.length ? ` · ${memFilter.join(' · ')}` : '';
+  const scope = (m.view === 'side-chats' || m.view === 'tasks' || m.view === 'routines' || m.view === 'identity' || (m.view === 'skills' && m.features.identity)) && agent ? ` · ${agent.name}` : memFilter.length ? ` · ${memFilter.join(' · ')}` : '';
   const title = m.view === 'files' && m.panels.files ? `${TITLES.files}  ${m.panels.files.path}` : TITLES[m.view] + scope;
   f.text(x, y, truncate(title, w), { fg: C(t.strong), bold: true });
   if (m.panels.loading) f.text(x + w - 9, y, 'loading…', { fg: C(t.dim) });
   y += 1;
+  if (m.view === 'side-chats') {
+    const label = '+ New side chat';
+    const shownLabel = truncate(label, w);
+    f.text(x, y, shownLabel, { fg: C(t.accent), bold: true });
+    f.hits.add({ x, y, w: width(shownLabel), h: 1 }, { kind: 'footer-hint', action: 'new-side-chat' }, HIT_Z.control);
+    const hint = '  (n)';
+    if (width(shownLabel) + width(hint) <= w) f.text(x + width(shownLabel), y, hint, { fg: C(t.faint) });
+  }
   if (m.view === 'memory' && m.panels.memBudget) {
     f.line(x, y, formatBudgetBar(m.panels.memBudget, w, t, ascii(m)), w);
   }
@@ -395,7 +436,7 @@ export function drawPanel(f: Frame, m: Model, r: Rect, headerH: number) {
   }
   y += 1;
   if (m.panels.error) { for (const l of wrap([{ text: m.panels.error, style: { fg: C(t.err) } }], w)) f.line(x, y++, l, w); return; }
-  const items = panelItems(m);
+  const items = panelItems(m, w);
   const bottom = r.y + r.h;
   if (m.view === 'settings' && m.panels.settings && bottom - y >= 6) {
     const s = m.panels.settings;
@@ -420,6 +461,17 @@ export function drawPanel(f: Frame, m: Model, r: Rect, headerH: number) {
   const emptyText = m.view === 'memory' && (m.panels.memory?.length ?? 0) > 0
     ? `Nothing matches this filter. ${m.features.identity ? 'f filters by type, ' : ''}v filters by scope.` : EMPTY[m.view];
   if (!items.length && !m.panels.loading) { for (const l of wrap([{ text: emptyText, style: { fg: C(t.dim) } }], w)) f.line(x, y++, l, w); return; }
+  if (m.view === 'side-chats' && items.length > 0 && y < bottom) {
+    const { titleW, actW, stateW } = sideChatColWidths(w);
+    const hdr: Line = [
+      { text: padCell('Title', titleW), style: { fg: C(t.dim), bold: true } },
+      { text: '  ', style: { fg: C(t.dim) } },
+      { text: padCell('Last activity', actW), style: { fg: C(t.dim), bold: true } },
+      { text: '  ', style: { fg: C(t.dim) } },
+      { text: truncate('Running state', stateW), style: { fg: C(t.dim), bold: true } },
+    ];
+    f.line(x, y++, clipLine(hdr, w), w);
+  }
   const idx = clampPanelIdx(items, m.panels.idx, 1);
   const detail = items[idx]?.detail;
   const avail = bottom - y;

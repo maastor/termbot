@@ -70,17 +70,31 @@ export function loadAllChats(m: Model, ctx: Ctx) {
   }, () => {});
 }
 
-export function loadAgentChats(m: Model, agentId: string, ctx: Ctx) {
-  if (!m.features.multipleChats) return;
+export function loadAgentChats(
+  m: Model,
+  agentId: string,
+  ctx: Ctx,
+  opts?: { onDone?: (m: Model) => void; onError?: (m: Model, e: unknown) => void },
+) {
+  if (!m.features.multipleChats) {
+    opts?.onDone?.(m);
+    return;
+  }
   const owner = m.chats;
   if (pendingComposer(m)?.agentId === agentId) delete owner[agentId];
   const current = claim(owner, agentId);
   run(ctx, ctx.api.agentChats(agentId, 'no'), (m, list) => {
-    if (!current() || owner !== m.chats || !Array.isArray(list)) return;
+    if (!current() || owner !== m.chats || !Array.isArray(list)) {
+      opts?.onDone?.(m);
+      return;
+    }
     m.chats[agentId] = list;
     reconcileSelectedChats(m, ctx, agentId);
     refreshChatsOverlayIfOpen(m, agentId, ctx);
-  }, () => {});
+    opts?.onDone?.(m);
+  }, (m, e) => {
+    opts?.onError?.(m, e);
+  });
 }
 
 export function pruneRoutesForThread(m: Model, threadId: string) {
@@ -139,6 +153,19 @@ export function chatsForAgent(m: Model, agentId: string): ChatSummary[] {
     messageCount: 0,
     running: m.running.has(threadForChat(agentId, MAIN_CHAT_ID)),
   }];
+}
+
+/** Non-main, non-archived chats for an agent. */
+export function sideChatsForAgent(m: Model, agentId: string | null | undefined): ChatSummary[] {
+  if (!agentId) return [];
+  const list = m.chats[agentId];
+  if (!Array.isArray(list)) return [];
+  return list.filter((c) => c.main === false && !c.archived);
+}
+
+/** Whether a chat is currently running (from summary flag, live SSE run state, or active parallel tasks). */
+export function isChatRunning(m: Model, c: ChatSummary): boolean {
+  return Boolean(c.running || m.running.has(c.threadId) || activeTasksForThread(m, c.threadId).length > 0);
 }
 
 export function activeChat(m: Model, agentId: string): ChatSummary | undefined {

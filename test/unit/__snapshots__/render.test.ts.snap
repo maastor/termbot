@@ -48,7 +48,7 @@ exports[`render snapshots > ascii + no colour keeps the layout and uses no box o
 |   ++o%%oo%     ++o%%oo%                |     =@o=@o     mock                                                         |
 |     %%%%         %%%%                  |      %%%%                                                                   |
 |     =o=o         =o=o                  |                                                                             |
-|      %%           %%                   |-------------1 Chat 2 Tasks 3 Routines 4 Memory 5 Skills 6 Files 7 Settings--|
+|      %%           %%                   |----------1 Chat 2 Side chats 3 Tasks 4 Routines 5 Memory 6 Skills 7 Files›--|
 | *  Shopping    Research                |                                                                             |
 |                                        |  --------------------------------- Today ---------------------------------  |
 | PERSONAL ORGANIZATION ---------------- |                                                                             |
@@ -126,7 +126,7 @@ exports[`render snapshots > bot-to-bot cards: outgoing, incoming and reply 1`] =
 │   ██▀██▀▀█     ██▀██▀▀█                │     ▀▀▀█▀▀     mock                                                         │
 │  ▀▀▀████▀▀▀   ▀▀▀████▀▀▀               │     ▀████▀                                                                  │
 │     ▀▀█▀         ▀▀█▀                  │                                                                             │
-│     ▀██▀         ▀██▀                  │─────────────1 Chat 2 Tasks 3 Routines 4 Memory 5 Skills 6 Files 7 Settings──│
+│     ▀██▀         ▀██▀                  │──────────1 Chat 2 Side chats 3 Tasks 4 Routines 5 Memory 6 Skills 7 Files›──│
 │  ★ Shopping    Research                │                                                                             │
 │                                        │  ───────────────────────────────── Today ─────────────────────────────────  │
 │ PERSONAL ORGANIZATION ──────────────── │                                                                             │
@@ -208,7 +208,7 @@ exports[`render snapshots > command palette 1`] = `
 │                       │  Repository tasks for the selected bot                               │                       │
 │                       │  Remember something                                                  │                       │
 │                       │  Run setup again (Maestro server)                                    │                       │
-│                       │  Go to Routines                                                   3  │                       │
+│                       │  Go to Routines                                                   4  │                       │
 │                       │  MCP servers (add, edit, test, tool modes)                           │                       │
 │                       │  Computers (sandboxed machines)                                      │                       │
 │                       │                                                                      │                       │
@@ -250,7 +250,7 @@ exports[`render snapshots > help overlay 1`] = `
 │              │ Outside the message box and request cards                                              │              │
 │              │   :           Command palette                                                          │              │
 │              │   ?           This help                                                                │              │
-│              │   1–7         Chat, Tasks, Routines, Memory, Skills, Files, Settings                   │              │
+│              │   1–8         Chat, Side chats, Tasks, Routines, Memory, Skills, Files, Settings       │              │
 │              │                                                                                        │              │
 │              │ Bots list                                                                              │              │
 │              │   ↑↓ jk       Move                                                                     │              │
@@ -282,7 +282,7 @@ exports[`render snapshots > main view with grid, sections, unread and an open ch
 │   ██▀██▀▀█     ██▀██▀▀█                │     ▀▀▀█▀▀     mock                                                         │
 │  ▀▀▀████▀▀▀   ▀▀▀████▀▀▀               │     ▀████▀                                                                  │
 │     ▀▀█▀         ▀▀█▀                  │                                                                             │
-│     ▀██▀         ▀██▀                  │─────────────1 Chat 2 Tasks 3 Routines 4 Memory 5 Skills 6 Files 7 Settings──│
+│     ▀██▀         ▀██▀                  │──────────1 Chat 2 Side chats 3 Tasks 4 Routines 5 Memory 6 Skills 7 Files›──│
 │ ★  Shopping    Research                │                                                                             │
 │                                        │  ───────────────────────────────── Today ─────────────────────────────────  │
 │ PERSONAL ORGANIZATION ──────────────── │                                                                             │
@@ -317,7 +317,7 @@ exports[`render snapshots > narrow terminal shows one pane 1`] = `
 │  ▄▀██▀▄  Shopping ★                                   ● connected  │
 │   ▀▀▀▀                                                             │
 │          mock                                                      │
-│────1 Chat 2 Tasks 3 Routines 4 Memory 5 Skills 6 Files 7 Settings──│
+│─────────1 Chat 2 Side chats 3 Tasks 4 Routines 5 Memory 6 Skills›──│
 │   ▸ ⌕ web_search  espresso under 400               ✓ done · 1.2s   │
 │                                                                    │
 │  Shopping  12:50 PM · grok-4                                       │
