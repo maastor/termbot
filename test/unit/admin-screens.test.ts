@@ -147,7 +147,7 @@ describe('routine triggers', () => {
   const R = { id: 'r1', agentId: A.id, name: 'Inbox', cron: '', prompt: 'p', enabled: true, lastRunAt: null, nextRunAt: null, createdAt: 1 };
   const T = { id: 't1', routineId: 'r1', kind: 'webhook', name: 'gh', enabled: true, trusted: false, maxPayloadChars: 20000, config: { includePayload: true }, filters: { conditions: [{ path: 'ref', op: 'equals', value: 'main' }] }, webhookPath: '/api/hooks/t1', status: { active: true, lastEventAt: Date.now() - 5000, lastOutcome: 'ran' } };
   it('shows "no schedule" for a routine without cron, and T opens its triggers', async () => {
-    const s = setup({ routines: [R], triggers: [T] }); s.m.focus = 'chat'; s.press('3'); await settle(s.ctx);
+    const s = setup({ routines: [R], triggers: [T] }); s.m.focus = 'chat'; s.press('4'); await settle(s.ctx);
     expect(s.screen()).toContain('no schedule');
     s.press('T');
     const state = adminOverlay(s.m, 'triggers:r1'); expect(state).toBeTruthy(); await settle(s.ctx);

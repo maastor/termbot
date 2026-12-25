@@ -136,7 +136,7 @@ describe.each(sizes)('overlay navigation at $cols x $rows', size => {
     m.panels.memSettings = { recall: true };
     expect(panelItems(m).some(row => row.key.startsWith(':mem-'))).toBe(false);
     const help = () => helpLines(m, Math.min(86, size.cols - 8));
-    expect(plain(help()).join(' ')).not.toMatch(/Usage and caps|Undo a selected|Shared tables|1–8/);
+    expect(plain(help()).join(' ')).not.toMatch(/Usage and caps|Undo a selected|Shared tables|1–9/);
     Object.assign(m.features, { hybridMemory: true, identity: true, sharedTables: true, usage: true });
     expect(plain(help()).join(' ')).toContain('Undo a selected');
     expect(help().every(l => lineWidth(l) <= size.cols - 8)).toBe(true);
@@ -220,7 +220,7 @@ it('shows the full-output shortcut only for the selected tool in transcript focu
   expect(view(m).toText()).not.toContain('^o full output');
   tool.meta = { fullOutput: 'build.log' };
   type('\x1b[Z');
-  expect(view(m).toText()).toContain('full output: 6 Files');
+  expect(view(m).toText()).toContain('full output: 7 Files');
   expect(view(m).toText()).not.toContain('^o full output');
 });
 

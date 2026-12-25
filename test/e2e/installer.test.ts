@@ -109,9 +109,9 @@ async function exercise(home: string, label: string) {
     expect(await p.waitFor('Template for InstallCoder')).toMatch(/\bCoder\s+Software engineer\b/);
     await p.keys(KEYS.down, KEYS.enter);
     await p.waitFor('Message InstallCoder');
-    await p.keys(KEYS.esc, KEYS.tab, '8');
+    await p.keys(KEYS.esc, KEYS.tab, '9');
     const identity = await p.waitFor(/SOUL\.md\s+Soul/);
-    expect(identity).toContain('8 Identity');
+    expect(identity).toContain('9 Identity');
     expect(identity).toMatch(/AGENTS\.md\s+Operating rules/);
     await p.keys(KEYS.ctrl('c'), KEYS.ctrl('c'));
     expect(await Promise.race([p.exited, sleep(5000)])).toBe(0);

@@ -82,7 +82,7 @@ describe('navigation', () => {
     expect(t.m.focus).toBe('bots');
     t.press('tab');
     expect(t.m.focus).toBe('chat');
-    t.press('3');
+    t.press('4');
     expect(t.m.view).toBe('routines');
     t.press('escape');
     expect(t.m.view).toBe('chat');
@@ -198,12 +198,12 @@ describe('mouse', () => {
   });
 });
 
-describe('views (regression: 4 then n created a bot instead of a memory)', () => {
+describe('views (regression: 5 then n created a bot instead of a memory)', () => {
   it('switching to a panel view focuses the panel so its keys apply', () => {
     let m!: Model;
     m = onlineModel([A, B]);
     const ctx = fakeCtx(() => m);
-    update(m, { type: 'key', key: key('4', {}, '4') }, ctx);
+    update(m, { type: 'key', key: key('5', {}, '5') }, ctx);
     expect(m.view).toBe('memory');
     update(m, { type: 'key', key: key('n', {}, 'n') }, ctx);
     const o = m.overlays.at(-1);
@@ -231,7 +231,7 @@ describe('focus after overlays (regression: `/` ignored after denying from ^p wh
 
   it.each([
     ['help', ['?']], ['palette', ['ctrl+k']], ['approvals', ['ctrl+p']], ['model settings', ['alt+m']],
-    ['new-bot form', ['escape', 'n']], ['attach pane', ['ctrl+g']], ['memory view', ['4']],
+    ['new-bot form', ['escape', 'n']], ['attach pane', ['ctrl+g']], ['memory view', ['5']],
   ])('closing %s and going back to the list leaves `/` working', (_n, open) => {
     const t = setup({ open: A.id, messages: { [A.id]: [msg(A, 'user', 'hi')] } });
     t.m.focus = 'chat';
@@ -260,7 +260,7 @@ describe('ESC glued to the next key (regression: "\\x1b/" in one read became alt
     expect(t.m.input.text).toBe('keep this');
     expect(t.m.focus).toBe('chat');
     expect(t.screen()).toContain('Tuesday at nine');
-    t.press('4');
+    t.press('5');
     expect(t.m.view).toBe('memory');
   });
   it('keeps explicitly encoded Alt+Tab distinct from Esc then Tab', () => {

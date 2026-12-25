@@ -30,12 +30,12 @@ function setup(responses: Record<string, unknown> = {}, messages: Message[] = []
     for (const id of ids) update(m, { type: 'key', key: key(id, {}, id.length === 1 ? id : undefined) }, ctx);
   };
   const paste = (text: string) => update(m, { type: 'paste', text }, ctx);
-  const openFiles = async (path = 'folder') => { m.panels.filesPath = path; press('6'); await settle(ctx); };
+  const openFiles = async (path = 'folder') => { m.panels.filesPath = path; press('7'); await settle(ctx); };
   const screen = () => view(m).toText();
   return { m, ctx, calls, writes, press, paste, openFiles, screen };
 }
 
-describe('6 Files', () => {
+describe('7 Files', () => {
   it('can upload the first file to an empty folder without advertising a download', async () => {
     const t = setup({ workspace: { type: 'dir', path: 'empty', entries: [] } });
     t.m.rows = 14;
@@ -65,9 +65,9 @@ describe('6 Files', () => {
   it('switches to the focused bot at its root, including after navigating another panel', async () => {
     const t = setup();
     await t.openFiles('deep');
-    t.press('5');
-    t.m.focus = 'bots'; t.m.botCursor = b.id;
     t.press('6');
+    t.m.focus = 'bots'; t.m.botCursor = b.id;
+    t.press('7');
     await settle(t.ctx);
     expect(t.calls('workspace')).toEqual([['deep', a.id], ['.', b.id]]);
     expect(t.m.panels.files?.path).toBe('.');

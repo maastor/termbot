@@ -54,7 +54,7 @@ import { attachmentsReading, beginSend, chooseFailed, deliveryUncertain, draftLa
 import { ed, editKey, insert, vertical, type Editor } from './editor.js';
 import { isBound, lookup, lookupNotTyping, type Action } from './keymap.js';
 import { DEFAULT_CHAT, activeThread, focusedBotId, MAIN_CHAT_ID, pendingComposer, selectedChatId, thread, threadForChat, VIEWS, type ChatState, type Draft, type FormField, type Model, type Overlay, type View } from './model.js';
-import { activeTasksForThread, advertisesFeature, chatsForAgent, chatsOverlayKey, chatTasksOverlayKey, createSideChat, cycleChat, detectChatsAndTasks, forgetThread, goMainChat, hydrateActiveTasks, isHiddenMessage, loadThreadTasks, MULTIPLE_CHATS_FLAG, onChatTaskEvent, onTaskThreadStreamEvent, openChatsOverlay, openChatTasksOverlay, PARALLEL_TASKS_FLAG, pruneRoutesForThread, resolveAgentIdForThread, resolveRoutineChatInput, routineChatLabel, sortedTasksForThread } from './chats.js';
+import { activeTasksForThread, advertisesFeature, chatsForAgent, chatsOverlayKey, chatTasksOverlayKey, createSideChat, cycleChat, detectChatsAndTasks, forgetThread, goMainChat, hydrateActiveTasks, isHiddenMessage, loadAgentChats, loadThreadTasks, MULTIPLE_CHATS_FLAG, onChatTaskEvent, onTaskThreadStreamEvent, openChatsOverlay, openChatTasksOverlay, PARALLEL_TASKS_FLAG, pruneRoutesForThread, resolveAgentIdForThread, resolveRoutineChatInput, routineChatLabel, sortedTasksForThread, switchChat } from './chats.js';
 import { chatBodyContains, chatPointAt, chatState, clearMouseSel, mouseSelectionText, samePoint } from './mouse-select.js';
 
 /** Side effects the update function may request. The runtime implements them; tests fake them. */
@@ -537,6 +537,10 @@ export function loadPanel(m: Model, ctx: Ctx, reason: 'load' | 'live' = 'load') 
   const done = (m: Model) => { m.panels.loading = false; clampPanel(m); };
   const fail = (m: Model, e: unknown) => { m.panels.loading = false; m.panels.error = errText(e); };
   switch (v) {
+    case 'side-chats': {
+      if (!id || !m.features.multipleChats) { m.panels.loading = false; return; }
+      return loadAgentChats(m, id, panel, { onDone: done, onError: fail });
+    }
     case 'tasks': return loadTasks(m, panel, done, fail);
     case 'routines': return run(panel, ctx.api.routines(), (m, x) => { m.panels.routines = asList(x); done(m); }, fail);
     case 'memory': {
@@ -659,7 +663,7 @@ export function onboard(m: Model, ctx: Ctx) {
     let saving = false;
     const picker: Extract<Overlay, { kind: 'picker' }> = {
       kind: 'picker', id: 'welcome-provider', title: 'Welcome to termBot: pick a brain for your bots', idx: 0, sticky: true,
-      note: found ? `Found ${found} coding-agent CLI${found > 1 ? 's' : ''} on the server. Check sign-in before use. Change providers in 7 Settings.` : 'No coding-agent CLIs found on the server. Mock is a demo. Add an API key or install a CLI later in 7 Settings.',
+      note: found ? `Found ${found} coding-agent CLI${found > 1 ? 's' : ''} on the server. Check sign-in before use. Change providers in 8 Settings.` : 'No coding-agent CLIs found on the server. Mock is a demo. Add an API key or install a CLI later in 8 Settings.',
       cancel: () => { if (saving) m.overlays.push(picker); else personalize(); },
       items, pick: (v) => {
         if (saving || !current() || m.overlays.at(-1) !== picker) return;
@@ -676,7 +680,7 @@ export function onboard(m: Model, ctx: Ctx) {
           if (m.overlays.at(-1) === picker) m.overlays.pop();
           done();
           const label = items.find((i) => i.value === v)?.label ?? v;
-          toast(m, v === 'mock' ? 'Using the mock provider.' : cli && signedOut(cli) ? `Selected ${label}. Sign in first: ${cli.login ?? 'see 7 Settings'}` : `Default provider set to ${label}.`, 'ok');
+          toast(m, v === 'mock' ? 'Using the mock provider.' : cli && signedOut(cli) ? `Selected ${label}. Sign in first: ${cli.login ?? 'see 8 Settings'}` : `Default provider set to ${label}.`, 'ok');
           for (const id of Object.keys(m.runSettings)) loadRun(m, id, ctx);
         }, (m, e) => { saving = false; toast(m, `Couldn't save provider: ${errText(e)}`, 'error'); });
       },
@@ -1553,7 +1557,7 @@ function pickModel(m: Model, a: Agent, ctx: Ctx) {
     }
     items.push({ label: 'Type a model name…', value: '\u0000custom' });
     const missing = ordered.filter((p) => p.kind === 'cli' && cliById.get(p.id)?.installed === false).map((p) => cliById.get(p.id)?.install).filter(Boolean);
-    const note = r.layered ? `API keys and CLI sign-in live in 7 Settings.${missing.length ? ` Install a CLI with e.g. ${missing[0]}` : ''}` : undefined;
+    const note = r.layered ? `API keys and CLI sign-in live in 8 Settings.${missing.length ? ` Install a CLI with e.g. ${missing[0]}` : ''}` : undefined;
     m.overlays.push({ kind: 'picker', title: `Model for ${a.name}`, note, idx: Math.max(0, items.findIndex((i) => i.hint === 'current')), items, pick: (v) => {
       if (!valid()) return;
       if (v === '\u0000default') return putLlm(m, a, r, { provider: undefined, model: undefined }, ctx, r.layered && r.scope === 'chat' ? 'bot default model' : 'server default model');
@@ -1724,7 +1728,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
   if (a.startsWith('view-')) {
     const v = a.slice(5) as View;
     if (!VIEWS.includes(v)) return;
-    if (v === 'identity' && !m.features.identity) { toast(m, 'This server has no bot identity files. Update Maestro to use 8 Identity.', 'info'); return; }
+    if (v === 'identity' && !m.features.identity) { toast(m, 'This server has no bot identity files. Update Maestro to use 9 Identity.', 'info'); return; }
     if (v === 'files' && m.focus === 'bots') {
       if (!agent) return toast(m, 'Select a bot to browse its files.');
       if (agent.id !== m.openId) openAgent(m, agent.id, ctx, false);
@@ -1954,7 +1958,7 @@ function dispatchContextAction(m: Model, ctxName: ReturnType<typeof keyCtx>, a: 
   if (ctxName === 'bots') return botsAction(m, a, ctx);
   if (ctxName === 'chat') return chatAction(m, a, ctx);
   if (ctxName === 'panel') {
-    if (a === 'palette' || a === 'help' || a === 'approvals' || a === 'attach-pane' || a === 'theme' || a === 'focus-next' || a === 'focus-prev' || a === 'run-settings') return act(m, a, ctx);
+    if (a === 'palette' || a === 'help' || a === 'approvals' || a === 'attach-pane' || a === 'theme' || a === 'focus-next' || a === 'focus-prev' || a === 'run-settings' || a === 'new-side-chat') return act(m, a, ctx);
     return panelAction(m, a, ctx);
   }
 }
@@ -2350,7 +2354,7 @@ function saveIdentity(m: Model, ctx: Ctx, agentId: string, file: string, text: s
 function newBot(m: Model, ctx: Ctx) {
   if (!m.features.identity || !m.templates.length) return agentForm(m, ctx);
   const items = [{ label: 'Blank bot', value: '', hint: 'your own instructions' }, ...m.templates.map((t) => ({ label: `${t.avatar ? `${t.avatar} ` : ''}${t.name}`, value: t.id, hint: t.title }))];
-  m.overlays.push({ kind: 'picker', title: 'New bot: start from a template', note: 'A template gives the bot its soul, rules and skills. Edit them any time in 8 Identity.', idx: 0, items, pick: (id) => {
+  m.overlays.push({ kind: 'picker', title: 'New bot: start from a template', note: 'A template gives the bot its soul, rules and skills. Edit them any time in 9 Identity.', idx: 0, items, pick: (id) => {
     if (!id) return agentForm(m, ctx);
     const t = m.templates.find((x) => x.id === id)!;
     form(m, `New ${t.name}`, [field('name', 'Name', t.name), field('section', 'Section', '', { hint: `local to this terminal · default ${DEFAULT_SECTION}`, placeholder: DEFAULT_SECTION })], (v) => {
@@ -2419,6 +2423,10 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
   }
   if (!sel && a !== 'panel-new' && a !== 'panel-upload' && a !== 'panel-up-dir' && a !== 'memory-upkeep' && a !== 'memory-export' && a !== 'memory-import' && a !== 'memory-recall') return;
   switch (v) {
+    case 'side-chats':
+      if (a === 'panel-new') return createSideChat(m, ctx);
+      if (a === 'open' && m.openId && sel) { switchChat(m, m.openId, sel.key, ctx, true); return; }
+      return;
     case 'tasks':
       if (a === 'panel-new') return newTask(m, ctx);
       if (a === 'open') { m.overlays.push({ kind: 'detail', title: 'Task', text: sel.detail, markdown: true, scroll: 0 }); return; }

@@ -122,7 +122,7 @@ describe('Phase 5 Wave 1B termBot parity & fast-check Invariant 6', () => {
     );
   });
 
-  it('T opens Shared Tables globally, while T inside 3 Routines still opens Triggers', async () => {
+  it('T opens Shared Tables globally, while T inside 4 Routines still opens Triggers', async () => {
     const s = setup({
       tables: [sampleTable],
       routines: [{ id: 'rt1', agentId: A.id, name: 'Morning', cron: '0 9 * * *', prompt: 'hi', enabled: true, lastRunAt: null, nextRunAt: null, createdAt: 1 }],
@@ -136,8 +136,8 @@ describe('Phase 5 Wave 1B termBot parity & fast-check Invariant 6', () => {
     expect(s.call('tables')).toHaveLength(1);
     s.press('escape');
 
-    // Switch to 3 Routines and press T -> Triggers, NOT Shared tables
-    s.press('3');
+    // Switch to 4 Routines and press T -> Triggers, NOT Shared tables
+    s.press('4');
     await settle(s.ctx);
     s.press('T');
     await settle(s.ctx);
