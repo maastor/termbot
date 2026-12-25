@@ -45,7 +45,7 @@ exports[`render snapshots > ascii + no colour keeps the layout and uses no box o
 | termBot                       2 unread |   ++oo%%%oo%                                                   * connected  |
 |                                        |  ++%%%oo%%%%%  Shopping *                                                   |
 |      ++           ++                   |     =====%                                                                  |
-|   ++o%%oo%     ++o%%oo%                |     =@o=@o     mock                                                         |
+|   ++o%%oo%     ++o%%oo%                |     =@o=@o     mock                                                Compact  |
 |     %%%%         %%%%                  |      %%%%                                                                   |
 |     =o=o         =o=o                  |                                                                             |
 |      %%           %%                   |----------1 Chat 2 Side chats 3 Tasks 4 Routines 5 Memory 6 Skills 7 Files›--|
@@ -123,7 +123,7 @@ exports[`render snapshots > bot-to-bot cards: outgoing, incoming and reply 1`] =
 │ termBot                       2 unread │   ██▀▀███▀▀█                                                   ● connected  │
 │                                        │  ▀▀▀██▀▀█▀▀██  Research                                                     │
 │    ▄▄██▄▄       ▄▄██▄▄                 │     ▀▀▀▀▀█                                                                  │
-│   ██▀██▀▀█     ██▀██▀▀█                │     ▀▀▀█▀▀     mock                                                         │
+│   ██▀██▀▀█     ██▀██▀▀█                │     ▀▀▀█▀▀     mock                                                Compact  │
 │  ▀▀▀████▀▀▀   ▀▀▀████▀▀▀               │     ▀████▀                                                                  │
 │     ▀▀█▀         ▀▀█▀                  │                                                                             │
 │     ▀██▀         ▀██▀                  │──────────1 Chat 2 Side chats 3 Tasks 4 Routines 5 Memory 6 Skills 7 Files›──│
@@ -279,7 +279,7 @@ exports[`render snapshots > main view with grid, sections, unread and an open ch
 │ termBot                       2 unread │   ██▀▀███▀▀█                                                   ● connected  │
 │                                        │  ▀▀▀██▀▀█▀▀██  Shopping ★                                                   │
 │    ▄▄██▄▄       ▄▄██▄▄                 │     ▀▀▀▀▀█                                                                  │
-│   ██▀██▀▀█     ██▀██▀▀█                │     ▀▀▀█▀▀     mock                                                         │
+│   ██▀██▀▀█     ██▀██▀▀█                │     ▀▀▀█▀▀     mock                                                Compact  │
 │  ▀▀▀████▀▀▀   ▀▀▀████▀▀▀               │     ▀████▀                                                                  │
 │     ▀▀█▀         ▀▀█▀                  │                                                                             │
 │     ▀██▀         ▀██▀                  │──────────1 Chat 2 Side chats 3 Tasks 4 Routines 5 Memory 6 Skills 7 Files›──│
@@ -316,7 +316,7 @@ exports[`render snapshots > narrow terminal shows one pane 1`] = `
 "╭────────────────────────────────────────────────────────────────────╮
 │  ▄▀██▀▄  Shopping ★                                   ● connected  │
 │   ▀▀▀▀                                                             │
-│          mock                                                      │
+│          mock                                             Compact  │
 │─────────1 Chat 2 Side chats 3 Tasks 4 Routines 5 Memory 6 Skills›──│
 │   ▸ ⌕ web_search  espresso under 400               ✓ done · 1.2s   │
 │                                                                    │

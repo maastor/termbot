@@ -24,17 +24,20 @@ export function formatContextMeter(
   usage: ContextUsageSnapshot | null | undefined,
   maxWidth: number,
   asciiMode = false,
+  queued = false,
 ): ContextMeterView | null {
-  if (!usage || !Number.isFinite(maxWidth) || maxWidth < 4) return null;
+  if (!Number.isFinite(maxWidth) || maxWidth < 4) return null;
+  if (!usage && !queued) return null;
   const cap = Math.floor(maxWidth);
-  const percent = clampPercent(usage.percent);
-  const compacting = Boolean(usage.compacting);
-  const cacheRead = typeof usage.cacheReadTokens === 'number' && Number.isFinite(usage.cacheReadTokens)
+  const percent = clampPercent(usage?.percent);
+  const compacting = Boolean(usage?.compacting);
+  const isQueued = Boolean(queued) && !compacting;
+  const cacheRead = typeof usage?.cacheReadTokens === 'number' && Number.isFinite(usage.cacheReadTokens)
     ? Math.max(0, usage.cacheReadTokens)
     : 0;
   const cacheHit = cacheRead > 0;
-  const danger = Boolean(usage.overBudget) || percent >= 95;
-  const tone: ContextMeterTone = compacting
+  const danger = Boolean(usage?.overBudget) || percent >= 95;
+  const tone: ContextMeterTone = compacting || isQueued
     ? 'compacting'
     : danger
       ? 'danger'
@@ -47,6 +50,10 @@ export function formatContextMeter(
     const full = asciiMode ? 'compacting...' : 'compacting…';
     const med = asciiMode ? 'compact...' : 'compact…';
     raw = width(full) <= cap ? full : width(med) <= cap ? med : truncate(full, cap);
+  } else if (isQueued) {
+    const full = 'compact queued';
+    const short = 'queued';
+    raw = width(full) <= cap ? full : width(short) <= cap ? short : truncate(short, cap);
   } else {
     const base = `ctx ${percent}%`;
     const withCache = cacheHit ? `${base} ${asciiMode ? 'c' : '⚡'}` : base;

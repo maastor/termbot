@@ -427,10 +427,12 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
     const label = [runLabel(m.runSettings[agent.id], h ? { provider: h.provider, model: h.model } : undefined), level ? `approvals: ${level.replace(/\s*\(.*\)$/, '')}` : ''].filter(Boolean).join('  ·  ');
     const w = r.w - (tx - r.x) - 2;
     const meterMaxW = Math.max(0, Math.min(18, Math.floor(w * 0.45)));
-    const meter = formatContextMeter(m.contextUsage[thId], meterMaxW, ascii(m));
-    const meterW = meter ? width(meter.text) : 0;
-    const meterReserve = meter ? meterW + 2 : 0;
-    const leftW = Math.max(0, w - meterReserve);
+    const queued = m.compaction[thId]?.phase === 'queued';
+    const meter = formatContextMeter(m.contextUsage[thId], meterMaxW, ascii(m), queued);
+    const compactBtn = !meter && meterMaxW >= width('Compact') ? 'Compact' : '';
+    const rightW = meter ? width(meter.text) : width(compactBtn);
+    const rightReserve = rightW > 0 ? rightW + 2 : 0;
+    const leftW = Math.max(0, w - rightReserve);
     if (label && leftW > 0) {
       const hint = '  m change';
       const showHint = m.focus === 'chat' && width(label) + width(hint) <= leftW;
@@ -440,9 +442,15 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
       const hitW = showHint ? width(label) + width(hint) : width(shown);
       if (hitW > 0) f.hits.add({ x: tx, y: ty + 2, w: hitW, h: 1 }, { kind: 'header-model' }, HIT_Z.control);
     }
-    if (meter && meterW <= w) {
+    if (meter && rightW <= w) {
       const meterFg = meter.tone === 'compacting' ? t.accent2 : meter.tone === 'danger' ? t.err : meter.tone === 'warn' ? t.warn : t.dim;
-      f.text(tx + w - meterW, ty + 2, meter.text, { fg: C(meterFg), bold: meter.tone !== 'normal' });
+      const mx = tx + w - rightW;
+      f.text(mx, ty + 2, meter.text, { fg: C(meterFg), bold: meter.tone !== 'normal' });
+      f.hits.add({ x: mx, y: ty + 2, w: rightW, h: 1 }, { kind: 'header-compact' }, HIT_Z.control);
+    } else if (compactBtn && rightW <= w) {
+      const cx = tx + w - rightW;
+      f.text(cx, ty + 2, compactBtn, { fg: C(t.dim) });
+      f.hits.add({ x: cx, y: ty + 2, w: rightW, h: 1 }, { kind: 'header-compact' }, HIT_Z.control);
     }
   }
 }

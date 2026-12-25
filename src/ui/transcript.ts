@@ -4,6 +4,7 @@ import { imagePreview, messageImages } from '../state/received-images.js';
 import { Frame } from '../term/frame.js';
 import { badges } from './badges.js';
 import { isHiddenMessage, routeChipLabel } from '../state/chats.js';
+import { formatCompactedHeadline } from '../state/compaction.js';
 import type { Line, Span, Style } from '../term/style.js';
 import { sanitize, sanitizeInline, width } from '../term/width.js';
 import { avatarLines } from './avatar.js';
@@ -312,6 +313,11 @@ function userBubble(m: Message, o: TranscriptOpts): Piece {
   return { lines, blocks: [{ kind: 'message', msgId: m.id, start: 0, end: lines.length, text: m.content, ...(recalled.length > 0 ? { hasRecalled: true } : {}) }] };
 }
 
+function extractSummaryText(content: string | undefined): string {
+  if (!content) return '';
+  return content.replace(/^\s*\*\*Conversation summary\*\*\s*/i, '').trim();
+}
+
 function assistant(m: Message, header: boolean, o: TranscriptOpts): Piece {
   const t = o.theme;
   const lines: Line[] = [];
@@ -319,9 +325,31 @@ function assistant(m: Message, header: boolean, o: TranscriptOpts): Piece {
   const isError = m.meta?.kind === 'error';
   const notice = m.meta?.kind === 'task_result' || m.meta?.kind === 'routine_result';
   if (m.meta?.kind === 'summary') {
-    const label = ` Earlier conversation compacted · ${m.meta.coveredMessages ?? '?'} messages summarised `;
-    lines.push([{ text: o.ascii ? '~ ' : '⋯ ', style: { fg: t.faint || undefined } }, { text: label, style: { fg: t.dim || undefined, italic: true } }]);
-    return { lines, blocks: [{ kind: 'message', msgId: m.id, start: 0, end: 1, text: m.content }] };
+    const hasTokens = typeof m.meta.beforeTokens === 'number' && typeof m.meta.afterTokens === 'number';
+    const covered = typeof m.meta.coveredMessages === 'number' ? ` · ${m.meta.coveredMessages} messages` : '';
+    const label = hasTokens
+      ? ` ${formatCompactedHeadline(m.meta.beforeTokens, m.meta.afterTokens)}${covered} `
+      : ` Earlier conversation compacted · ${m.meta.coveredMessages ?? '?'} messages summarised `;
+    lines.push(clipLine([
+      { text: o.ascii ? '~ ' : '⋯ ', style: { fg: t.faint || undefined } },
+      { text: label, style: { fg: t.dim || undefined, italic: true } },
+    ], o.width));
+    const rawSummary = typeof m.meta.summary === 'string' && m.meta.summary.trim()
+      ? m.meta.summary.trim()
+      : extractSummaryText(m.content);
+    if (rawSummary) {
+      const ind: Line = [{ text: '  ', style: {} }];
+      const wrapped = wrap(
+        [{ text: sanitizeInline(rawSummary).replace(/\s+/g, ' ').trim(), style: { fg: t.dim || undefined, italic: true } }],
+        Math.max(10, o.width - 2),
+        ind,
+        ind,
+      );
+      for (const wl of wrapped.slice(0, 3)) {
+        lines.push(clipLine(wl, o.width));
+      }
+    }
+    return { lines, blocks: [{ kind: 'message', msgId: m.id, start: 0, end: lines.length, text: m.content || rawSummary }] };
   }
   if (header) {
     lines.push([{ text: o.agent.name, style: { fg: t.accent || undefined, bold: true } }, { text: `  ${clock(m.createdAt)}`, style: { fg: t.dim || undefined } }, ...(m.meta?.model ? [{ text: ` · ${m.meta.model}`, style: { fg: t.faint || undefined } }] : [])]);

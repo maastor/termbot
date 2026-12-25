@@ -227,6 +227,7 @@ export function forgetThread(m: Model, th: string) {
   delete m.chat[th];
   delete m.chatTasks[th];
   delete m.contextUsage[th];
+  delete m.compaction[th];
   m.running.delete(th);
   m.overlays = m.overlays.filter((o) => o.kind !== 'chat-tasks' || o.threadId !== th);
 }

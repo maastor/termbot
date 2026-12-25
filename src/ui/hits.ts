@@ -11,6 +11,7 @@ export type HitAction =
   | { kind: 'bot'; agentId: string }
   | { kind: 'bots-area' }
   | { kind: 'header-model' }
+  | { kind: 'header-compact' }
   | { kind: 'header-chats' }
   | { kind: 'header-new-chat' }
   | { kind: 'header-main-chat' }

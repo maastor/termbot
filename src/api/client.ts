@@ -1,4 +1,4 @@
-import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemoryBudget, MemorySettings, MemorySettingsPatch, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, UpkeepJournalEntry, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, RepositoryOptions, RepositoryReview, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, SidebarInput, SidebarState, McpServerView, SharedTableColumn, SharedTableSummary, SharedTableRow, SharedTableRowsPage } from './types.js';
+import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemoryBudget, MemorySettings, MemorySettingsPatch, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, UpkeepJournalEntry, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, RepositoryOptions, RepositoryReview, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, CompactResult, SidebarInput, SidebarState, McpServerView, SharedTableColumn, SharedTableSummary, SharedTableRow, SharedTableRowsPage } from './types.js';
 import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups } from './types.js';
 import type { RepositoryDelivery } from './repository-delivery.js';
 
@@ -93,6 +93,20 @@ export class Api {
     const p = chatId && chatId !== 'main' ? `/api/agents/${enc(id)}/chats/${enc(chatId)}/messages` : `/api/agents/${enc(id)}/messages`;
     return this.del<{ ok: true }>(p);
   };
+  async compact(agentId: string, chatId?: string): Promise<CompactResult> {
+    const threadId = chatId && chatId !== 'main' ? `chat:${chatId}` : `agent:${agentId}`;
+    try {
+      return await this.req<CompactResult>('POST', `/api/chats/${enc(threadId)}/compact`, {}, { timeoutMs: 60_000 });
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 404 || e.status === 405)) {
+        const fallback = chatId && chatId !== 'main'
+          ? `/api/agents/${enc(agentId)}/chats/${enc(chatId)}/compact`
+          : `/api/agents/${enc(agentId)}/compact`;
+        return this.req<CompactResult>('POST', fallback, {}, { timeoutMs: 60_000 });
+      }
+      throw e;
+    }
+  }
 
   // ---- multiple chats (#11) & parallel chat tasks (Phase 1) ----
   allChats = (archived: ArchivedFilter = 'no') => this.get<Record<string, ChatSummary[]>>(`/api/chats?archived=${archived}`);
