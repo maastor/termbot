@@ -16,6 +16,8 @@ export interface ServerLocal {
   lastOpen: string | null;
   /** agentId → selected chatId ('main' or 12-char chat id). */
   selectedChat: Record<string, string>;
+  /** agentId → open non-main side chat IDs in tab order (Main is always synthesized first). */
+  openChatTabs: Record<string, string[]>;
   /** First-run provider onboarding done (or skipped) for this server. */
   onboarded?: boolean;
   /** Local pins/sections already migrated (or deferred to server state) for this server. */
@@ -26,7 +28,7 @@ export interface LocalFile { version: 1; servers: Record<string, ServerLocal>; u
 export const DEFAULT_SECTION = 'Agents';
 export const HISTORY_MAX = 200;
 
-export const emptyLocal = (): ServerLocal => ({ pins: [], primary: null, sections: {}, sectionOrder: [], lastRead: {}, history: [], lastOpen: null, selectedChat: {} });
+export const emptyLocal = (): ServerLocal => ({ pins: [], primary: null, sections: {}, sectionOrder: [], lastRead: {}, history: [], lastOpen: null, selectedChat: {}, openChatTabs: {} });
 
 export function serverKey(url: string) {
   return url.replace(/\/+$/, '').replace(/^https?:\/\/[^/]+/i, (origin) => origin.toLowerCase());
@@ -55,6 +57,24 @@ export class LocalStore {
               if (typeof cid === 'string' && cid) clean[aid] = cid;
             }
             merged.selectedChat = clean;
+          }
+          if (!merged.openChatTabs || typeof merged.openChatTabs !== 'object' || Array.isArray(merged.openChatTabs)) {
+            merged.openChatTabs = {};
+          } else {
+            const cleanTabs: Record<string, string[]> = {};
+            for (const [aid, list] of Object.entries(merged.openChatTabs)) {
+              if (!Array.isArray(list)) continue;
+              const seen = new Set<string>();
+              const deduped: string[] = [];
+              for (const cid of list) {
+                if (typeof cid === 'string' && cid && cid !== 'main' && !seen.has(cid)) {
+                  seen.add(cid);
+                  deduped.push(cid);
+                }
+              }
+              if (deduped.length) cleanTabs[aid] = deduped;
+            }
+            merged.openChatTabs = cleanTabs;
           }
           this.data.servers[k] = merged;
         }

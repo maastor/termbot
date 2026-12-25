@@ -5,6 +5,9 @@ import type { View } from '../state/model.js';
 export type HitAction =
   | { kind: 'tab'; view: View }
   | { kind: 'tab-shift'; dir: -1 | 1 }
+  | { kind: 'chat-tab'; chatId: string }
+  | { kind: 'chat-tab-close'; chatId: string; label: 'Close tab' }
+  | { kind: 'chat-tab-shift'; dir: -1 | 1 }
   | { kind: 'bot'; agentId: string }
   | { kind: 'bots-area' }
   | { kind: 'header-model' }

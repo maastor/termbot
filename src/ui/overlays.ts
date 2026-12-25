@@ -169,7 +169,7 @@ export function helpLines(m: Model, w: number): Line[] {
       b.ctx === g && b.label
       && (b.action !== 'operator' || operator)
       && (b.action !== 'browser-view' || m.features.takeover)
-      && (!['chats', 'prev-chat', 'next-chat'].includes(b.action) || m.features.multipleChats)
+      && (!['chats', 'prev-chat', 'next-chat', 'close-chat-tab'].includes(b.action) || m.features.multipleChats)
       && (b.action !== 'chat-tasks' || m.features.parallelTasks)
       && (!['focus-secret', 'answer-secret'].includes(b.action) || m.features.secrets)
       && (!['chains', 'cancel-message', 'answer-question'].includes(b.action) || m.features.messagingV2)
