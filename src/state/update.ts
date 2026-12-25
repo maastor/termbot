@@ -5,7 +5,7 @@ import { ApiError } from '../api/client.js';
 import { negotiateCapabilities } from '../api/capabilities.js';
 import { VERSION } from '../version.js';
 import type { StreamStatus } from '../api/events.js';
-import { MEMORY_TYPES, type Agent, type AgentMessage, type AppEvent, type Hello, type IdentityFile, type McpServerView, type MemoryType, type Message, type SidebarInput, type SidebarState, type Task } from '../api/types.js';
+import { MEMORY_TYPES, type Agent, type AgentMessage, type AppEvent, type CliStatus, type Hello, type IdentityFile, type McpServerView, type MemoryType, type Message, type SidebarInput, type SidebarState, type Task } from '../api/types.js';
 import { applyComposerCompletion, buildComposerPopupItems, detectComposerTrigger, sideCommand, termbotSlashCommands, type ComposerPopupItem, type ComposerTrigger } from './composer.js';
 import type { Config, ThemeName } from '../config.js';
 import { updateSettings } from '../update/policy.js';
@@ -38,7 +38,7 @@ import { editSharedUser, openIdentityHistory, pickIdentityApproval, saveWithConf
 import { openBackups } from './backups.js';
 import { assignComputerToOpenBot, openComputers } from './computers.js';
 import { openChannels } from './channels.js';
-import { canClearProviderKey, providerKeyPatch, redactSecret, SETTINGS_SCREENS } from './apikeys.js';
+import { canClearProviderKey, cliNotInstalledMessage, cliStatusText, isCliSignedOut, providerKeyPatch, redactSecret, SETTINGS_SCREENS } from './apikeys.js';
 import { canEditWorkspaceFile, extOf, splitDirAndName } from './files.js';
 import { newTextFile, saveLocal, saveTextEdit, uploadLocal, workspaceDirectory } from './file-transfer.js';
 import { receivedImage } from './received-images.js';
@@ -575,8 +575,12 @@ export function loadPanel(m: Model, ctx: Ctx, reason: 'load' | 'live' = 'load') 
       if (typeof ctx.api.memorySettings === 'function') {
         run(panel, ctx.api.memorySettings(), (m, ms) => { if (typeof ms?.recall === 'boolean') m.panels.memSettings = ms; }, () => {});
       }
-      return run(panel, Promise.all([ctx.api.providers(), ctx.api.settings()]), (m, [providers, settings]) => {
-        m.panels.providers = providers; m.panels.settings = settings; done(m);
+      const clis = ctx.api.get<{ clis?: CliStatus[] }>('/api/cli').catch(() => ({ clis: undefined }));
+      return run(panel, Promise.all([ctx.api.providers(), ctx.api.settings(), clis]), (m, [providers, settings, cliRes]) => {
+        m.panels.providers = providers;
+        m.panels.settings = settings;
+        m.panels.clis = Array.isArray(cliRes?.clis) ? cliRes.clis : undefined;
+        done(m);
       }, fail);
     }
     case 'chat': m.panels.loading = false; return;
@@ -629,10 +633,6 @@ export function onHello(m: Model, h: Hello, reconnect: boolean, ctx: Ctx) {
   ctx.log.info('hello', { replay: h.replay, reconnect, bootChanged });
 }
 
-/** One entry of GET /api/cli. auth.state: subscription | api_key | token | login | logged_out | unknown. */
-type CliInfo = { id: string; label?: string; installed?: boolean; install?: string; login?: string; auth?: { state?: string; detail?: string } };
-const signedOut = (c: CliInfo) => c.auth?.state === 'logged_out';
-
 /**
  * First run: if the server has no working provider yet, offer the coding-agent CLIs it detected
  * (GET /api/cli: claude, cursor-agent, gemini, codex, grok, agy) with mock as the fallback.
@@ -642,20 +642,20 @@ export function onboard(m: Model, ctx: Ctx) {
   if (m.local.onboarded || m.onboardingAsked || m.overlays.some((o) => o.kind === 'picker' && o.id === 'welcome-provider')) return;
   const current = claim(m, 'welcome-provider');
   const personalize = () => checkOnboarding(m, ctx);
-  run(whileCurrent(ctx, current), Promise.all([ctx.api.providers(), ctx.api.get<{ clis?: CliInfo[] }>('/api/cli')]), (m, [pv, cl]) => {
+  run(whileCurrent(ctx, current), Promise.all([ctx.api.providers(), ctx.api.get<{ clis?: CliStatus[] }>('/api/cli')]), (m, [pv, cl]) => {
     if (!Array.isArray(cl?.clis) || !Array.isArray(pv?.providers)) return personalize();
     const def = pv.default?.provider;
     const cur = pv.providers.find((p) => p.id === def);
     const cli = cl.clis.find((c) => c.id === def);
-    const ready = cur && def !== 'mock' && (cur.kind === 'cli' ? !cli || (cli.installed && !signedOut(cli)) : !cur.needsKey || cur.keySet);
+    const ready = cur && def !== 'mock' && (cur.kind === 'cli' ? !cli || (cli.installed && !isCliSignedOut(cli)) : !cur.needsKey || cur.keySet);
     const done = () => { m.local.onboarded = true; ctx.persist(); personalize(); };
     if (ready) return done();
     const items: { label: string; value: string; hint?: string; disabled?: string }[] = [];
     // installed and signed in first, then installed but signed out, then the missing ones (disabled)
-    const rank = (c: CliInfo) => (c.installed ? (signedOut(c) ? 1 : 0) : 2);
+    const rank = (c: CliStatus) => (c.installed ? (isCliSignedOut(c) ? 1 : 0) : 2);
     const sorted = [...cl.clis].sort((a, b) => rank(a) - rank(b));
     for (const c of sorted) {
-      items.push({ label: c.label ?? c.id, value: c.id, hint: c.installed ? (signedOut(c) ? 'installed · sign in first' : c.auth?.state === 'api_key' ? 'installed · API key' : 'installed') : undefined, disabled: c.installed ? undefined : 'not installed' });
+      items.push({ label: c.label ?? c.id, value: c.id, hint: c.installed ? cliStatusText(c) : undefined, disabled: c.installed ? undefined : 'not installed' });
     }
     items.push({ label: 'Mock (offline demo, no AI)', value: 'mock', hint: def === 'mock' ? 'current' : '' });
     items.push({ label: 'Decide later', value: '' });
@@ -680,7 +680,7 @@ export function onboard(m: Model, ctx: Ctx) {
           if (m.overlays.at(-1) === picker) m.overlays.pop();
           done();
           const label = items.find((i) => i.value === v)?.label ?? v;
-          toast(m, v === 'mock' ? 'Using the mock provider.' : cli && signedOut(cli) ? `Selected ${label}. Sign in first: ${cli.login ?? 'see 8 Settings'}` : `Default provider set to ${label}.`, 'ok');
+          toast(m, v === 'mock' ? 'Using the mock provider.' : cli && isCliSignedOut(cli) ? `Selected ${label}. Sign in first: ${cli.login ?? 'see 8 Settings'}` : `Default provider set to ${label}.`, 'ok');
           for (const id of Object.keys(m.runSettings)) loadRun(m, id, ctx);
         }, (m, e) => { saving = false; toast(m, `Couldn't save provider: ${errText(e)}`, 'error'); });
       },
@@ -2697,6 +2697,7 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
       const prov = m.panels.providers?.providers.find((x) => x.id === sel?.key);
       if (!prov) return;
       if (!writable(m)) return;
+      const cli = m.panels.clis?.find((c) => c.id === prov.id);
       const saveDefault = (model?: string) => {
         if (!valid() || !writable(m)) return;
         m.panels.loading = true;
@@ -2705,7 +2706,12 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
         run(result, ctx.api.putSettings({ provider: prov.id, ...(model !== undefined ? { model } : {}) }), (m, saved) => {
           if (m.conn.health && saved?.provider) m.conn.health = { ...m.conn.health, provider: saved.provider, model: saved.model };
           if (panelCurrent(m, snapshot)) {
-            toast(m, model === undefined ? `Default provider: ${prov.label}` : `Default model: ${model || 'provider default'}`, 'ok');
+            const msg = model === undefined
+              ? (cli && isCliSignedOut(cli)
+                ? `Default provider: ${prov.label}. Sign in first${cli.login ? `: ${cli.login}` : '.'}`
+                : `Default provider: ${prov.label}`)
+              : `Default model: ${model || 'provider default'}`;
+            toast(m, msg, 'ok');
             loadPanel(m, ctx);
           }
           for (const id of Object.keys(m.runSettings)) loadRun(m, id, ctx);
@@ -2715,24 +2721,62 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
           toast(m, errText(e), 'error');
         });
       };
-      if (a === 'panel-provider' || a === 'open') return saveDefault();
+      if (a === 'panel-provider' || a === 'open') {
+        if (cli && !cli.installed) {
+          const hint = cli.install ? `Install: ${cli.install}\n\n` : '';
+          confirm(
+            m,
+            `${prov.label} is not installed`,
+            `${hint}This CLI is not installed on the server. Bots using it will fail until it is installed. Set as default anyway?`,
+            () => saveDefault(),
+            true,
+          );
+          return;
+        }
+        return saveDefault();
+      }
       if (a === 'panel-model') {
-        const models = (prov.models as string[] | undefined) ?? [];
+        if (cli && !cli.installed) {
+          toast(m, cliNotInstalledMessage(prov.label, cli), 'error');
+          return;
+        }
+        const isCli = prov.kind === 'cli' || !!cli;
+        const fallbackModels = ((prov.models?.length ? prov.models : prov.staticModels) ?? []) as string[];
+        const currentModel = prov.id === m.panels.providers?.default.provider ? (m.panels.settings?.model ?? '') : '';
+        const signInNote = cli && isCliSignedOut(cli)
+          ? (cli.login ? `Sign in first: ${cli.login}` : 'Sign in first before sending messages.')
+          : undefined;
         const current = claim(m.panels, 'provider-models');
         const owns = () => current() && valid() && m.panels.idx === curIdx && !m.overlays.length;
-        const custom = () => form(m, `Default model for ${prov.label}`, [field('model', 'Model name', m.panels.settings?.model ?? '')], (vals) => {
-          m.overlays.pop();
-          if (owns()) saveDefault(vals.model.trim());
-        });
-        run(whileCurrent(ctx, owns), ctx.api.providerModels(prov.id), (m, r) => {
-          const list = Array.isArray(r) ? r : r?.models ?? models;
-          if (list.length) m.overlays.push({ kind: 'picker', title: `${prov.label} models`, items: [...list.slice(0, 200).map((x) => ({ label: x, value: x })), { label: 'Type a model name…', value: '\u0000custom' }], idx: 0, pick: (v) => {
-            if (!owns()) return;
-            if (v === '\u0000custom') custom();
-            else saveDefault(v);
-          } });
+        const custom = () => form(
+          m,
+          `Default model for ${prov.label}`,
+          [field('model', 'Model name', currentModel, { placeholder: isCli ? 'blank uses CLI default' : 'e.g. model-id', ...(signInNote ? { hint: signInNote } : {}) })],
+          (vals) => {
+            m.overlays.pop();
+            if (owns()) saveDefault(vals.model.trim());
+          },
+        );
+        const showModels = (list: string[]) => {
+          if (list.length) m.overlays.push({
+            kind: 'picker',
+            title: `${prov.label} models`,
+            ...(signInNote ? { note: signInNote } : {}),
+            items: [...list.slice(0, 200).map((x) => ({ label: x, value: x })), { label: 'Type a model name…', value: '\u0000custom' }],
+            idx: 0,
+            pick: (v) => {
+              if (!owns()) return;
+              if (v === '\u0000custom') custom();
+              else saveDefault(v);
+            },
+          });
           else custom();
-        }, custom);
+        };
+        toast(m, `Loading ${prov.label} models…`, 'info');
+        run(whileCurrent(ctx, owns), ctx.api.providerModels(prov.id), (m, r) => {
+          const fetched = Array.isArray(r) ? r : Array.isArray(r?.models) ? r.models : [];
+          showModels(fetched.length ? fetched : fallbackModels);
+        }, () => showModels(fallbackModels));
       }
       if (a === 'panel-key') {
         if (!prov.needsKey) { toast(m, `${prov.label} does not use an API key.`, 'info'); return; }

@@ -120,7 +120,12 @@ export interface Takeover {
   /** true when GET …/frame serves a preview image. */
   frame?: boolean;
 }
-export interface ProviderView { id: string; label: string; needsKey?: boolean; keySet?: boolean; keyHint?: string; keySource?: string | null; baseUrl?: string; models?: string[]; [k: string]: unknown }
+export interface CliAuth { state?: string; detail?: string; [k: string]: unknown }
+export interface CliStatus {
+  id: string; label?: string; installed?: boolean; bin?: string | null; version?: string | null;
+  install?: string; login?: string; auth?: CliAuth | null; [k: string]: unknown;
+}
+export interface ProviderView { id: string; label: string; kind?: string; needsKey?: boolean; keySet?: boolean; keyHint?: string; keySource?: string | null; baseUrl?: string; models?: string[]; staticModels?: string[]; [k: string]: unknown }
 export interface Providers { providers: ProviderView[]; default: { provider: string; model: string; [k: string]: unknown } }
 export interface Settings { provider: string; model: string; shellApproval: string; timezone: string; maxSteps: string; workspaceDir: string; skillsDir: string; tools: { name: string; description: string }[]; [k: string]: unknown }
 export interface DirEntry { name: string; dir: boolean; size: number; mtime: number; symlink?: boolean }

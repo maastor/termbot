@@ -1,6 +1,8 @@
 /**
- * Pure helpers for masked provider API key management and surfaced admin/parity screens in 8 Settings.
+ * Pure helpers for masked provider API key management, CLI status formatting,
+ * and surfaced admin/parity screens in 8 Settings.
  */
+import type { CliStatus } from '../api/types.js';
 
 export interface SettingsScreenItem {
   key: string;
@@ -51,4 +53,25 @@ export function canClearProviderKey(p: { needsKey?: boolean; keySet?: boolean; k
   if (!p.keySet) return { ok: false, reason: 'No API key is currently set.' };
   if (p.keySource === 'env') return { ok: false, reason: 'Key comes from an environment variable; unset it in your shell to remove.' };
   return { ok: true };
+}
+
+/** Whether a CLI's reported auth state means the user must sign in before use. */
+export function isCliSignedOut(c: CliStatus): boolean {
+  return c.auth?.state === 'logged_out';
+}
+
+/** Shared status label for CLI providers in Settings and the welcome picker. */
+export function cliStatusText(c: CliStatus): string {
+  if (!c.installed) return 'not installed';
+  const ver = typeof c.version === 'string' ? c.version.trim() : '';
+  const base = ver ? `installed ${ver}` : 'installed';
+  if (isCliSignedOut(c)) return `${base} · sign in first`;
+  if (c.auth?.state === 'api_key') return `${base} · API key`;
+  return base;
+}
+
+/** Actionable warning when a user tries to use a CLI that is not installed. */
+export function cliNotInstalledMessage(label: string, c: CliStatus): string {
+  const hint = typeof c.install === 'string' ? c.install.trim() : '';
+  return hint ? `${label} is not installed. Install: ${hint}` : `${label} is not installed.`;
 }
