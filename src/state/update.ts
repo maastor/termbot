@@ -1174,6 +1174,7 @@ function send(m: Model, ctx: Ctx, retry?: Draft, confirmed = false) {
 
 const WORKSPACE_CMDS = ['/operator', '/search', '/repo', '/btw'];
 const KNOWN_SLASH_CMDS = new Set(['/clear', '/retry', '/copy', '/chat', '/chats', '/side', '/main', '/tasks', '/stop', '/cancel', '/steer', '/task', '/help', '/theme', '/attach', ...WORKSPACE_CMDS]);
+const SINGLE_SLASH_WORD_RE = /^\/[a-zA-Z][a-zA-Z0-9_-]*$/;
 
 function slash(m: Model, s: string, ctx: Ctx): boolean {
   const [name] = s.split(/\s+/, 1);
@@ -1221,6 +1222,15 @@ function slash(m: Model, s: string, ctx: Ctx): boolean {
     case '/help': clear(); m.overlays.push({ kind: 'help', scroll: 0 }); return true;
     case '/theme': clear(); setTheme(m, (['navy', 'light', 'contrast'].includes(arg) ? arg : nextTheme(m)) as ThemeName, ctx); return true;
     case '/attach': clear(); if (arg) attachPath(m, arg, ctx); else act(m, 'attach-file', ctx); return true;
+  }
+  if (SINGLE_SLASH_WORD_RE.test(s) && !KNOWN_SLASH_CMDS.has(lower)) {
+    const skillName = lower.slice(1);
+    const knownSkill = (m.openId ? (m.composerSkills[m.openId] ?? []) : [])
+      .some((sk) => sk.enabled !== false && !sk.overridden && sk.name.toLowerCase() === skillName);
+    if (!knownSkill) {
+      toast(m, `Unknown command: ${name}. Type /help for commands.`, 'error');
+      return true;
+    }
   }
   return false; // not a command: send as text ("/usr/bin is…")
 }
