@@ -5,7 +5,7 @@ import type { MemoryBudget } from '../api/types.js';
 import type { Model } from '../state/model.js';
 import type { Theme } from './theme.js';
 import { isChatRunning, routineChatLabel, sideChatsForAgent } from '../state/chats.js';
-import { SETTINGS_SCREENS } from '../state/apikeys.js';
+import { cliStatusText, isCliSignedOut, SETTINGS_SCREENS } from '../state/apikeys.js';
 import { sourceLabel, tokens } from '../state/runsettings.js';
 import { updateSettings } from '../update/policy.js';
 import { ago, bytes, shortWhen } from './format.js';
@@ -224,12 +224,30 @@ export function panelItems(m: Model, w = 60): PanelItem[] {
             detail: '',
           });
         }
+        const cliById = new Map((m.panels.clis ?? []).map((c) => [c.id, c]));
         for (const x of p.providers) {
           const isDefault = p.default.provider === x.id;
-          const ready = !x.needsKey || x.keySet;
+          const cli = cliById.get(x.id);
+          const ready = cli ? !!cli.installed && !isCliSignedOut(cli) : !x.needsKey || x.keySet;
+          const status = cli
+            ? cliStatusText(cli)
+            : ready
+              ? (x.needsKey ? `key ${x.keyHint ?? 'set'}${x.keySource === 'env' ? ' (env)' : ''}` : 'no key needed')
+              : 'no key';
+          const hint = cli
+            ? (!cli.installed && cli.install ? `  (${cli.install})` : isCliSignedOut(cli) && cli.login ? `  (${cli.login})` : '')
+            : x.needsKey
+              ? (x.keySet && x.keySource !== 'env' ? '  (K update · x clear)' : x.keySet ? '  (K override)' : '  (K set key)')
+              : '';
           rows.push({
             key: x.id,
-            cols: [{ text: isDefault ? (a ? '* ' : '★ ') : '  ', style: { fg: C(t.star) } }, { text: x.label, style: { fg: C(t.strong), bold: isDefault } }, { text: `  ${ready ? (x.needsKey ? `key ${x.keyHint ?? 'set'}${x.keySource === 'env' ? ' (env)' : ''}` : 'no key needed') : 'no key'}`, style: { fg: C(ready ? t.ok : t.warn) } }, ...(isDefault ? [{ text: `  default · ${p.default.model || 'default model'}`, style: dim }] : []), ...(x.needsKey ? [{ text: x.keySet && x.keySource !== 'env' ? '  (K update · x clear)' : x.keySet ? '  (K override)' : '  (K set key)', style: { fg: C(t.faint) } }] : [])],
+            cols: [
+              { text: isDefault ? (a ? '* ' : '★ ') : '  ', style: { fg: C(t.star) } },
+              { text: x.label, style: { fg: C(t.strong), bold: isDefault } },
+              { text: `  ${status}`, style: { fg: C(ready ? t.ok : t.warn) } },
+              ...(isDefault ? [{ text: `  default · ${p.default.model || 'default model'}`, style: dim }] : []),
+              ...(hint ? [{ text: hint, style: { fg: C(t.faint) } }] : []),
+            ],
             detail: '',
           });
         }

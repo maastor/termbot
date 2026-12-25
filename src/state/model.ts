@@ -1,4 +1,4 @@
-import type { Agent, AgentMessage, Approval, Chain, ChatSummary, ChatTask, ChatTaskDetail, ContextUsageSnapshot, Health, IdentityView, McpServerView, Memory, MemoryBudget, MemorySettings, MemoryType, Message, Providers, RouteSummary, Routine, Settings, Skill, Task, Template, WorkspaceView, SecretRequest, Room, RoomView, Usage, Pause, Takeover } from '../api/types.js';
+import type { Agent, AgentMessage, Approval, Chain, ChatSummary, ChatTask, ChatTaskDetail, CliStatus, ContextUsageSnapshot, Health, IdentityView, McpServerView, Memory, MemoryBudget, MemorySettings, MemoryType, Message, Providers, RouteSummary, Routine, Settings, Skill, Task, Template, WorkspaceView, SecretRequest, Room, RoomView, Usage, Pause, Takeover } from '../api/types.js';
 import type { Gfx, Pixels } from '../browser/render.js';
 import type { Channel } from '../update/core.js';
 import type { RunInfo } from './runsettings.js';
@@ -97,7 +97,7 @@ export interface Panels {
   /** Hybrid embedding & helper-model settings displayed in 8 Settings. */
   memSettings?: MemorySettings | null;
   files?: WorkspaceView; filesPath: string;
-  settings?: Settings; providers?: Providers;
+  settings?: Settings; providers?: Providers; clis?: CliStatus[];
   scroll: number;
 }
 
