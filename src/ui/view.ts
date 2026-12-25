@@ -5,7 +5,7 @@ import type { Line, Style } from '../term/style.js';
 import { sanitizeInline, truncate, width } from '../term/width.js';
 import { hints, type KeyCtx } from '../state/keymap.js';
 import { activeThread, DEFAULT_CHAT, MAIN_CHAT_ID, selectedChatId, thread, VIEWS, type Model, type View } from '../state/model.js';
-import { activeChatTitle, activeTasksForThread, agentActiveTaskCount, agentHasRunningWork, cardContextParts, compareActiveTasks, isActiveTaskStatus, tasksForThread } from '../state/chats.js';
+import { activeChatTitle, activeTasksForThread, agentActiveTaskCount, agentHasRunningWork, cardContextParts, compareActiveTasks, isActiveTaskStatus, openChatTabsForAgent, tasksForThread, type ChatTab } from '../state/chats.js';
 import { avatarLines } from './avatar.js';
 import { shortWhen, SPINNER, SPINNER_ASCII, startOfDay } from './format.js';
 import { formatContextMeter } from './context-meter.js';
@@ -45,7 +45,7 @@ export const unreadOf = (m: Model, id: string) => (m.unread[id] ?? 0) + (m.agent
 export function unreadTotal(m: Model) { return m.agents.reduce((a, x) => a + unreadOf(m, x.id), 0); }
 
 // ---- chat geometry (shared with update for paging and mouse) -------------------------------------
-export interface ChatGeom { header: Rect; tabs: number; taskStrip: Rect | null; body: Rect; input: Rect; bigAvatar: boolean; inputLines: Line[]; inputCursor: { x: number; y: number } | null }
+export interface ChatGeom { header: Rect; tabs: number; chatTabs: number | null; taskStrip: Rect | null; body: Rect; input: Rect; bigAvatar: boolean; inputLines: Line[]; inputCursor: { x: number; y: number } | null }
 
 export function inputLayout(m: Model, w: number, agent: Agent | undefined): { lines: Line[]; cursor: { x: number; y: number } } {
   const t = m.theme;
@@ -71,13 +71,15 @@ export function chatGeom(m: Model, r: Rect): ChatGeom {
   const hasStrip = m.features.parallelTasks && !!thId && tasksForThread(m, thId).length > 0 && r.h >= 12;
   const stripH = hasStrip ? 1 : 0;
   const taskStrip = hasStrip ? { x: r.x + 2, y: input.y - 1, w: Math.max(10, r.w - 4), h: 1 } : null;
+  const chatTabs = m.features.multipleChats && m.view === 'chat' ? tabs + 1 : null;
+  const bodyTop = (chatTabs !== null ? chatTabs : tabs) + 1;
   const gap = r.h >= 24 ? 1 : 0;
-  const body = { x: r.x + 2, y: tabs + 1 + gap, w: r.w - 4, h: Math.max(1, input.y - stripH - tabs - 1 - gap * 2) };
+  const body = { x: r.x + 2, y: bodyTop + gap, w: r.w - 4, h: Math.max(1, input.y - stripH - bodyTop - gap * 2) };
   // scroll the composer so the cursor stays visible
   const start = Math.max(0, Math.min(il.lines.length - shown, il.cursor.y - shown + 1));
   const lines = il.lines.slice(start, start + shown);
   const inputCursor = m.focus === 'input' && !card ? { x: input.x + 2 + il.cursor.x, y: input.y + 1 + il.cursor.y - start } : null;
-  return { header, tabs, taskStrip, body, input, bigAvatar, inputLines: lines, inputCursor };
+  return { header, tabs, chatTabs, taskStrip, body, input, bigAvatar, inputLines: lines, inputCursor };
 }
 
 export function transcriptOf(m: Model, agentId: string, w: number): Transcript {
@@ -497,6 +499,188 @@ export function drawTabs(f: Frame, m: Model, r: Rect, y: number) {
   for (const s of shiftAt) f.hits.add({ x: x + s.offset, y, w: 1, h: 1 }, { kind: 'tab-shift', dir: s.dir }, HIT_Z.control);
 }
 
+interface SideTabItem {
+  tab: ChatTab;
+  runPrefix: string;
+  title: string;
+  bodyW: number;
+  closeW: number;
+  totalW: number;
+}
+
+export function computeChatTabWindow(m: Model, r: Rect): {
+  mainTab: ChatTab;
+  mainRunPrefix: string;
+  sideItems: SideTabItem[];
+  start: number;
+  end: number;
+  availW: number;
+} | null {
+  if (!m.openId) return null;
+  const maxW = Math.max(0, r.w - 4);
+  if (maxW < 8) return null;
+  const a = ascii(m);
+  const spin = (a ? SPINNER_ASCII : SPINNER)[m.frame % (a ? 4 : 10)];
+  const allTabs = openChatTabsForAgent(m, m.openId);
+  const mainTab = allTabs[0];
+  const sideTabs = allTabs.slice(1);
+  const mainRunPrefix = mainTab.running ? `${spin} ` : '';
+  const mainW = width(` ${mainRunPrefix}${mainTab.title} `);
+  const plusW = 4; // ' ' + ' + '
+  const availW = Math.max(0, maxW - mainW - 1 - plusW);
+  const titleCap = Math.min(16, Math.max(4, availW - 10));
+  const sideItems: SideTabItem[] = sideTabs.map((tab) => {
+    const runPrefix = tab.running ? `${spin} ` : '';
+    const title = truncate(sanitizeInline(tab.title).replace(/\s+/g, ' ').trim() || 'Side chat', titleCap);
+    const bodyW = width(` ${runPrefix}${title} `);
+    const closeW = 2; // '× ' or 'x '
+    return { tab, runPrefix, title, bodyW, closeW, totalW: bodyW + closeW };
+  });
+  if (!sideItems.length || availW <= 0) {
+    return { mainTab, mainRunPrefix, sideItems, start: 0, end: 0, availW };
+  }
+  const spanW = (from: number, to: number) => {
+    let w = 0;
+    for (let i = from; i < to; i++) w += sideItems[i].totalW + (i > from ? 1 : 0);
+    return w;
+  };
+  const rightArrowW = (e: number) => {
+    if (e >= sideItems.length) return 0;
+    const hidden = sideItems.length - e;
+    const full = width(` +${hidden}${a ? '>' : '›'}`);
+    return full;
+  };
+  const leftArrowW = (s: number) => (s > 0 ? 2 : 0); // '‹ '
+  const fits = (s: number, e: number) => spanW(s, e) + leftArrowW(s) + rightArrowW(e) <= availW;
+
+  let start = 0;
+  let end = sideItems.length;
+  if (spanW(0, sideItems.length) > availW) {
+    if (m.chatTabShift == null) {
+      const activeIdx = sideItems.findIndex((it) => it.tab.active);
+      const anchor = activeIdx >= 0 ? activeIdx : 0;
+      start = anchor;
+      end = anchor + 1;
+      while (end < sideItems.length && fits(start, end + 1)) end++;
+      while (start > 0 && fits(start - 1, end)) start--;
+      while (end < sideItems.length && fits(start, end + 1)) end++;
+    } else {
+      start = Math.max(0, Math.min(m.chatTabShift, sideItems.length - 1));
+      end = start + 1;
+      while (end < sideItems.length && fits(start, end + 1)) end++;
+      while (start > 0 && fits(start - 1, end)) start--;
+    }
+  }
+  return { mainTab, mainRunPrefix, sideItems, start, end, availW };
+}
+
+export function drawChatTabs(f: Frame, m: Model, r: Rect, y: number) {
+  const win = computeChatTabWindow(m, r);
+  if (!win) return;
+  const t = m.theme;
+  const a = ascii(m);
+  const x0 = r.x + 2;
+  const maxW = Math.max(0, r.w - 4);
+  const rightLimit = x0 + maxW;
+  const closeGlyph = a ? 'x' : '×';
+  f.fill({ x: r.x, y, w: r.w, h: 1 }, { bg: C(t.bg) });
+
+  const tabStyle = (active: boolean): Style => active
+    ? (t.name === 'mono' ? { inverse: true, bold: true } : { fg: C(t.strong), bold: true, bg: C(t.raised) })
+    : { fg: C(t.dim), bg: C(t.bg) };
+  const closeStyle = (active: boolean): Style => active
+    ? (t.name === 'mono' ? { inverse: true } : { fg: C(t.dim), bg: C(t.raised) })
+    : { fg: C(t.faint), bg: C(t.bg) };
+
+  let x = x0;
+  // 1. Pinned Main tab (always first, never closeable)
+  const mainSt = tabStyle(win.mainTab.active);
+  const mainLine: Line = [
+    { text: ' ', style: mainSt },
+    ...(win.mainRunPrefix ? [{ text: win.mainRunPrefix, style: { ...mainSt, fg: C(t.running) } }] : []),
+    { text: `${win.mainTab.title} `, style: mainSt },
+  ];
+  const mainW = Math.min(lineWidth(mainLine), rightLimit - x);
+  if (mainW > 0) {
+    f.line(x, y, clipLine(mainLine, mainW), mainW);
+    f.hits.add({ x, y, w: mainW, h: 1 }, { kind: 'chat-tab', chatId: MAIN_CHAT_ID }, HIT_Z.control);
+    x += mainW;
+  }
+
+  // Reserve space for the trailing ' + ' button
+  const plusText = ' + ';
+  const plusW = width(plusText);
+  const sideEndLimit = Math.max(x, rightLimit - plusW - 1);
+
+  if (win.sideItems.length > 0 && x + 1 < sideEndLimit) {
+    x += 1; // gap after Main
+    if (win.start > 0 && x + 1 < sideEndLimit) {
+      const leftCh = a ? '<' : '‹';
+      f.text(x, y, leftCh, { fg: C(t.accent), bold: true, bg: C(t.bg) });
+      f.hits.add({ x, y, w: 1, h: 1 }, { kind: 'chat-tab-shift', dir: -1 }, HIT_Z.control);
+      x += 2; // arrow + gap
+    }
+
+    const hiddenRight = Math.max(0, win.sideItems.length - win.end);
+    const fullRightLbl = hiddenRight > 0 ? `+${hiddenRight}${a ? '>' : '›'}` : '';
+    const shortRightLbl = hiddenRight > 0 ? (a ? '>' : '›') : '';
+    const rightArrowReserve = hiddenRight > 0 ? Math.min(width(fullRightLbl) + 1, Math.max(0, sideEndLimit - x)) : 0;
+    const tabsLimit = Math.max(x, sideEndLimit - rightArrowReserve);
+
+    for (let i = win.start; i < win.end; i++) {
+      const it = win.sideItems[i];
+      if (i > win.start) {
+        if (x + 1 >= tabsLimit) break;
+        x += 1;
+      }
+      const rem = tabsLimit - x;
+      if (rem < 4) break;
+      const st = tabStyle(it.tab.active);
+      const cst = closeStyle(it.tab.active);
+      const maxBodyW = Math.max(2, rem - it.closeW);
+      const bodyLine: Line = [
+        { text: ' ', style: st },
+        ...(it.runPrefix ? [{ text: it.runPrefix, style: { ...st, fg: C(t.running) } }] : []),
+        { text: `${it.title} `, style: st },
+      ];
+      const clippedBody = clipLine(bodyLine, maxBodyW);
+      const drawnBodyW = lineWidth(clippedBody);
+      f.line(x, y, clippedBody, drawnBodyW);
+      f.hits.add({ x, y, w: drawnBodyW, h: 1 }, { kind: 'chat-tab', chatId: it.tab.id }, HIT_Z.control);
+      x += drawnBodyW;
+
+      const closeW = Math.min(it.closeW, tabsLimit - x);
+      if (closeW > 0) {
+        const closeText = closeW >= 2 ? `${closeGlyph} ` : closeGlyph;
+        f.text(x, y, closeText, cst);
+        f.hits.add({ x, y, w: closeW, h: 1 }, { kind: 'chat-tab-close', chatId: it.tab.id, label: 'Close tab' }, HIT_Z.control);
+        x += closeW;
+      }
+    }
+
+    if (hiddenRight > 0 && x < sideEndLimit) {
+      const rem = sideEndLimit - x;
+      const lbl = rem >= width(fullRightLbl) + 1 ? fullRightLbl : (rem >= width(shortRightLbl) + 1 ? shortRightLbl : (rem >= 1 ? shortRightLbl : ''));
+      if (lbl) {
+        if (rem >= width(lbl) + 1) x += 1;
+        const lw = Math.min(width(lbl), sideEndLimit - x);
+        if (lw > 0) {
+          f.text(x, y, truncate(lbl, lw), { fg: C(t.accent), bold: true, bg: C(t.bg) });
+          f.hits.add({ x, y, w: lw, h: 1 }, { kind: 'chat-tab-shift', dir: 1 }, HIT_Z.control);
+          x += lw;
+        }
+      }
+    }
+  }
+
+  // Trailing '+' button
+  const plusX = Math.min(x + 1, rightLimit - plusW);
+  if (plusX >= x0 && plusX + plusW <= rightLimit) {
+    f.text(plusX, y, plusText, { fg: C(t.accent), bold: true, bg: C(t.bg) });
+    f.hits.add({ x: plusX, y, w: plusW, h: 1 }, { kind: 'header-new-chat' }, HIT_Z.control);
+  }
+}
+
 function drawChat(f: Frame, m: Model, r: Rect) {
   const t = m.theme;
   const agent = m.agents.find((a) => a.id === m.openId);
@@ -506,6 +690,7 @@ function drawChat(f: Frame, m: Model, r: Rect) {
   f.hits.add(g.input, { kind: 'chat-input' }, HIT_Z.container);
   drawHeader(f, m, g.header, agent, g.bigAvatar);
   drawTabs(f, m, r, g.tabs);
+  if (g.chatTabs !== null) drawChatTabs(f, m, r, g.chatTabs);
   const thId = activeThread(m, agent.id) ?? thread(agent.id);
   const th = m.threads[thId];
   const cs = m.chat[thId] ?? DEFAULT_CHAT();
@@ -812,7 +997,7 @@ function drawFooter(f: Frame, m: Model, L: Layout) {
   const parts: Line = [];
   let w = 0;
   for (const h of items) {
-    if (h.action === 'chats' && !m.features.multipleChats) continue;
+    if ((h.action === 'chats' || h.action === 'close-chat-tab') && !m.features.multipleChats) continue;
     if (h.action === 'help' && !canHelp) continue;
     if (h.action === 'attach-pane' && (!m.openId || m.view !== 'chat' || (!L.attach && (L.right?.w ?? 0) < MIN_ATTACH_WIDTH))) continue;
     if (h.action === 'memory-type' && !m.features.identity) continue;

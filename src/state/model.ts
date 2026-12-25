@@ -163,6 +163,8 @@ export interface Model {
   attachPane: boolean;
   /** First visible tab when the tab bar overflows. Cleared when the view changes. */
   tabShift?: number;
+  /** First visible side-chat tab when the chat tab bar overflows. Cleared when the active chat changes. */
+  chatTabShift?: number;
   overlays: Overlay[];
   toast: Toast | null;
   lastClick?: { at: number; id: string };

@@ -105,11 +105,106 @@ export function pruneRoutesForThread(m: Model, threadId: string) {
   for (const msg of msgs) delete m.routes[msg.id];
 }
 
+export interface ChatTab {
+  id: string;
+  title: string;
+  main: boolean;
+  active: boolean;
+  running: boolean;
+  closeable: boolean;
+}
+
+function removeOpenChatTab(m: Model, agentId: string, chatId: string): boolean {
+  const cur = m.local.openChatTabs[agentId];
+  if (!cur || !cur.includes(chatId)) return false;
+  const next = cur.filter((id) => id !== chatId);
+  if (next.length) m.local.openChatTabs[agentId] = next;
+  else delete m.local.openChatTabs[agentId];
+  return true;
+}
+
+export function openChatTab(m: Model, agentId: string, chatId: string) {
+  if (!chatId || chatId === MAIN_CHAT_ID) return;
+  const cur = m.local.openChatTabs[agentId] ?? [];
+  if (!cur.includes(chatId)) m.local.openChatTabs[agentId] = [...cur, chatId];
+}
+
+/**
+ * Visible chat tabs for an agent: Main is always synthesized first (never closeable),
+ * followed by open non-archived side chats in open order.
+ */
+export function openChatTabsForAgent(m: Model, agentId: string): ChatTab[] {
+  const activeId = selectedChatId(m, agentId);
+  const loaded = m.chats[agentId];
+  const byId = Array.isArray(loaded) ? new Map(loaded.map((c) => [c.id, c])) : null;
+  const mainSummary = byId?.get(MAIN_CHAT_ID);
+  const mainThread = threadForChat(agentId, MAIN_CHAT_ID);
+  const out: ChatTab[] = [{
+    id: MAIN_CHAT_ID,
+    title: 'Main',
+    main: true,
+    active: activeId === MAIN_CHAT_ID,
+    running: mainSummary ? isChatRunning(m, mainSummary) : m.running.has(mainThread) || activeTasksForThread(m, mainThread).length > 0,
+    closeable: false,
+  }];
+  const seen = new Set<string>([MAIN_CHAT_ID]);
+  const ids: string[] = [];
+  for (const cid of m.local.openChatTabs[agentId] ?? []) {
+    if (typeof cid === 'string' && cid && !seen.has(cid)) {
+      seen.add(cid);
+      ids.push(cid);
+    }
+  }
+  if (activeId !== MAIN_CHAT_ID && !seen.has(activeId)) {
+    seen.add(activeId);
+    ids.push(activeId);
+  }
+  for (const cid of ids) {
+    if (byId) {
+      const c = byId.get(cid);
+      if (!c || c.main || c.archived) continue;
+      out.push({
+        id: c.id,
+        title: c.title || 'Side chat',
+        main: false,
+        active: activeId === c.id,
+        running: isChatRunning(m, c),
+        closeable: true,
+      });
+    } else {
+      const th = threadForChat(agentId, cid);
+      out.push({
+        id: cid,
+        title: cid,
+        main: false,
+        active: activeId === cid,
+        running: m.running.has(th) || activeTasksForThread(m, th).length > 0,
+        closeable: true,
+      });
+    }
+  }
+  return out;
+}
+
 /** If a selected non-main chat disappeared or was archived, fall back cleanly to Main chat. */
 function reconcileSelectedChats(m: Model, ctx: Ctx, agentId: string) {
   if (pendingComposer(m)?.agentId === agentId) resumeComposer(m, ctx);
+  const list = m.chats[agentId] ?? [];
+  let pruned = false;
+  const openTabs = m.local.openChatTabs[agentId];
+  if (Array.isArray(openTabs) && openTabs.length) {
+    const valid = openTabs.filter((id) => list.some((c) => c.id === id && !c.main && !c.archived));
+    if (valid.length !== openTabs.length) {
+      if (valid.length) m.local.openChatTabs[agentId] = valid;
+      else delete m.local.openChatTabs[agentId];
+      pruned = true;
+    }
+  }
   const cid = m.local.selectedChat[agentId];
-  if (!cid || cid === MAIN_CHAT_ID || m.chats[agentId].some((c) => c.id === cid && !c.archived)) return;
+  if (!cid || cid === MAIN_CHAT_ID || list.some((c) => c.id === cid && !c.archived)) {
+    if (pruned) ctx.persist();
+    return;
+  }
   const oldTh = threadForChat(agentId, cid);
   const mainTh = threadForChat(agentId, MAIN_CHAT_ID);
   forgetThread(m, oldTh);
@@ -360,7 +455,11 @@ export function switchChat(m: Model, agentId: string, chatId: string, ctx: Ctx, 
   const nextThread = threadForChat(agentId, nextCid);
   switchDraft(m, nextThread);
   if (nextCid === MAIN_CHAT_ID) delete m.local.selectedChat[agentId];
-  else m.local.selectedChat[agentId] = nextCid;
+  else {
+    m.local.selectedChat[agentId] = nextCid;
+    openChatTab(m, agentId, nextCid);
+  }
+  m.chatTabShift = undefined;
   m.openId = agentId;
   m.botCursor = agentId;
   m.view = 'chat';
@@ -379,6 +478,36 @@ export function switchChat(m: Model, agentId: string, chatId: string, ctx: Ctx, 
   ctx.persist();
 }
 
+export function closeChatTab(m: Model, agentId: string, chatId: string, ctx: Ctx) {
+  if (!chatId || chatId === MAIN_CHAT_ID) {
+    toast(m, 'Main tab cannot be closed.', 'info');
+    return;
+  }
+  const tabsBefore = openChatTabsForAgent(m, agentId);
+  const idxBefore = tabsBefore.findIndex((t) => t.id === chatId);
+  removeOpenChatTab(m, agentId, chatId);
+  if (selectedChatId(m, agentId) === chatId) {
+    const prevTab = idxBefore > 0 ? tabsBefore[idxBefore - 1] : undefined;
+    const nextId = prevTab && prevTab.id !== chatId ? prevTab.id : MAIN_CHAT_ID;
+    switchChat(m, agentId, nextId, ctx, m.focus === 'input');
+    return;
+  }
+  const remainingSide = Math.max(0, openChatTabsForAgent(m, agentId).length - 1);
+  if (m.chatTabShift != null) {
+    m.chatTabShift = remainingSide > 0 ? Math.min(m.chatTabShift, remainingSide - 1) : undefined;
+  }
+  ctx.persist();
+}
+
+export function closeActiveChatTab(m: Model, ctx: Ctx, agentId = focusedBotId(m)) {
+  if (!m.features.multipleChats) {
+    toast(m, 'Multiple chats need a newer Maestro.', 'info');
+    return;
+  }
+  if (!agentId) { toast(m, 'Open a bot first.', 'info'); return; }
+  closeChatTab(m, agentId, selectedChatId(m, agentId), ctx);
+}
+
 export function cycleChat(m: Model, dir: 1 | -1, ctx: Ctx) {
   if (!m.features.multipleChats) {
     toast(m, 'Multiple chats need a newer Maestro.', 'info');
@@ -386,12 +515,20 @@ export function cycleChat(m: Model, dir: 1 | -1, ctx: Ctx) {
   }
   const agentId = focusedBotId(m);
   if (!agentId) { toast(m, 'Open a bot first.', 'info'); return; }
+  const openTabs = openChatTabsForAgent(m, agentId);
+  const curId = selectedChatId(m, agentId);
+  if (openTabs.length > 1) {
+    const idx = Math.max(0, openTabs.findIndex((t) => t.id === curId));
+    const next = openTabs[(idx + dir + openTabs.length) % openTabs.length];
+    switchChat(m, agentId, next.id, ctx, m.focus === 'input');
+    toast(m, `Chat: ${next.main ? 'Main chat' : next.title}`, 'info');
+    return;
+  }
   const list = chatsForAgent(m, agentId).filter((c) => !c.archived);
   if (list.length <= 1) {
     toast(m, 'Only Main chat so far — press c then n for a new chat.', 'info');
     return;
   }
-  const curId = selectedChatId(m, agentId);
   const idx = Math.max(0, list.findIndex((c) => c.id === curId));
   const next = list[(idx + dir + list.length) % list.length];
   switchChat(m, agentId, next.id, ctx, m.focus === 'input');
@@ -559,9 +696,14 @@ export function chatsOverlayKey(m: Model, o: Extract<Overlay, { kind: 'chats' }>
     const nextArchived = !sel.archived;
     run(ctx, ctx.api.updateChat(o.agentId, sel.id, { archived: nextArchived }), (m) => {
       toast(m, nextArchived ? `Archived "${sel.title}".` : `Unarchived "${sel.title}".`, 'ok');
-      if (nextArchived && selectedChatId(m, o.agentId) === sel.id) {
-        if (m.openId === o.agentId) switchChat(m, o.agentId, MAIN_CHAT_ID, ctx, false);
-        else { delete m.local.selectedChat[o.agentId]; ctx.persist(); }
+      if (nextArchived) {
+        const removed = removeOpenChatTab(m, o.agentId, sel.id);
+        if (selectedChatId(m, o.agentId) === sel.id) {
+          if (m.openId === o.agentId) switchChat(m, o.agentId, MAIN_CHAT_ID, ctx, false);
+          else { delete m.local.selectedChat[o.agentId]; ctx.persist(); }
+        } else if (removed) {
+          ctx.persist();
+        }
       }
       loadAgentChats(m, o.agentId, ctx);
     });
@@ -574,6 +716,7 @@ export function chatsOverlayKey(m: Model, o: Extract<Overlay, { kind: 'chats' }>
     }
     confirm(m, `Delete chat "${sel.title}"?`, 'Stops any running work and permanently deletes its messages on the server.', () => {
       run(ctx, ctx.api.deleteChat(o.agentId, sel.id), (m) => {
+        removeOpenChatTab(m, o.agentId, sel.id);
         if (selectedChatId(m, o.agentId) === sel.id) {
           if (m.openId === o.agentId) switchChat(m, o.agentId, MAIN_CHAT_ID, ctx, false);
           else delete m.local.selectedChat[o.agentId];

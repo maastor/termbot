@@ -19,7 +19,7 @@ import { clampPanelIdx, panelItems, stepPanelIdx } from '../ui/panels.js';
 import { previewOf } from '../ui/format.js';
 import { themeByName, THEMES } from '../ui/theme.js';
 import { visible } from '../ui/transcript.js';
-import { chatGeom, fileScrollMax, keyCtx, transcriptOf, view } from '../ui/view.js';
+import { chatGeom, computeChatTabWindow, fileScrollMax, keyCtx, transcriptOf, view } from '../ui/view.js';
 import { filteredCommands } from './commands.js';
 import { detect, isOpen, onTakeoverEvent, openViewer, viewerKey, viewerMouse, viewerPaste } from './takeover.js';
 import { detectMessaging, onBotMsgEvent, refreshPeer, openChains, cancelMessage, answerInChat, chainsKey } from './botmsg.js';
@@ -54,7 +54,7 @@ import { attachmentsReading, beginSend, chooseFailed, deliveryUncertain, draftLa
 import { ed, editKey, insert, vertical, type Editor } from './editor.js';
 import { isBound, lookup, lookupNotTyping, type Action } from './keymap.js';
 import { DEFAULT_CHAT, activeThread, focusedBotId, MAIN_CHAT_ID, pendingComposer, selectedChatId, thread, threadForChat, VIEWS, type ChatState, type Draft, type FormField, type Model, type Overlay, type View } from './model.js';
-import { activeTasksForThread, advertisesFeature, chatsForAgent, chatsOverlayKey, chatTasksOverlayKey, createSideChat, cycleChat, detectChatsAndTasks, forgetThread, goMainChat, hydrateActiveTasks, isHiddenMessage, loadAgentChats, loadThreadTasks, MULTIPLE_CHATS_FLAG, onChatTaskEvent, onTaskThreadStreamEvent, openChatsOverlay, openChatTasksOverlay, PARALLEL_TASKS_FLAG, pruneRoutesForThread, resolveAgentIdForThread, resolveRoutineChatInput, routineChatLabel, sortedTasksForThread, switchChat } from './chats.js';
+import { activeTasksForThread, advertisesFeature, chatsForAgent, chatsOverlayKey, chatTasksOverlayKey, closeActiveChatTab, closeChatTab, createSideChat, cycleChat, detectChatsAndTasks, forgetThread, goMainChat, hydrateActiveTasks, isHiddenMessage, loadAgentChats, loadThreadTasks, MULTIPLE_CHATS_FLAG, onChatTaskEvent, onTaskThreadStreamEvent, openChatsOverlay, openChatTabsForAgent, openChatTasksOverlay, PARALLEL_TASKS_FLAG, pruneRoutesForThread, resolveAgentIdForThread, resolveRoutineChatInput, routineChatLabel, sortedTasksForThread, switchChat } from './chats.js';
 import { chatBodyContains, chatPointAt, chatState, clearMouseSel, mouseSelectionText, samePoint } from './mouse-select.js';
 
 /** Side effects the update function may request. The runtime implements them; tests fake them. */
@@ -419,6 +419,7 @@ function setAgents(m: Model, agents: Agent[], ctx: Ctx) {
     }
   }
   for (const k of Object.keys(l.selectedChat)) if (!ids.has(k)) delete l.selectedChat[k];
+  for (const k of Object.keys(l.openChatTabs)) if (!ids.has(k)) delete l.openChatTabs[k];
   for (const [th, usage] of Object.entries(m.contextUsage)) if (usage.agentId && !ids.has(usage.agentId)) delete m.contextUsage[th];
   for (const [th, list] of Object.entries(m.chatTasks)) {
     if (th.startsWith('room:')) continue;
@@ -1678,6 +1679,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'chats': openChatsOverlay(m, ctx); return;
     case 'new-side-chat': createSideChat(m, ctx); return;
     case 'main-chat': goMainChat(m, ctx); return;
+    case 'close-chat-tab': closeActiveChatTab(m, ctx); return;
     case 'prev-chat': cycleChat(m, -1, ctx); return;
     case 'next-chat': cycleChat(m, 1, ctx); return;
     case 'chat-tasks': openChatTasksOverlay(m, ctx); return;
@@ -2096,6 +2098,17 @@ function mouse(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, ctx: Ctx) {
     }
     case 'tab': m.tabShift = undefined; act(m, `view-${h.view}`, ctx); return;
     case 'tab-shift': m.tabShift = Math.max(0, (m.tabShift ?? 0) + h.dir); return;
+    case 'chat-tab': if (m.openId) switchChat(m, m.openId, h.chatId, ctx, m.focus === 'input'); return;
+    case 'chat-tab-close': if (m.openId) closeChatTab(m, m.openId, h.chatId, ctx); return;
+    case 'chat-tab-shift': {
+      if (!m.openId) return;
+      const sideCount = Math.max(0, openChatTabsForAgent(m, m.openId).length - 1);
+      if (sideCount <= 0) { m.chatTabShift = undefined; return; }
+      const r = layout(m).right;
+      const curStart = r ? (computeChatTabWindow(m, r)?.start ?? (m.chatTabShift ?? 0)) : (m.chatTabShift ?? 0);
+      m.chatTabShift = Math.max(0, Math.min(curStart + h.dir, sideCount - 1));
+      return;
+    }
     case 'bot': m.botCursor = h.agentId; openAgent(m, h.agentId, ctx, true); return;
     case 'bots-area': m.focus = 'bots'; return;
     case 'header-model': act(m, 'run-settings', ctx); return;
@@ -2308,7 +2321,7 @@ function inputKey(m: Model, k: Key, a: Action | null, ctx: Ctx) {
     case 'newline': m.input = insert(m.input, '\n'); return;
     case 'page-up': case 'page-down': return chatAction(m, a, ctx);
     case 'run-code': return runCode(m, ctx);
-    case 'editor': case 'attach-file': case 'focus-secret': case 'help': return act(m, a, ctx);
+    case 'editor': case 'attach-file': case 'focus-secret': case 'help': case 'close-chat-tab': case 'prev-chat': case 'next-chat': return act(m, a, ctx);
   }
   if (k.id === 'up' || k.id === 'down') {
     const v = vertical(m.input, k.id === 'up' ? -1 : 1);

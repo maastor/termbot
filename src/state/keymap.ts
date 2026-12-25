@@ -9,7 +9,7 @@ export type Action =
   | 'send' | 'newline' | 'editor' | 'attach-file' | 'run-settings'
   | 'peer-groups' | 'bot-connections' | 'bot-messaging' | 'messaging-limits' | 'run-setup'
   | 'inspect-approval' | 'focus-secret' | 'approve' | 'deny' | 'later' | 'chains' | 'cancel-message' | 'answer-question' | 'secret-answer' | 'secret-decline' | 'secret-later' | 'answer-secret' | 'rooms' | 'usage' | 'policy' | 'policy-bot' | 'policy-chat' | 'stored-secrets' | 'mcp' | 'installed-import' | 'checkins' | 'worker-defaults' | 'triggers' | 'export-bot' | 'import-bot' | 'prices' | 'panel-triggers' | 'pause-bot' | 'pause-all' | 'approve-bot' | 'approve-all-bots' | 'approve-like' | 'deny-like'
-  | 'chats' | 'prev-chat' | 'next-chat' | 'new-side-chat' | 'main-chat' | 'chat-tasks' | 'tables' | 'operator' | 'operator-search' | 'repo-tasks' | 'repo-workspaces'
+  | 'chats' | 'prev-chat' | 'next-chat' | 'new-side-chat' | 'main-chat' | 'close-chat-tab' | 'chat-tasks' | 'tables' | 'operator' | 'operator-search' | 'repo-tasks' | 'repo-workspaces'
   | 'browser-view' | 'takeover-open' | 'takeover-headed' | 'takeover-view' | 'takeover-copy' | 'takeover-done' | 'takeover-cancel' | 'takeover-later'
   | 'panel-upload' | 'panel-download' | 'inspect-image' | 'save-image'
   | 'panel-new' | 'panel-delete' | 'panel-edit' | 'panel-run' | 'panel-toggle' | 'panel-cancel' | 'panel-up-dir' | 'panel-refresh' | 'panel-key' | 'panel-model' | 'panel-provider'
@@ -75,6 +75,7 @@ export const KEYMAP: Binding[] = [
   { ctx: 'chat', keys: ['R'], label: 'R', desc: 'Retry last message', action: 'retry' },
   { ctx: 'chat', keys: ['m'], label: 'm', desc: 'Model, context window and effort for this bot', action: 'run-settings' },
   { ctx: 'chat', keys: ['c'], label: 'c', desc: 'Chats (switch, new, rename, archive, delete)', action: 'chats', hint: 7 },
+  { ctx: 'chat', keys: ['w'], label: 'w', desc: 'Close tab', action: 'close-chat-tab', hint: 8 },
   { ctx: 'chat', keys: ['{'], label: '{ }', desc: 'Previous / next chat', action: 'prev-chat' },
   { ctx: 'chat', keys: ['}'], label: '', desc: '', action: 'next-chat' },
   { ctx: 'chat', keys: ['t'], label: 't', desc: 'Parallel tasks for this chat', action: 'chat-tasks' },
@@ -87,6 +88,9 @@ export const KEYMAP: Binding[] = [
   { ctx: 'input', keys: ['ctrl+o'], label: '^o', desc: 'Compose in $EDITOR', action: 'editor', hint: 4 },
   { ctx: 'input', keys: ['ctrl+x'], label: '^x', desc: 'Attach an image', action: 'attach-file', hint: 5 },
   { ctx: 'input', keys: ['alt+s'], label: 'M-s', desc: 'Focus the secret request in this chat', action: 'focus-secret' },
+  { ctx: 'input', keys: ['alt+w'], label: 'M-w', desc: 'Close tab', action: 'close-chat-tab' },
+  { ctx: 'input', keys: ['alt+{'], label: 'M-{ M-}', desc: 'Previous / next chat tab', action: 'prev-chat' },
+  { ctx: 'input', keys: ['alt+}'], label: '', desc: '', action: 'next-chat' },
   { ctx: 'input', keys: ['pageup'], label: 'pgup pgdn', desc: 'Scroll the chat', action: 'page-up' },
   { ctx: 'input', keys: ['pagedown'], label: '', desc: '', action: 'page-down' },
 
@@ -188,7 +192,7 @@ export function hints(ctx: KeyCtx, view?: View): { key: string; desc: string; ac
 
 const SHORT: Partial<Record<Action, string>> = {
   escape: 'bots', 'attach-pane': 'attach pane', 'run-code': 'run code', pager: 'pager', editor: 'editor', palette: 'commands', help: 'help',
-  open: 'open', filter: 'filter', 'new-agent': 'new', pin: 'pin', section: 'section', chats: 'chats', 'prev-block': 'select', 'toggle-block': 'expand', 'copy-block': 'copy',
+  open: 'open', filter: 'filter', 'new-agent': 'new', pin: 'pin', section: 'section', chats: 'chats', 'close-chat-tab': 'Close tab', 'prev-block': 'select', 'toggle-block': 'expand', 'copy-block': 'copy',
   'attach-file': 'image', 'inspect-approval': 'details', approve: 'approve', deny: 'deny', later: 'later', 'panel-new': 'new', 'panel-edit': 'edit', 'panel-delete': 'delete',
   'panel-triggers': 'triggers', 'panel-run': 'run now', 'panel-toggle': 'on/off', 'panel-cancel': 'cancel', 'panel-up-dir': 'up', 'panel-provider': 'provider', 'panel-model': 'model', 'panel-key': 'api key',
   'identity-prompt': 'prompt', 'identity-history': 'history',
