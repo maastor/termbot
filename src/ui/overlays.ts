@@ -211,6 +211,9 @@ export function helpLines(m: Model, w: number): Line[] {
       ['/search [text]', 'Find messages across chats (up to 200 characters)'] as [string, string],
     ] : []),
     ['/repo', 'Repository tasks for this chat'],
+    ...(m.features.repositoryWorkspaces ? [
+      ['/workspaces', 'Register git repos or folders for all bots'] as [string, string],
+    ] : []),
     ['/clear', 'Clear chat history'],
     ['/retry', 'Retry a failed message or the last ordinary chat message'],
     ['/copy', 'Copy the last reply'],

@@ -60,6 +60,7 @@ export function termbotSlashCommands(opts: { multipleChats?: boolean; parallelTa
       { name: 'btw', description: 'Standalone question in Operator (no history or tools)', usage: 'Use: /btw [#N] <question>', insertText: '/btw ' },
     ] : []),
     { name: 'repo', description: 'Repository tasks for this chat', usage: 'Use: /repo', insertText: '/repo' },
+    { name: 'workspaces', description: 'Register git repos or folders for all bots', usage: 'Use: /workspaces', insertText: '/workspaces' },
     ...(opts.parallelTasks ? [
       { name: 'task', description: 'Start a parallel background task', usage: 'Use: /task <prompt>', insertText: '/task ' },
       { name: 'steer', description: 'Steer an active task', usage: 'Use: /steer #N <instruction>', insertText: '/steer ' },

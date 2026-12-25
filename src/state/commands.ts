@@ -26,6 +26,7 @@ export function commands(m: Model): Command[] {
   add('operator', 'Operator workspace', 'O', operator);
   add('operator-search', 'Search transcripts (Operator)', '/search', operator);
   add('repo-tasks', 'Repository tasks for the selected bot', target === m.openId ? '/repo' : undefined, !!target);
+  add('repo-workspaces', 'Repository workspaces (register repos for all bots)', '/workspaces', m.features.repositoryWorkspaces);
   add('chains', 'Bot chains (who asked whom)', 'C', m.features.messagingV2);
   add('peer-groups', 'Peer groups (@all, @idle, named groups)', undefined, m.features.messagingV2);
   add('bot-connections', 'Bot connections (review requests)', undefined, m.features.messagingV2);
