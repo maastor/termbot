@@ -1,6 +1,7 @@
 import type { Api } from '../api/client.js';
 import type { ClientMsg } from '../browser/protocol.js';
 import { CONTEXT_CHOICES, emptyRun, fetchRun, layerOf, sourceLabel, threadLlmPath, tokens, type RunInfo } from './runsettings.js';
+import { formatCompactedHeadline } from './compaction.js';
 import { ApiError } from '../api/client.js';
 import { negotiateCapabilities } from '../api/capabilities.js';
 import { VERSION } from '../version.js';
@@ -102,7 +103,7 @@ export function createModel(o: InitOpts): Model {
     openId: null, view: 'chat', threads: {}, chat: {}, input: ed(), drafts: {}, draftAttachments: {}, sending: new Map(), failedSends: {}, clearing: new Set(), mutations: new Set(), histIdx: null, histDraft: '', attachments: [],
     panels: { idx: 0, loading: false, filesPath: '.', scroll: 0, memType: 'all', memScope: 'all', memBudget: null, memSettings: null }, attachPane: false, overlays: [], toast: null, quitArmedAt: 0, termFocused: true,
     takeovers: [], dismissedTakeovers: new Set(), browserSessions: {}, browser: null, termInfo: { cell: null, pixelMouse: false, da1: null },
-    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false, multipleChats: false, parallelTasks: false, scheduledBackups: false, sidebarSync: false, hybridMemory: false, unifiedOrchestration: false, sharedTables: false, installedImport: false, repositoryWorktree: false, repositoryWorkspaces: false, proactiveCheckins: false, workerModel: false }, sidebarRevision: 0, composerSkills: {}, composerMcp: {}, composerPopup: { idx: 0, dismissed: null }, chats: {}, chatTasks: {}, routes: {}, lastBootId: null, templates: [], runSettings: {}, contextUsage: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], roomUnread: {}, roomSeeded: new Set(), pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
+    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false, multipleChats: false, parallelTasks: false, scheduledBackups: false, sidebarSync: false, hybridMemory: false, unifiedOrchestration: false, sharedTables: false, installedImport: false, repositoryWorktree: false, repositoryWorkspaces: false, proactiveCheckins: false, workerModel: false }, sidebarRevision: 0, composerSkills: {}, composerMcp: {}, composerPopup: { idx: 0, dismissed: null }, chats: {}, chatTasks: {}, routes: {}, lastBootId: null, templates: [], runSettings: {}, contextUsage: {}, compaction: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], roomUnread: {}, roomSeeded: new Set(), pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
   } as Model;
 }
 
@@ -421,6 +422,10 @@ function setAgents(m: Model, agents: Agent[], ctx: Ctx) {
   for (const k of Object.keys(l.selectedChat)) if (!ids.has(k)) delete l.selectedChat[k];
   for (const k of Object.keys(l.openChatTabs)) if (!ids.has(k)) delete l.openChatTabs[k];
   for (const [th, usage] of Object.entries(m.contextUsage)) if (usage.agentId && !ids.has(usage.agentId)) delete m.contextUsage[th];
+  for (const [th, st] of Object.entries(m.compaction)) {
+    if (st.phase === 'queued' && !ids.has(st.agentId)) delete m.compaction[th];
+    else if (th.startsWith('agent:') && !ids.has(th.slice(6))) delete m.compaction[th];
+  }
   for (const [th, list] of Object.entries(m.chatTasks)) {
     if (th.startsWith('room:')) continue;
     const owner = th.startsWith('agent:') ? th.slice(6) : list[0]?.agentId;
@@ -697,7 +702,7 @@ function discardHistories(m: Model) {
   invalidate(m.contextUsage);
   m.threads = {}; m.chat = {}; m.chats = {}; m.routes = {};
   m.previews = {}; m.unread = {}; m.counted.clear();
-  m.contextUsage = {}; m.agentMessages = []; m.agentUnread = {};
+  m.contextUsage = {}; m.compaction = {}; m.agentMessages = []; m.agentUnread = {};
   m.chatTasks = {};
   invalidate(m.roomSeeded);
   m.roomSeeded.clear(); m.roomUnread = {};
@@ -762,6 +767,12 @@ export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
         const a = agentById(m, id);
         if (a && (!m.termFocused || m.openId !== id || activeThread(m) !== e.threadId)) ctx.notify(`${a.name} ${e.error ? 'stopped with an error' : 'replied'}`, m.previews[id]?.text ?? '');
         if (e.error && m.openId === id && activeThread(m) === e.threadId) toast(m, e.error, 'error');
+      }
+      if (!e.running) {
+        const pendingCompact = m.compaction[e.threadId];
+        if (pendingCompact?.phase === 'queued') {
+          executeCompaction(m, pendingCompact.agentId, pendingCompact.chatId, e.threadId, ctx);
+        }
       }
       break;
     }
@@ -1174,16 +1185,17 @@ function send(m: Model, ctx: Ctx, retry?: Draft, confirmed = false) {
 }
 
 const WORKSPACE_CMDS = ['/operator', '/search', '/repo', '/workspaces', '/btw'];
-const KNOWN_SLASH_CMDS = new Set(['/clear', '/retry', '/copy', '/chat', '/chats', '/side', '/main', '/tasks', '/stop', '/cancel', '/steer', '/task', '/help', '/theme', '/attach', ...WORKSPACE_CMDS]);
+const KNOWN_SLASH_CMDS = new Set(['/compact', '/clear', '/retry', '/copy', '/chat', '/chats', '/side', '/main', '/tasks', '/stop', '/cancel', '/steer', '/task', '/help', '/theme', '/attach', ...WORKSPACE_CMDS]);
 const SINGLE_SLASH_WORD_RE = /^\/[a-zA-Z][a-zA-Z0-9_-]*$/;
 
 function slash(m: Model, s: string, ctx: Ctx): boolean {
   const [name] = s.split(/\s+/, 1);
   const lower = name.toLowerCase();
-  const cmd = WORKSPACE_CMDS.includes(lower) || lower === '/side' || lower === '/main' ? lower : name;
+  const cmd = WORKSPACE_CMDS.includes(lower) || lower === '/side' || lower === '/main' || lower === '/compact' ? lower : name;
   const arg = s.slice(cmd.length).trim();
   const clear = () => { m.input = ed(); m.histIdx = null; m.composerPopup = { idx: 0, dismissed: null }; };
   switch (cmd) {
+    case '/compact': clear(); act(m, 'compact-context', ctx); return true;
     case '/operator': clear(); openOperator(m, ctx); return true;
     case '/search':
       if (operatorAvailable(m) && arg.length > 200) { toast(m, 'Use up to 200 characters.', 'error'); return true; }
@@ -1363,6 +1375,158 @@ export function loadContextUsage(m: Model, id: string, thId: string, ctx: Ctx) {
       m.contextUsage[view.usage.threadId] = view.usage;
     }
   }, () => { /* optional on older Maestro servers */ });
+}
+
+function triggerCompaction(m: Model, ctx: Ctx) {
+  if (!m.openId) { toast(m, 'Open a chat first.', 'info'); return; }
+  if (!writable(m)) return;
+  const id = m.openId;
+  const cid = selectedChatId(m, id);
+  const thId = threadForChat(id, cid);
+  const curState = m.compaction[thId];
+  if (curState?.phase === 'running' || m.contextUsage[thId]?.compacting) {
+    toast(m, 'Compaction already in progress.', 'info');
+    return;
+  }
+  if (curState?.phase === 'queued') {
+    toast(m, 'Compaction already queued for after the current turn.', 'info');
+    return;
+  }
+  if (m.running.has(thId)) {
+    m.compaction[thId] = { phase: 'queued', agentId: id, chatId: cid, queuedAt: m.now };
+    toast(m, 'Turn running — compaction queued until turn finishes.', 'info');
+    return;
+  }
+  executeCompaction(m, id, cid, thId, ctx);
+}
+
+function executeCompaction(m: Model, id: string, cid: string, thId: string, ctx: Ctx) {
+  const prevUsage = m.contextUsage[thId];
+  m.compaction[thId] = { phase: 'running', startedAt: m.now };
+  if (prevUsage) {
+    m.contextUsage[thId] = { ...prevUsage, compacting: true, updatedAt: m.now };
+  } else {
+    m.contextUsage[thId] = {
+      threadId: thId,
+      agentId: id,
+      usedTokens: 0,
+      maxTokens: 0,
+      budgetTokens: 0,
+      percent: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      compacting: true,
+      compactionCount: 0,
+      lastCompactedAt: null,
+      toolLevel: 0,
+      overBudget: false,
+      updatedAt: m.now,
+    };
+  }
+  run(ctx, ctx.api.compact(id, cid), (m, res) => {
+    if (res?.queued === true || res?.status === 'queued') {
+      m.compaction[thId] = { phase: 'queued', agentId: id, chatId: cid, queuedAt: m.now };
+      if (m.contextUsage[thId]) {
+        m.contextUsage[thId] = { ...m.contextUsage[thId], compacting: false, updatedAt: m.now };
+      }
+      toast(m, 'Compaction queued until the current turn finishes.', 'info');
+      return;
+    }
+    const beforeTokens = typeof res?.beforeTokens === 'number' && Number.isFinite(res.beforeTokens)
+      ? res.beforeTokens
+      : (prevUsage?.usedTokens ?? 0);
+    const afterTokens = typeof res?.afterTokens === 'number' && Number.isFinite(res.afterTokens)
+      ? res.afterTokens
+      : beforeTokens;
+    const summary = typeof res?.summary === 'string' ? res.summary.trim() : '';
+    const coveredMessages = typeof res?.coveredMessages === 'number' ? res.coveredMessages : undefined;
+    m.compaction[thId] = {
+      phase: 'done',
+      beforeTokens,
+      afterTokens,
+      summary,
+      coveredMessages,
+      completedAt: m.now,
+    };
+    invalidate(m.contextUsage, thId);
+    if (res?.usage) {
+      m.contextUsage[thId] = { ...res.usage, threadId: thId, compacting: false };
+    } else {
+      const cur = m.contextUsage[thId];
+      const maxTokens = cur?.maxTokens ?? prevUsage?.maxTokens ?? 0;
+      const percent = maxTokens > 0 ? Math.min(100, Math.max(0, Math.round((afterTokens / maxTokens) * 100))) : (cur?.percent ?? 0);
+      m.contextUsage[thId] = {
+        threadId: thId,
+        agentId: cur?.agentId || id,
+        usedTokens: afterTokens,
+        maxTokens,
+        budgetTokens: cur?.budgetTokens ?? prevUsage?.budgetTokens ?? 0,
+        percent,
+        cacheReadTokens: cur?.cacheReadTokens ?? 0,
+        cacheWriteTokens: cur?.cacheWriteTokens ?? 0,
+        compacting: false,
+        compactionCount: (cur?.compactionCount ?? prevUsage?.compactionCount ?? 0) + 1,
+        lastCompactedAt: m.now,
+        toolLevel: cur?.toolLevel ?? 0,
+        overBudget: maxTokens > 0 ? afterTokens > (cur?.budgetTokens || maxTokens) : false,
+        updatedAt: m.now,
+      };
+    }
+    const t = m.threads[thId];
+    if (res?.message) {
+      const enriched: Message = {
+        ...res.message,
+        threadId: res.message.threadId || thId,
+        agentId: res.message.agentId || id,
+        meta: {
+          ...(res.message.meta ?? {}),
+          kind: res.message.meta?.kind ?? 'summary',
+          beforeTokens: res.message.meta?.beforeTokens ?? beforeTokens,
+          afterTokens: res.message.meta?.afterTokens ?? afterTokens,
+          summary: res.message.meta?.summary ?? summary,
+          ...(coveredMessages !== undefined && res.message.meta?.coveredMessages === undefined ? { coveredMessages } : {}),
+        },
+      };
+      upsertMessage(m, enriched, ctx);
+    } else if (t && res?.compacted !== false && res?.status !== 'noop' && res?.status !== 'already_compact') {
+      const msgId = (typeof res?.summaryId === 'string' && res.summaryId) ? res.summaryId : `compact:${thId}:${m.now}`;
+      if (!t.messages.some((existing) => existing.id === msgId)) {
+        const localMsg: Message = {
+          id: msgId,
+          threadId: thId,
+          agentId: id,
+          role: 'assistant',
+          content: summary,
+          meta: {
+            kind: 'summary',
+            manual: true,
+            beforeTokens,
+            afterTokens,
+            summary,
+            ...(coveredMessages !== undefined ? { coveredMessages } : {}),
+          },
+          createdAt: m.now,
+        };
+        upsertMessage(m, localMsg, ctx);
+      }
+    }
+    loadContextUsage(m, id, thId, ctx);
+    toast(m, formatCompactedHeadline(beforeTokens, afterTokens), 'ok');
+  }, (m, e) => {
+    if (m.contextUsage[thId]) {
+      m.contextUsage[thId] = { ...m.contextUsage[thId], compacting: false, updatedAt: m.now };
+    }
+    if (e instanceof ApiError && (e.status === 409 || e.code === 'turn_running' || e.code === 'busy')) {
+      const raw = errText(e);
+      const message = /turn.*running|running.*turn/i.test(raw) ? raw : `Cannot compact while a turn is running: ${raw}`;
+      m.compaction[thId] = { phase: 'error', message, at: m.now };
+      toast(m, message, 'error');
+    } else {
+      const raw = errText(e);
+      m.compaction[thId] = { phase: 'error', message: raw, at: m.now };
+      toast(m, `Compact failed: ${raw}`, 'error');
+    }
+  });
 }
 
 export function loadRun(m: Model, id: string, ctx: Ctx) {
@@ -1798,6 +1962,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
       if (!r) { toast(m, 'No reply to copy yet.', 'info'); return; }
       ctx.copy(r.content); toast(m, 'Copied the last reply.', 'ok'); return;
     }
+    case 'compact-context': return triggerCompaction(m, ctx);
     case 'clear-chat': if (m.openId) { const id = m.openId; const cid = selectedChatId(m, id); const thId = threadForChat(id, cid); const name = agentById(m, id)?.name ?? 'this bot'; confirm(m, 'Clear chat history?', `Deletes every message in this chat with ${name} on the server.`, () => {
       if (!writable(m) || activeThread(m) !== thId || m.clearing.has(thId)) return;
       m.clearing.add(thId);
@@ -1806,7 +1971,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
         if (!m.clearing.delete(thId)) return;
         pruneRoutesForThread(m, thId);
         m.threads[thId] = { messages: [], hasMore: false, oldestId: null, loaded: true, loading: false, loadingOlder: false };
-        delete m.chatTasks[thId]; delete m.contextUsage[thId]; delete m.failedSends[thId]; m.sending.delete(thId);
+        delete m.chatTasks[thId]; delete m.contextUsage[thId]; delete m.compaction[thId]; delete m.failedSends[thId]; m.sending.delete(thId);
         m.local.threadHistory = m.local.threadHistory?.filter((entry) => entry.threadId !== thId);
         if (activeThread(m) === thId) m.histIdx = null;
         ctx.persist();
@@ -2112,6 +2277,7 @@ function mouse(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, ctx: Ctx) {
     case 'bot': m.botCursor = h.agentId; openAgent(m, h.agentId, ctx, true); return;
     case 'bots-area': m.focus = 'bots'; return;
     case 'header-model': act(m, 'run-settings', ctx); return;
+    case 'header-compact': act(m, 'compact-context', ctx); return;
     case 'header-chats': openChatsOverlay(m, ctx, m.openId); return;
     case 'header-new-chat': createSideChat(m, ctx); return;
     case 'header-main-chat': goMainChat(m, ctx); return;

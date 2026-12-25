@@ -273,6 +273,26 @@ export interface ContextView {
   usage?: ContextUsageSnapshot | null;
 }
 
+export interface CompactResult {
+  ok?: boolean;
+  compacted?: boolean;
+  status?: 'compacted' | 'queued' | 'noop' | 'already_compact';
+  queued?: boolean;
+  threadId?: string;
+  agentId?: string;
+  beforeTokens: number;
+  afterTokens: number;
+  summary?: string;
+  summaryId?: string | null;
+  coveredMessages?: number;
+  coveredTurns?: number;
+  compactedTurns?: number;
+  compactionCount?: number;
+  lastCompactedAt?: number | null;
+  message?: Message;
+  usage?: ContextUsageSnapshot;
+}
+
 export interface Hello { bootId: string; lastEventId: string; running: string[]; approvals: Approval[]; replay: 'none' | 'exact' | 'catchup'; takeovers?: Takeover[]; activeTasks?: ChatTask[] }
 
 export const agentThread = (id: string) => `agent:${id}`;

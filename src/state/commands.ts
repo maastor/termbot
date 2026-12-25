@@ -67,6 +67,7 @@ export function commands(m: Model): Command[] {
   const chat = activeThread(m);
   if (chat && target === m.openId) add('retry', m.failedSends[chat]?.length ? 'Retry failed message' : 'Retry last chat message', 'R');
   add('copy-last', 'Copy last reply', 'Y', open);
+  add('compact-context', 'Compact context', '/compact', open);
   add('clear-chat', 'Clear chat history', undefined, open);
   add('attach-file', 'Attach an image', '^x', open);
   add('editor', 'Compose in $EDITOR', '^o', open);

@@ -2,6 +2,7 @@ import type { Agent, AgentMessage, Approval, Chain, ChatSummary, ChatTask, ChatT
 import type { Gfx, Pixels } from '../browser/render.js';
 import type { Channel } from '../update/core.js';
 import type { RunInfo } from './runsettings.js';
+import type { CompactionState } from './compaction.js';
 import type { TriggerKind } from './composer.js';
 import type { LocalDrafts } from './local-drafts.js';
 import type { Config } from '../config.js';
@@ -110,6 +111,8 @@ export interface Model {
   runSettings: Record<string, RunInfo>;
   /** Live per-thread context usage & compaction status from GET /api/context and SSE. */
   contextUsage: Record<string, ContextUsageSnapshot>;
+  /** Per-thread explicit compaction state machine. */
+  compaction: Record<string, CompactionState>;
   cfg: Config;
   caps: Caps;
   theme: Theme;
