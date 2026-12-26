@@ -34,14 +34,19 @@ export function onSecretEvent(m: Model, e: { type: string; [k: string]: any }, c
   return false;
 }
 
+export function pendingSecretsForThread(m: Model, agentId: string, th: string): SecretRequest[] {
+  if (!m.features.secrets) return [];
+  return m.secrets.filter((r) =>
+    r.agentId === agentId &&
+    (r.parentThreadId ? r.parentThreadId === th : (r.threadId ? r.threadId === th : th === thread(agentId)))
+  );
+}
+
 export function pendingSecretForOpen(m: Model): SecretRequest | null {
   if (!m.openId || m.view !== 'chat' || !m.features.secrets) return null;
   const th = activeThread(m);
-  return m.secrets.find((r) =>
-    r.agentId === m.openId &&
-    !m.dismissedSecrets.has(r.id) &&
-    (r.parentThreadId ? r.parentThreadId === th : (r.threadId ? r.threadId === th : th === thread(m.openId!)))
-  ) ?? null;
+  if (!th) return null;
+  return pendingSecretsForThread(m, m.openId, th).find((r) => !m.dismissedSecrets.has(r.id)) ?? null;
 }
 
 /** The masked prompt. `hint` says where the value goes; the value itself is never shown. */
@@ -66,11 +71,20 @@ export function answerSecret(m: Model, r: SecretRequest, ctx: Ctx) {
   if (o?.kind === 'form') o.tag = `secret:${r.id}`;
 }
 
-export function declineSecret(m: Model, r: SecretRequest, ctx: Ctx) {
+export function declineSecret(m: Model, r: SecretRequest, ctx: Ctx, opts?: { silent?: boolean }) {
   m.secrets = m.secrets.filter((x) => x.id !== r.id);
-  run(ctx, ctx.api.answerSecret(r.id, { decline: true }), (m) => toast(m, `Declined. ${r.agentName || 'The bot'} is told you said no.`, 'info'), (m, e) => {
-    if (e instanceof ApiError && e.status === 409) toast(m, 'That request is no longer waiting.', 'info');
-    else { toast(m, `Couldn't decline: ${errText(e)}`, 'error'); loadSecrets(m, ctx); }
+  m.dismissedSecrets.delete(r.id);
+  const i = m.overlays.findIndex((o) => o.kind === 'form' && o.tag === `secret:${r.id}`);
+  if (i >= 0) m.overlays.splice(i, 1);
+  run(ctx, ctx.api.answerSecret(r.id, { decline: true }), (m) => {
+    if (!opts?.silent) toast(m, `Declined. ${r.agentName || 'The bot'} is told you said no.`, 'info');
+  }, (m, e) => {
+    if (e instanceof ApiError && e.status === 409) {
+      if (!opts?.silent) toast(m, 'That request is no longer waiting.', 'info');
+    } else {
+      toast(m, `Couldn't decline: ${errText(e)}`, 'error');
+      loadSecrets(m, ctx);
+    }
   });
 }
 

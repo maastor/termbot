@@ -221,6 +221,7 @@ run('e2e: keymap and screens', () => {
   });
 
   it('1–9 switch views: chat, side chats, tasks, routines, memory (add), skills, files, settings, identity', async () => {
+    await open('Shopping');
     await p.keys(KEYS.esc);
     await p.keys('2'); await p.waitFor(/Side chats/);
     await p.keys('3'); await p.waitFor(/Tasks/);

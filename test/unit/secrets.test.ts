@@ -89,4 +89,75 @@ describe('secret request card', () => {
     off.m.focus = 'bots'; off.press('S');
     expect(off.m.overlays).toHaveLength(0);
   });
+
+  it('allows /stop, /cancel, and ^c to decline an Esc-dismissed secret instead of blocking or queuing behind it', async () => {
+    // 1) Foreground running + Esc-dismissed secret: /stop declines secret and stops run
+    const s1 = setup({ stop: { stopped: true } });
+    s1.m.running.add(`agent:${A.id}`);
+    s1.focusRequest();
+    s1.press('escape');
+    expect(s1.m.dismissedSecrets.has('sr1')).toBe(true);
+    s1.type('/stop');
+    s1.press('enter');
+    await settle(s1.ctx);
+    expect(s1.ctx.calls.some((c) => c.name === 'send')).toBe(false);
+    expect(s1.ctx.calls.find((c) => c.name === 'answerSecret')?.args).toEqual(['sr1', { decline: true }]);
+    expect(s1.ctx.calls.some((c) => c.name === 'stop' && c.args[0] === A.id)).toBe(true);
+    expect(s1.m.secrets).toHaveLength(0);
+    expect(s1.m.dismissedSecrets.has('sr1')).toBe(false);
+
+    // 2) Parallel task awaiting Esc-dismissed secret (foreground idle): /stop must NOT queue via send()
+    const s2 = setup({ cancelChatTask: { ok: true } });
+    s2.m.features.parallelTasks = true;
+    const taskSecret: SecretRequest = { ...REQ, id: 'sr-task', taskId: 't1', taskNumber: 1, parentThreadId: `agent:${A.id}` };
+    s2.m.chatTasks[`agent:${A.id}`] = [{
+      id: 't1', agentId: A.id, chatId: 'main', parentThreadId: `agent:${A.id}`, taskThreadId: 'task:t1',
+      taskNumber: 1, title: 'Needs secret', status: 'running', awaitingHuman: 'secret', createdAt: 1, updatedAt: 1,
+    } as any];
+    onEvent(s2.m, { type: 'secret_request', request: taskSecret }, s2.ctx);
+    s2.press('alt+s', 'escape');
+    expect(s2.m.dismissedSecrets.has('sr-task')).toBe(true);
+    s2.type('/stop');
+    s2.press('enter');
+    await settle(s2.ctx);
+    expect(s2.ctx.calls.some((c) => c.name === 'send')).toBe(false);
+    expect(s2.ctx.calls.find((c) => c.name === 'answerSecret')?.args).toEqual(['sr-task', { decline: true }]);
+    expect(s2.ctx.calls.find((c) => c.name === 'cancelChatTask')?.args).toEqual([A.id, 'main', 't1']);
+    expect(s2.m.secrets).toHaveLength(0);
+
+    // 3) Bare /cancel and ^c unblock an Esc-dismissed secret even when foreground running is false
+    const s3 = setup();
+    s3.focusRequest();
+    s3.press('escape');
+    s3.type('/cancel');
+    s3.press('enter');
+    await settle(s3.ctx);
+    expect(s3.ctx.calls.some((c) => c.name === 'send')).toBe(false);
+    expect(s3.ctx.calls.find((c) => c.name === 'answerSecret')?.args).toEqual(['sr1', { decline: true }]);
+    expect(s3.m.secrets).toHaveLength(0);
+
+    const s4 = setup();
+    s4.focusRequest();
+    s4.press('escape');
+    s4.press('ctrl+c');
+    await settle(s4.ctx);
+    expect(s4.ctx.calls.find((c) => c.name === 'answerSecret')?.args).toEqual(['sr1', { decline: true }]);
+    expect(s4.m.secrets).toHaveLength(0);
+
+    // 4) /stop #1 with Esc-dismissed task secret cancels directly instead of queuing
+    const s5 = setup({ cancelChatTask: { ok: true } });
+    s5.m.features.parallelTasks = true;
+    s5.m.chatTasks[`agent:${A.id}`] = [{
+      id: 't1', agentId: A.id, chatId: 'main', parentThreadId: `agent:${A.id}`, taskThreadId: 'task:t1',
+      taskNumber: 1, title: 'Needs secret', status: 'running', awaitingHuman: 'secret', createdAt: 1, updatedAt: 1,
+    } as any];
+    onEvent(s5.m, { type: 'secret_request', request: taskSecret }, s5.ctx);
+    s5.press('alt+s', 'escape');
+    s5.type('/stop #1');
+    s5.press('enter');
+    await settle(s5.ctx);
+    expect(s5.ctx.calls.some((c) => c.name === 'send')).toBe(false);
+    expect(s5.ctx.calls.find((c) => c.name === 'answerSecret')?.args).toEqual(['sr-task', { decline: true }]);
+    expect(s5.ctx.calls.find((c) => c.name === 'cancelChatTask')?.args).toEqual([A.id, 'main', 't1']);
+  });
 });
