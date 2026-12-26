@@ -67,7 +67,7 @@ run('e2e: phase5 wave 1a (hybrid memory, budget gauge, undo journal, cloud conse
     await p.waitFor('enter open · / filter');
     await p.keys(KEYS.tab);
     await p.waitFor('[ ] select');
-    await p.keys('4');
+    await p.keys('5');
     await p.waitFor('Prompt ');
     await p.waitFor('/8k');
     await p.waitFor('OVER'); // 6 journal notes -> 1 omitted from prompt
@@ -110,8 +110,8 @@ run('e2e: phase5 wave 1a (hybrid memory, budget gauge, undo journal, cloud conse
     expect(afterUndo.length).toBe(beforeMem.length);
     await p.keys(KEYS.esc);
 
-    // 7 Settings shows Memory embeddings & Upkeep helper (below global providers fold)
-    await p.keys('7');
+    // 8 Settings shows Memory embeddings & Upkeep helper (below global providers fold)
+    await p.keys('8');
     await p.waitFor('Global providers & keys');
     for (let i = 0; i < 40; i++) await p.keys(KEYS.down);
     await p.waitFor('Memory embeddings');
