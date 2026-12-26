@@ -6,7 +6,7 @@ import { ApiError } from '../api/client.js';
 import { negotiateCapabilities } from '../api/capabilities.js';
 import { VERSION } from '../version.js';
 import type { StreamStatus } from '../api/events.js';
-import { MEMORY_TYPES, type Agent, type AgentMessage, type AppEvent, type CliStatus, type Hello, type IdentityFile, type McpServerView, type MemoryType, type Message, type SidebarInput, type SidebarState, type Task } from '../api/types.js';
+import { MEMORY_TYPES, type Agent, type AgentMessage, type AppEvent, type CliStatus, type Hello, type IdentityFile, type McpServerView, type MemoryType, type Message, type Routine, type SidebarInput, type SidebarState, type Task } from '../api/types.js';
 import { applyComposerCompletion, buildComposerPopupItems, detectComposerTrigger, sideCommand, termbotSlashCommands, type ComposerPopupItem, type ComposerTrigger } from './composer.js';
 import type { Config, ThemeName } from '../config.js';
 import { updateSettings } from '../update/policy.js';
@@ -550,7 +550,22 @@ export function loadPanel(m: Model, ctx: Ctx, reason: 'load' | 'live' = 'load') 
       return loadAgentChats(m, id, panel, { onDone: done, onError: fail });
     }
     case 'tasks': return loadTasks(m, panel, done, fail);
-    case 'routines': return run(panel, ctx.api.routines(), (m, x) => { m.panels.routines = asList(x); done(m); }, fail);
+    case 'routines': return run(panel, ctx.api.routines(), (m, x) => {
+      const list = asList(x);
+      m.panels.routines = list;
+      const inline: Record<string, NonNullable<Routine['triggers']>> = {};
+      for (const r of list) if (Array.isArray(r.triggers)) inline[r.id] = r.triggers;
+      m.panels.routineTriggers = inline;
+      done(m);
+      if (typeof ctx.api.triggers === 'function') {
+        for (const r of list) {
+          if ((m.openId && r.agentId !== m.openId) || Array.isArray(r.triggers)) continue;
+          run(panel, ctx.api.triggers(r.id), (m, tr) => {
+            m.panels.routineTriggers = { ...(m.panels.routineTriggers ?? {}), [r.id]: asList(tr) };
+          }, () => {});
+        }
+      }
+    }, fail);
     case 'memory': {
       m.panels.memory = undefined;
       m.panels.memBudget = null;
@@ -842,7 +857,7 @@ export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
       m.panels.tasks = list;
       break;
     }
-    case 'routine': case 'routine_run': if (m.view === 'routines') loadPanel(m, ctx); break;
+    case 'routine': case 'routine_run': case 'routine_event': if (m.view === 'routines') loadPanel(m, ctx, 'live'); break;
     case 'memory_changed': if (m.view === 'memory') loadPanel(m, ctx, 'live'); break;
     case 'identity_changed':
       if (m.view === 'identity' && (!e.agentId || e.agentId === m.openId)) loadPanel(m, ctx);

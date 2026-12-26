@@ -2,7 +2,7 @@ import type { Agent, AgentMessage, Message, RecalledNoteMeta, ReplyToMeta, Route
 import { drawAscii, drawHalfBlocks } from '../browser/render.js';
 import { imagePreview, messageImages } from '../state/received-images.js';
 import { Frame } from '../term/frame.js';
-import { badges } from './badges.js';
+import { badges, routineRunLabel } from './badges.js';
 import { isHiddenMessage, routeChipLabel } from '../state/chats.js';
 import { formatCompactedHeadline } from '../state/compaction.js';
 import type { Line, Span, Style } from '../term/style.js';
@@ -285,7 +285,8 @@ function userBubble(m: Message, o: TranscriptOpts): Piece {
   const mono = t.name === 'mono';
   const maxW = Math.max(16, Math.min(o.width - 6, Math.floor(o.width * 0.72)));
   const kind = m.meta?.kind;
-  const tag = kind === 'task_brief' ? 'Task brief' : kind === 'routine_prompt' ? 'Routine prompt' : kind === 'agent_request' ? 'From another bot' : null;
+  const runLabel = kind === 'routine_prompt' ? routineRunLabel(m.meta) : null;
+  const tag = kind === 'task_brief' ? 'Task brief' : kind === 'routine_prompt' ? (runLabel ? `Routine prompt · ${runLabel}` : 'Routine prompt') : kind === 'agent_request' ? 'From another bot' : null;
   const route = (m.meta?.route as RouteSummary | undefined) ?? o.routes?.[m.id];
   const chip = routeChipLabel(route, o.ascii);
   const head: Line = [
@@ -371,7 +372,10 @@ function assistant(m: Message, header: boolean, o: TranscriptOpts): Piece {
       ...(st ? [{ text: st, style: { fg: stColor || undefined } }] : []),
     ], o.width));
   }
-  if (notice) lines.push([{ text: m.meta?.kind === 'task_result' ? `${o.ascii ? '>>' : '⇉'} Background task finished` : `${o.ascii ? '@' : '⟳'} Routine finished`, style: { fg: t.accent2 || undefined, bold: true } }]);
+  if (notice) {
+    const runLabel = m.meta?.kind === 'routine_result' ? routineRunLabel(m.meta) : null;
+    lines.push([{ text: m.meta?.kind === 'task_result' ? `${o.ascii ? '>>' : '⇉'} Background task finished` : `${o.ascii ? '@' : '⟳'} Routine finished${runLabel ? ` · ${runLabel}` : ''}`, style: { fg: t.accent2 || undefined, bold: true } }]);
+  }
   const bodyW = Math.max(10, o.width - (notice ? 2 : 0));
   const base: Style = isError ? { fg: t.err || undefined } : { fg: t.fg || undefined };
   const content = m.content || (m.meta?.streaming || m.attachments?.length ? '' : '_(empty reply)_');

@@ -7,7 +7,7 @@ import { splitArgs, parseKv } from '../../src/state/manage.js';
 import { parseConditions } from '../../src/state/triggers.js';
 import { chartLines, sparkline } from '../../src/state/usage.js';
 import { planLines } from '../../src/state/portable.js';
-import { viaLabel } from '../../src/ui/badges.js';
+import { isOutsideEvent, routineRunLabel, viaLabel } from '../../src/ui/badges.js';
 import { commands } from '../../src/state/commands.js';
 import { view } from '../../src/ui/view.js';
 import { agent, fakeCtx, onlineModel, settle } from '../helpers/fixtures.js';
@@ -188,6 +188,76 @@ describe('routine triggers', () => {
     expect(parseConditions('a.b contains hello world')).toEqual([{ path: 'a.b', op: 'contains', value: 'hello world' }]);
     expect(parseConditions('a matches')).toMatch(/needs a value/);
     expect(parseConditions('')).toEqual([]);
+  });
+  it('shows internal event triggers in routines panel, detail overlay, triggers overlay, and event log', async () => {
+    const E = { id: 't3', routineId: 'r1', kind: 'event', name: 'on-done', enabled: true, trusted: true, maxPayloadChars: 20000, filters: { events: ['task_completed', 'routine_failed'] }, provenance: 'internal', status: { active: true, lastEventAt: Date.now() - 2000, lastOutcome: 'ran' } };
+    const ev = [{ id: 'ev1', kind: 'event', eventType: 'task_completed', provenance: 'internal', outcome: 'ran', summary: 'task #4 completed', reason: '', createdAt: Date.now() - 1000, runId: 'run9', preview: '{"taskId":"t4"}' }];
+    const s = setup({ routines: [R], triggers: [E], routineEvents: ev });
+    s.m.focus = 'chat'; s.press('4'); await settle(s.ctx);
+    const panel = s.screen();
+    expect(panel).toContain('event: task_completed, routine_failed (internal)');
+    s.press('enter');
+    expect(s.top().kind).toBe('detail');
+    expect(s.top().text).toContain('**Triggers**');
+    expect(s.top().text).toContain('task_completed, routine_failed');
+    expect(s.top().text).toContain('provenance: internal');
+    s.press('escape'); s.press('T'); await settle(s.ctx);
+    const trigScreen = s.screen();
+    expect(trigScreen).toContain('event · on-done');
+    expect(trigScreen).toContain('task_completed, routine_failed');
+    expect(trigScreen).toContain('internal');
+    s.press('v'); await settle(s.ctx);
+    expect(s.screen()).toContain('event:task_completed');
+    expect(s.screen()).toContain('internal');
+    s.press('enter');
+    expect(s.top().kind).toBe('detail');
+    expect(s.top().text).toContain('Event type: task_completed');
+    expect(s.top().text).toContain('Provenance: internal');
+  });
+  it('creates and edits internal event triggers with filters.events validation', async () => {
+    const E = { id: 't3', routineId: 'r1', kind: 'event', name: 'watch', enabled: true, trusted: true, maxPayloadChars: 20000, filters: { events: ['task_completed'] }, provenance: 'internal', status: { active: true } };
+    const s = setup({ routines: [R], triggers: [E], createTrigger: { trigger: E }, patchTrigger: E });
+    const { openTriggers } = await import('../../src/state/triggers.js'); openTriggers(s.m, s.ctx, 'r1'); await settle(s.ctx);
+    // Create via picker 4th item (Internal event)
+    s.press('n'); s.press('down', 'down', 'down', 'enter');
+    expect(s.top().kind).toBe('form');
+    s.press('enter'); expect(s.top().error).toMatch(/at least one event type/i);
+    s.field(1, 'bogus_event'); s.press('enter'); expect(s.top().error).toMatch(/Unknown event type/);
+    s.field(0, 'after-approval');
+    s.field(1, 'message_received, approval_decided, message_received');
+    s.press('enter'); await settle(s.ctx);
+    const [, createBody] = s.call('createTrigger')[0].args as any[];
+    expect(createBody).toMatchObject({ kind: 'event', name: 'after-approval', trusted: true, filters: { events: ['message_received', 'approval_decided'] } });
+    // Edit existing internal event trigger
+    s.press('e');
+    expect(s.top().kind).toBe('form');
+    s.field(1, 'task_completed, routine_failed');
+    s.press('enter'); await settle(s.ctx);
+    const [patchId, patchBody] = s.call('patchTrigger')[0].args as any[];
+    expect(patchId).toBe('t3');
+    expect(patchBody.kind).toBeUndefined();
+    expect(patchBody.filters.events).toEqual(['task_completed', 'routine_failed']);
+  });
+  it('labels internal event triggers in routine run transcript messages and approvals', () => {
+    expect(viaLabel({ via: { kind: 'internal_event', eventType: 'task_completed' } })).toBe('internal event (task_completed)');
+    expect(viaLabel({ via: { kind: 'event', eventType: 'routine_failed' } })).toBe('internal event (routine_failed)');
+    expect(isOutsideEvent({ via: { kind: 'internal_event' } })).toBe(false);
+    expect(routineRunLabel({ triggerKind: 'event', eventType: 'approval_decided', provenance: 'internal' })).toBe('event:approval_decided (internal)');
+    expect(routineRunLabel({ via: { kind: 'internal_event', eventType: 'message_received' } })).toBe('event:message_received (internal)');
+    expect(routineRunLabel({ kind: 'routine_prompt' })).toBeNull();
+    const s = setup();
+    const thread = `agent:${A.id}`;
+    s.m.threads[thread] = {
+      ...(s.m.threads[thread] ?? { hasMore: false, oldestId: null, loading: false, running: false, scroll: 0 }),
+      loaded: true,
+      messages: [
+        { id: 'm1', threadId: thread, agentId: A.id, role: 'user', content: 'run triage', createdAt: Date.now() - 2000, meta: { kind: 'routine_prompt', triggerKind: 'event', eventType: 'task_completed', provenance: 'internal' } },
+        { id: 'm2', threadId: thread, agentId: A.id, role: 'assistant', content: 'triaged', createdAt: Date.now() - 1000, meta: { kind: 'routine_result', triggerKind: 'event', eventType: 'routine_failed', provenance: 'internal' } },
+      ],
+    };
+    const scr = s.screen();
+    expect(scr).toContain('Routine prompt · event:task_completed (internal)');
+    expect(scr).toContain('Routine finished · event:routine_failed (internal)');
   });
 });
 

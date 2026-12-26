@@ -38,7 +38,29 @@ export interface MemoryBudget {
 export interface RecalledNoteMeta { id: string; type?: string; content: string; shared?: boolean; matchKind?: MemoryMatchKind; score?: number }
 /** `type` and `source` exist on servers with bot identity (docs/IDENTITY.md); older servers omit them. */
 export interface Memory { id: string; agentId: string | null; content: string; createdAt: number; type?: MemoryType; source?: 'user' | 'agent' | 'import'; updatedAt?: number; score?: number; matchKind?: MemoryMatchKind }
-export interface Routine { id: string; agentId: string; name: string; cron: string; prompt: string; enabled: boolean; chatId?: string | null; lastRunAt: number | null; nextRunAt: number | null; createdAt: number; running?: boolean }
+export const INTERNAL_EVENT_TYPES = ['task_completed', 'message_received', 'approval_decided', 'routine_failed'] as const;
+export type InternalEventType = (typeof INTERNAL_EVENT_TYPES)[number];
+export type RoutineTriggerKind = 'webhook' | 'file' | 'git' | 'event';
+export interface RoutineTrigger {
+  id: string;
+  routineId?: string;
+  kind: RoutineTriggerKind | (string & {});
+  name?: string;
+  enabled: boolean;
+  trusted?: boolean;
+  maxPayloadChars?: number;
+  config?: Record<string, unknown>;
+  filters?: {
+    events?: string[];
+    conditions?: { path: string; op: string; value?: string; negate?: boolean }[];
+    exclude?: string[];
+  };
+  webhookPath?: string;
+  provenance?: string;
+  source?: string;
+  status?: { active?: boolean; lastEventAt?: number | null; lastOutcome?: string | null; detail?: string };
+}
+export interface Routine { id: string; agentId: string; name: string; cron: string; prompt: string; enabled: boolean; chatId?: string | null; lastRunAt: number | null; nextRunAt: number | null; createdAt: number; running?: boolean; triggers?: RoutineTrigger[] }
 export interface Task { id: string; agentId: string; parentThreadId: string | null; title: string; prompt: string; status: string; result: string; createdAt: number; finishedAt: number | null }
 /** `scope`/`enabled`/`overridden` come from GET /api/agents/:id/skills (bot identity); the shared list omits them. */
 export interface Skill { name: string; description: string; body: string; scope?: 'bot' | 'shared'; enabled?: boolean; overridden?: boolean }
@@ -60,7 +82,7 @@ export interface Approval {
   id: string; agentId: string; threadId: string; taskId?: string | null; routineRunId?: string | null;
   taskNumber?: number; taskTitle?: string; parentThreadId?: string; chatId?: string; chatTitle?: string;
   tool: string; args: Record<string, unknown>; reason: string; createdAt: number; expiresAt: number;
-  via?: { kind: 'agent_message' | 'agent_reply' | 'external_event' | (string & {}); fromAgentId?: string; fromAgentName?: string; agentMessageId?: string };
+  via?: { kind: 'agent_message' | 'agent_reply' | 'external_event' | 'internal_event' | 'event' | (string & {}); fromAgentId?: string; fromAgentName?: string; agentMessageId?: string; eventType?: string; source?: string };
   /** From the policy engine (newer servers): risk class, always-ask kinds, what "Always allow" would match. */
   risk?: string; kinds?: string[]; target?: string; rememberTool?: string;
 }
@@ -204,6 +226,7 @@ export type AppEvent =
   | { type: 'task'; task: Task }
   | { type: 'routine'; routine: Routine }
   | { type: 'routine_run'; run: unknown }
+  | { type: 'routine_event'; event?: unknown }
   | { type: 'agents_changed' }
   | { type: 'sidebar_changed'; sidebar: SidebarState }
   | { type: 'mcp_server'; server?: unknown }
@@ -585,5 +608,15 @@ export interface RunTrace {
   error?: string | null;
   startedAt?: number | string | null;
   finishedAt?: number | string | null;
+  routineId?: string | null;
+  routineName?: string | null;
+  triggerKind?: string | null;
+  eventType?: string | null;
+  triggerEvent?: string | null;
+  provenance?: string | null;
+  triggerProvenance?: string | null;
+  triggerName?: string | null;
+  trigger?: { kind?: string; eventType?: string; provenance?: string; name?: string } | null;
+  via?: { kind: string; fromAgentName?: string; eventType?: string; source?: string } | null;
 }
 export type RunsResponse = RunTrace[] | { runs?: RunTrace[]; traces?: RunTrace[] };
