@@ -41,7 +41,7 @@ async function startMockMaestro(opts: MockServerOpts) {
     if (p === '/api/health') {
       return json(res, 200, {
         ok: true,
-        version: '0.6.0',
+        version: '0.6.1',
         apiVersion: 1,
         uptimeSec: 10,
         schemaVersion: 1,

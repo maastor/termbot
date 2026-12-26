@@ -5,6 +5,31 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-26
+
+### Added
+- Dedicated **2 Side chats** tab with a table of side chats (title, last activity, running state; `n` creates one, Enter or click opens it), plus openable, closable side-chat tabs beside Main (`+` opens another, `×` closes).
+- Workspace registration guidance and starting repository tasks directly from discovered repositories in `/workspaces` and `/repo`.
+- Manual context compaction controls (`/compact`, compaction action, and before/after token result).
+- Per-run traces overlay showing run traces and failure classes, with graceful fallback on older servers.
+- Settings display whether each coding-agent CLI is installed, its version and sign-in status, and warn when the chosen CLI is missing.
+- Internal event triggers for routines, including trigger badges and trace visibility.
+- Remote Maestro server update overlay (status, manual check, channel, and auto-check controls) and an agent-run auto-approval toggle in global messaging limits.
+
+### Changed
+- Fresh-install defaults align with Maestro's **Chief** default bot and use honest mock/offline-demo provider defaults across Settings and onboarding.
+- Usage and context meters show `unknown` instead of invented numbers when the provider reports nothing, and Usage explains CLI token overhead.
+- Command palette ranks fuzzy matches by relevance tier.
+- First-run header and operator workspace polish.
+
+### Fixed
+- Unknown slash commands are rejected locally and cleared from the composer.
+- Blanked viewports behind modals to prevent overlay bleed, kept overlays above the footer, moved toasts to the footer row, and added overflow scrolling for full tab names.
+- Visible focus state, key routing, settings cursor, and `Esc` navigation across overlays and panels.
+- Welcome modals no longer interrupt active navigation, secret prompts cancel cleanly on stop, and API key isolation, palette toast, and perf help edge cases are fixed.
+- Thread history is recorded synchronously before send acknowledgment.
+- Windows self-update stops the bundled server process tree, waits for PID and port exit, and retries `EBUSY` directory renames before failing.
+
 ## [0.6.0] - 2026-12-23
 
 ### Added
