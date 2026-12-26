@@ -81,6 +81,7 @@ export function termbotSlashCommands(opts: { multipleChats?: boolean; parallelTa
     { name: 'evals', description: 'Inspect eval cases and suite runs', usage: 'Use: /evals', insertText: '/evals' },
     { name: 'goals', description: 'Inspect and manage durable goals and activity', usage: 'Use: /goals', insertText: '/goals' },
     { name: 'connectors', description: 'Browse and install from MCP connector catalog', usage: 'Use: /connectors [stdio|http|read|read-write]', insertText: '/connectors' },
+    { name: 'channels', description: 'Manage Telegram bot fleet, pairing, chats, and routes', usage: 'Use: /channels', insertText: '/channels' },
     { name: 'clear', description: 'Clear chat history', usage: 'Use: /clear', insertText: '/clear' },
     { name: 'retry', description: 'Retry last message', usage: 'Use: /retry', insertText: '/retry' },
     { name: 'copy', description: 'Copy last reply (OSC 52)', usage: 'Use: /copy', insertText: '/copy' },

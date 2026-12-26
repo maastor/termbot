@@ -61,7 +61,7 @@ export function commands(m: Model): Command[] {
   add('backups', 'Backups & restore (schedule, download, restore)');
   add('computers', 'Computers (sandboxed machines)');
   add('assign-computer', 'Assign computer to this bot', undefined, open);
-  add('channels', 'Channels (Telegram bots, pairing, chats)');
+  add('channels', 'Channels (Telegram fleet, pairing, chats, routes)', '/channels');
   add('triggers', 'Routine triggers and event log (T in Routines)', undefined, open);
   add('prices', 'Model price table', undefined, m.features.usage);
   add('export-bot', 'Export this bot (.bot.zip)', undefined, open);

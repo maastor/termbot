@@ -263,6 +263,8 @@ export type AppEvent =
   | { type: 'computers_changed' }
   | { type: 'computer'; computer: ComputerView }
   | { type: 'channels_changed' }
+  | { type: 'channel'; channel?: ChannelAccount }
+  | { type: 'channel_pairing'; accountId: string; chat?: ChannelChat }
   | { type: 'tables_changed'; tableName?: string }
   | { type: 'context.usage'; usage: ContextUsageSnapshot }
   | { type: 'compaction.status'; threadId: string; agentId: string; compacting: boolean; compactedTurns?: number; compactionCount: number; lastCompactedAt: number | null; method?: string }
@@ -575,17 +577,51 @@ export interface RestoreResult {
 export interface ChannelAccount {
   id: string; kind: 'telegram'; agentId: string; name?: string; enabled: boolean;
   mode: 'polling' | 'webhook'; webhookUrl?: string; unknownChats: 'pairing' | 'ignore';
-  bot?: { id?: number; username?: string; firstName?: string } | null;
+  bot?: { id?: number; username?: string; name?: string; firstName?: string } | null;
   tokenSet?: boolean; tokenHint?: string;
   status?: { state: string; detail?: string };
   counts?: { allowed: number; pending: number; blocked: number };
+  routeCount?: number;
+  webhookPath?: string;
   lastMessageAt?: number | null;
+  createdAt?: number;
+  updatedAt?: number;
   [k: string]: unknown;
 }
-export interface ChannelsResponse { accounts: ChannelAccount[]; [k: string]: unknown }
+export interface ChannelsResponse {
+  accounts: ChannelAccount[];
+  kinds?: { kind: string; label: string }[];
+  webhook?: { host?: string; port?: number; listening?: boolean };
+  [k: string]: unknown;
+}
 export interface ChannelChat {
   chatId: string; status: 'allowed' | 'blocked' | 'pending'; trust: 'owner' | 'guest';
   title?: string; username?: string; code?: string | null; updatedAt?: number; lastMessageAt?: number | null;
+}
+export type ChannelGroupTrigger = 'mention' | 'always' | 'off';
+export interface ChannelRoute {
+  accountId: string;
+  chatId: string;
+  topicId: string | null;
+  agentId: string | null;
+  effectiveAgentId: string;
+  trigger: ChannelGroupTrigger;
+  label: string;
+  threadId: string;
+  createdAt: number;
+  updatedAt: number;
+}
+export interface ChannelRouteInput {
+  chatId: string;
+  topicId?: string | null;
+  agentId?: string | null;
+  trigger?: ChannelGroupTrigger;
+  label?: string;
+}
+export interface ChannelRoutePatch {
+  agentId?: string | null;
+  trigger?: ChannelGroupTrigger;
+  label?: string;
 }
 
 /** Shared structured tables (Phase 5 Wave 1B). */
