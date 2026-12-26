@@ -22,7 +22,7 @@ export const SETTINGS_SCREENS: readonly SettingsScreenItem[] = [
   { key: ':open-usage', cmd: 'usage', label: 'Usage', desc: 'Usage, caps & prices', shortcut: 'U' },
   { key: ':open-backups', cmd: 'backups', label: 'Backups', desc: 'Scheduled backups & restore' },
   { key: ':open-computers', cmd: 'computers', label: 'Computers', desc: 'Sandboxed machines' },
-  { key: ':open-channels', cmd: 'channels', label: 'Channels', desc: 'Telegram bots & pairing' },
+  { key: ':open-channels', cmd: 'channels', label: 'Channels', desc: 'Telegram fleet, pairing & routes' },
   { key: ':open-rooms', cmd: 'rooms', label: 'Rooms', desc: 'Group chats', shortcut: 'M' },
   { key: ':open-tables', cmd: 'tables', label: 'Tables', desc: 'Shared structured tables', shortcut: 'T' },
   { key: ':open-workspaces', cmd: 'repo-workspaces', label: 'Workspaces', desc: 'Registered git repos for all bots', shortcut: '/workspaces' },

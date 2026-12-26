@@ -1,4 +1,4 @@
-import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemoryBudget, MemorySettings, MemorySettingsPatch, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, UpkeepJournalEntry, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, RepositoryOptions, RepositoryReview, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, CompactResult, SidebarInput, SidebarState, McpServerView, SharedTableColumn, SharedTableSummary, SharedTableRow, SharedTableRowsPage } from './types.js';
+import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemoryBudget, MemorySettings, MemorySettingsPatch, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, UpkeepJournalEntry, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, ChannelRoute, ChannelRouteInput, ChannelRoutePatch, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, RepositoryOptions, RepositoryReview, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, CompactResult, SidebarInput, SidebarState, McpServerView, SharedTableColumn, SharedTableSummary, SharedTableRow, SharedTableRowsPage } from './types.js';
 import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups, RunTrace, RunsResponse, ServerUpdateStatus, VaultSummary, VaultCredentialView, VaultGrantView, VaultAuditEntry, VaultScopeKind, VaultAuditAction, EvalCaseView, EvalRunSummary, EvalRunDetail, Goal, GoalActivity, GoalStatus, GoalsListResponse, GoalDetailResponse, GoalActivityListResponse, CreateGoalInput, UpdateGoalInput, CreateGoalActivityInput, ConnectorCatalogResponse, ConnectorPreset, ConnectorPresetResponse, ConnectorRisk, ConnectorTransport } from './types.js';
 import type { RepositoryDelivery } from './repository-delivery.js';
 
@@ -488,6 +488,35 @@ export class Api {
   patchChannelChat = (id: string, chatId: string, patch: { trust?: 'owner' | 'guest'; status?: 'allowed' | 'blocked' }) => this.patch<ChannelChat>(`/api/channels/${enc(id)}/chats/${enc(chatId)}`, patch);
   deleteChannelChat = (id: string, chatId: string) => this.del<{ ok: true }>(`/api/channels/${enc(id)}/chats/${enc(chatId)}`);
   pairChannel = (id: string, code: string, trust?: 'owner' | 'guest') => this.post<ChannelChat>(`/api/channels/${enc(id)}/pair`, { code, ...(trust ? { trust } : {}) });
+  async channelRoutes(id: string): Promise<ChannelRoute[] | null> {
+    try {
+      const raw = await this.get<ChannelRoute[] | { routes?: ChannelRoute[] }>(`/api/channels/${enc(id)}/routes`);
+      return Array.isArray(raw) ? raw : Array.isArray(raw?.routes) ? raw.routes : [];
+    } catch (e) {
+      if (isAbsentEndpoint(e, false)) return null;
+      throw e;
+    }
+  }
+  createChannelRoute(id: string, input: ChannelRouteInput): Promise<ChannelRoute> {
+    const body: ChannelRouteInput = { chatId: input.chatId };
+    if (input.topicId !== undefined) body.topicId = input.topicId;
+    if (input.agentId !== undefined) body.agentId = input.agentId;
+    if (input.trigger !== undefined) body.trigger = input.trigger;
+    if (input.label !== undefined) body.label = input.label;
+    return this.post<ChannelRoute>(`/api/channels/${enc(id)}/routes`, body);
+  }
+  patchChannelRoute(id: string, chatId: string, patch: ChannelRoutePatch, topicId?: string | null): Promise<ChannelRoute> {
+    const qs = topicId ? `?topicId=${enc(topicId)}` : '';
+    const body: ChannelRoutePatch = {};
+    if (patch.agentId !== undefined) body.agentId = patch.agentId;
+    if (patch.trigger !== undefined) body.trigger = patch.trigger;
+    if (patch.label !== undefined) body.label = patch.label;
+    return this.patch<ChannelRoute>(`/api/channels/${enc(id)}/routes/${enc(chatId)}${qs}`, body);
+  }
+  deleteChannelRoute(id: string, chatId: string, topicId?: string | null): Promise<{ ok: true }> {
+    const qs = topicId ? `?topicId=${enc(topicId)}` : '';
+    return this.del<{ ok: true }>(`/api/channels/${enc(id)}/routes/${enc(chatId)}${qs}`);
+  }
 
   // ---- per-run traces (MT-73: GET /api/usage/traces, legacy /api/runs fallback; null when absent) ----
   async runs(o: { agentId?: string; limit?: number } = {}): Promise<RunTrace[] | null> {
