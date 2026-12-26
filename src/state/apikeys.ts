@@ -76,3 +76,12 @@ export function cliNotInstalledMessage(label: string, c: CliStatus): string {
   const hint = typeof c.install === 'string' ? c.install.trim() : '';
   return hint ? `${label} is not installed. Install: ${hint}` : `${label} is not installed.`;
 }
+
+/** Honest, non-redundant display string for a provider/model pair. */
+export function formatProviderDefault(provider: string | undefined, model?: string | undefined): string {
+  const p = (provider ?? '').trim();
+  const m = (model ?? '').trim();
+  if (!p) return m || '—';
+  if (p === 'mock') return 'mock (offline demo)';
+  return m && m !== p ? `${p} · ${m}` : p;
+}

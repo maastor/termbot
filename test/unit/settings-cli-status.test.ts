@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError } from '../../src/api/client.js';
 import type { CliStatus, ProviderView } from '../../src/api/types.js';
 import type { Model } from '../../src/state/model.js';
-import { cliStatusText } from '../../src/state/apikeys.js';
+import { cliStatusText, formatProviderDefault } from '../../src/state/apikeys.js';
 import { act, onHello, update } from '../../src/state/update.js';
 import { key } from '../../src/term/input.js';
 import { panelItems } from '../../src/ui/panels.js';
@@ -94,9 +94,10 @@ describe('Settings CLI provider status and actions (MT-67)', () => {
     expect(rowText(m, 'cursor')).toContain('cursor-agent login');
     expect(rowText(m, 'codex')).toContain('not installed');
     expect(rowText(m, 'codex')).toContain('npm i -g @openai/codex');
-    // Non-CLI rows keep their existing status
+    // Non-CLI rows keep their existing status; mock is honestly labeled offline demo (not green "no key needed")
     expect(rowText(m, 'xai')).toContain('key xai-…99');
-    expect(rowText(m, 'mock')).toContain('no key needed');
+    expect(rowText(m, 'mock')).toContain('offline demo');
+    expect(rowText(m, 'mock')).not.toContain('no key needed');
   });
 
   it('gracefully falls back when /api/cli is unavailable on older servers', async () => {
@@ -239,5 +240,65 @@ describe('Settings CLI provider status and actions (MT-67)', () => {
     }
     // Renders cleanly
     expect(view(m).toText()).toContain('Antigravity');
+  });
+});
+
+describe('Fresh install mock provider consistency (MT-77)', () => {
+  it('formatProviderDefault labels mock honestly and deduplicates matching provider/model', () => {
+    expect(formatProviderDefault('mock', 'mock')).toBe('mock (offline demo)');
+    expect(formatProviderDefault('mock', '')).toBe('mock (offline demo)');
+    expect(formatProviderDefault('xai', 'grok-4')).toBe('xai · grok-4');
+    expect(formatProviderDefault('claude-code', '')).toBe('claude-code');
+    expect(formatProviderDefault('', '')).toBe('—');
+  });
+
+  it('Settings header, This bot, and Global providers show mock as offline demo without mock · mock', async () => {
+    const { m, ctx } = setupSettings({ defaultProvider: 'mock', defaultModel: 'mock' });
+    m.openId = A.id;
+    m.runSettings[A.id] = {
+      loaded: true, layered: true, scope: 'agent', agentOverride: {}, chatOverride: {},
+      sources: { provider: 'global', model: 'default' }, agentic: false,
+      provider: 'mock', model: 'mock', overrideModel: '', overrideProvider: '',
+      modelSupported: true, window: 32000, windowSource: 'fallback',
+      contextSupported: true, contextPerBot: true, contextOverride: null,
+      effort: null, effortSupported: false, efforts: [],
+    };
+    act(m, 'view-settings', ctx);
+    await settle(ctx);
+
+    const rendered = view(m).toText();
+    expect(rendered).toContain('mock (offline demo)');
+    expect(rendered).not.toContain('mock · mock');
+    expect(rendered).not.toContain('default · mock');
+
+    const mockRow = panelItems(m).find((r) => r.key === 'mock');
+    expect(mockRow).toBeDefined();
+    const text = mockRow!.cols.map((c) => c.text).join('');
+    expect(text).toContain('offline demo');
+    expect(text).not.toContain('no key needed');
+    expect(text).not.toContain('default · mock');
+    const statusCol = mockRow!.cols.find((c) => c.text.includes('offline demo'));
+    expect(statusCol?.style?.fg).toBe(m.theme.warn);
+
+    expect(rowText(m, ':bot-model')).toContain('mock (offline demo)');
+  });
+
+  it('welcome onboarding updates health provider/model immediately on confirmation', async () => {
+    let m!: Model;
+    m = onlineModel([A], {});
+    m.firstRun = true;
+    m.conn.everOnline = false;
+    const ctx = fakeCtx(() => m, {
+      providers: { providers: PROVIDERS, default: { provider: 'mock', model: 'mock' } },
+      get: (p: string) => (p === '/api/cli' ? { clis: CLIS } : []),
+      putSettings: { provider: 'agy', model: 'gemini-3-pro' },
+    });
+    onHello(m, { bootId: 'b', running: [], approvals: [], replay: 'exact' } as never, false, ctx);
+    await settle(ctx);
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+
+    expect(m.conn.health?.provider).toBe('agy');
+    expect(m.conn.health?.model).toBe('gemini-3-pro');
   });
 });
