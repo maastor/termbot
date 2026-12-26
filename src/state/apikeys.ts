@@ -27,6 +27,7 @@ export const SETTINGS_SCREENS: readonly SettingsScreenItem[] = [
   { key: ':open-tables', cmd: 'tables', label: 'Tables', desc: 'Shared structured tables', shortcut: 'T' },
   { key: ':open-workspaces', cmd: 'repo-workspaces', label: 'Workspaces', desc: 'Registered git repos for all bots', shortcut: '/workspaces' },
   { key: ':open-server-updates', cmd: 'server-updates', label: 'Updates', desc: 'Maestro server version, channel & checks' },
+  { key: ':open-telemetry', cmd: 'telemetry', label: 'Telemetry', desc: 'Opt-in anonymous telemetry & privacy' },
 ];
 
 /** Mask every code point of a secret so raw key material is never rendered. */

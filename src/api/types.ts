@@ -149,7 +149,7 @@ export interface CliStatus {
 }
 export interface ProviderView { id: string; label: string; kind?: string; needsKey?: boolean; keySet?: boolean; keyHint?: string; keySource?: string | null; baseUrl?: string; models?: string[]; staticModels?: string[]; [k: string]: unknown }
 export interface Providers { providers: ProviderView[]; default: { provider: string; model: string; [k: string]: unknown } }
-export interface Settings { provider: string; model: string; shellApproval: string; timezone: string; maxSteps: string; workspaceDir: string; skillsDir: string; tools: { name: string; description: string }[]; [k: string]: unknown }
+export interface Settings { provider: string; model: string; shellApproval: string; timezone: string; maxSteps: string; workspaceDir: string; skillsDir: string; tools: { name: string; description: string }[]; goalsProactive?: boolean; telemetryEnabled?: boolean; [k: string]: unknown }
 export interface DirEntry { name: string; dir: boolean; size: number; mtime: number; symlink?: boolean }
 export type WorkspaceView =
   | { type: 'dir'; path: string; root: string; entries: DirEntry[] }
@@ -272,6 +272,7 @@ export type AppEvent =
   | { type: 'checkin'; agentId: string; text: string; at: number }
   | { type: 'checkins_changed'; checkins?: CheckinView }
   | { type: 'goals_changed'; goalId?: string }
+  | { type: 'telemetry_changed'; status?: TelemetryStatus }
   | { type: 'update_status'; status: ServerUpdateStatus };
 
 export type ServerInstallMethod = 'desktop' | 'release' | 'git' | 'docker' | 'other';
@@ -886,6 +887,150 @@ export interface UpdateGoalInput {
   progressNotes?: string;
   nextActions?: string[];
   agentId?: string | null;
+}
+
+/** Goal check-in settings and run results (GET/PUT /api/goals/checkins, preview/run). */
+export type GoalCheckinSlot = 'morning' | 'afternoon' | 'evening';
+
+export interface GoalCheckinSlotConfig {
+  enabled: boolean;
+  time: string;
+}
+
+export interface GoalQuietHoursConfig {
+  enabled: boolean;
+  start: string;
+  end: string;
+}
+
+export interface GoalCheckinSlotView extends GoalCheckinSlotConfig {
+  nextRunAt: number | null;
+  lastSlotAt: number | null;
+  lastRunAt: number | null;
+  lastStatus: 'ok' | 'quiet' | 'skipped' | 'error' | null;
+  lastReason: string | null;
+  lastEntriesCount: number;
+}
+
+export interface GoalCheckinsView {
+  proactive: boolean;
+  timezone: string;
+  inQuietHours: boolean;
+  activeGoalsCount: number;
+  slots: Record<GoalCheckinSlot, GoalCheckinSlotView>;
+  quietHours: GoalQuietHoursConfig;
+}
+
+export interface UpdateGoalCheckinsInput {
+  proactive?: boolean;
+  slots?: Partial<Record<GoalCheckinSlot, { enabled?: boolean; time?: string }>>;
+  quietHours?: { enabled?: boolean; start?: string; end?: string };
+}
+
+export interface GoalCheckinItemResult {
+  goalId: string;
+  goalTitle: string;
+  briefing: string;
+  suggestedNextActions: string[];
+  addedNextActions: string[];
+  activityId?: string;
+}
+
+export interface GoalCheckinRunResult {
+  preview: boolean;
+  ran: boolean;
+  slot: GoalCheckinSlot;
+  proactive: boolean;
+  inQuietHours: boolean;
+  quiet: boolean;
+  skippedReason: string | null;
+  evaluatedGoals: number;
+  suppressedCount: number;
+  items: GoalCheckinItemResult[];
+  entriesCreated: GoalActivity[];
+  at: number;
+}
+
+export interface GoalCheckinPreviewInput {
+  slot?: GoalCheckinSlot;
+  goalId?: string;
+}
+
+export interface GoalCheckinRunInput {
+  slot?: GoalCheckinSlot;
+  goalId?: string;
+  force?: boolean;
+}
+
+/** Opt-in anonymous telemetry (GET/PUT /api/telemetry*, docs/PRIVACY.md). */
+export type TelemetryPlatform = 'linux' | 'darwin' | 'win32' | 'other';
+export type TelemetryArch = 'x64' | 'arm64' | 'ia32' | 'other';
+
+export interface TelemetryOsInfo {
+  platform: TelemetryPlatform;
+  arch: TelemetryArch;
+}
+
+export type TelemetryEvent =
+  | {
+      schemaVersion: 1;
+      kind: 'feature_usage';
+      bucketHour: string;
+      version: string;
+      os: TelemetryOsInfo;
+      featureCounts: Partial<Record<string, number>>;
+    }
+  | {
+      schemaVersion: 1;
+      kind: 'crash';
+      bucketHour: string;
+      version: string;
+      os: TelemetryOsInfo;
+      crashClass: string;
+    };
+
+export interface TelemetryStatus {
+  enabled: boolean;
+  doNotTrack: boolean;
+  effectiveEnabled: boolean;
+  endpointConfigured: boolean;
+  endpoint: string | null;
+  queuedCount: number;
+  maxQueueSize: number;
+  lastSentAt: number | null;
+  lastError: string | null;
+  version: string;
+  os: TelemetryOsInfo;
+  schemaVersion: 1;
+}
+
+export interface TelemetryQueueSnapshot {
+  events: TelemetryEvent[];
+  count: number;
+  maxQueueSize: number;
+}
+
+export type TelemetrySkipReason = 'do_not_track' | 'disabled' | 'no_endpoint' | 'empty';
+
+export interface TelemetrySnapshotResult {
+  queued: boolean;
+  reason?: 'do_not_track' | 'disabled';
+  event?: TelemetryEvent;
+  status: TelemetryStatus;
+}
+
+export interface TelemetryFlushResult {
+  ok: boolean;
+  sent: number;
+  remaining: number;
+  skippedReason?: TelemetrySkipReason;
+  error?: string;
+  status: TelemetryStatus;
+}
+
+export interface TelemetryClearResult {
+  cleared: number;
+  status: TelemetryStatus;
 }
 
 export interface CreateGoalActivityInput {

@@ -1,5 +1,5 @@
 import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemoryBudget, MemorySettings, MemorySettingsPatch, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, UpkeepJournalEntry, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, ChannelRoute, ChannelRouteInput, ChannelRoutePatch, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, RepositoryOptions, RepositoryReview, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, CompactResult, SidebarInput, SidebarState, McpServerView, SharedTableColumn, SharedTableSummary, SharedTableRow, SharedTableRowsPage } from './types.js';
-import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups, RunTrace, RunsResponse, ServerUpdateStatus, VaultSummary, VaultCredentialView, VaultGrantView, VaultAuditEntry, VaultScopeKind, VaultAuditAction, EvalCaseView, EvalRunSummary, EvalRunDetail, Goal, GoalActivity, GoalStatus, GoalsListResponse, GoalDetailResponse, GoalActivityListResponse, CreateGoalInput, UpdateGoalInput, CreateGoalActivityInput, ConnectorCatalogResponse, ConnectorPreset, ConnectorPresetResponse, ConnectorRisk, ConnectorTransport } from './types.js';
+import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups, RunTrace, RunsResponse, ServerUpdateStatus, VaultSummary, VaultCredentialView, VaultGrantView, VaultAuditEntry, VaultScopeKind, VaultAuditAction, EvalCaseView, EvalRunSummary, EvalRunDetail, Goal, GoalActivity, GoalStatus, GoalsListResponse, GoalDetailResponse, GoalActivityListResponse, CreateGoalInput, UpdateGoalInput, CreateGoalActivityInput, GoalCheckinSlot, GoalCheckinsView, UpdateGoalCheckinsInput, GoalCheckinPreviewInput, GoalCheckinRunInput, GoalCheckinRunResult, TelemetryStatus, TelemetryQueueSnapshot, TelemetryClearResult, TelemetrySnapshotResult, TelemetryFlushResult, ConnectorCatalogResponse, ConnectorPreset, ConnectorPresetResponse, ConnectorRisk, ConnectorTransport } from './types.js';
 import type { RepositoryDelivery } from './repository-delivery.js';
 
 /**
@@ -715,6 +715,96 @@ export class Api {
     return this.post<GoalActivity>(`/api/goals/${enc(id)}/activity`, body);
   }
 
+  // ---- goal check-ins (null when endpoint is absent or unavailable, including Slice-1 404 not_found) ----
+  async goalCheckins(): Promise<GoalCheckinsView | null> {
+    try {
+      const raw = await this.get<unknown>('/api/goals/checkins');
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+      const obj = raw as Record<string, unknown>;
+      if (!obj.slots || typeof obj.slots !== 'object' || Array.isArray(obj.slots)) return null;
+      if (!obj.quietHours || typeof obj.quietHours !== 'object' || Array.isArray(obj.quietHours)) return null;
+      return raw as GoalCheckinsView;
+    } catch (e) {
+      if (isAbsentEndpoint(e, true)) return null;
+      throw e;
+    }
+  }
+
+  putGoalCheckins(input: UpdateGoalCheckinsInput): Promise<GoalCheckinsView> {
+    const body: UpdateGoalCheckinsInput = {};
+    if (input.proactive !== undefined) body.proactive = input.proactive;
+    if (input.slots !== undefined) {
+      const slots: NonNullable<UpdateGoalCheckinsInput['slots']> = {};
+      for (const slot of ['morning', 'afternoon', 'evening'] as GoalCheckinSlot[]) {
+        const s = input.slots[slot];
+        if (!s) continue;
+        const entry: { enabled?: boolean; time?: string } = {};
+        if (s.enabled !== undefined) entry.enabled = s.enabled;
+        if (s.time !== undefined) entry.time = s.time;
+        if (Object.keys(entry).length > 0) slots[slot] = entry;
+      }
+      if (Object.keys(slots).length > 0) body.slots = slots;
+    }
+    if (input.quietHours !== undefined) {
+      const q: NonNullable<UpdateGoalCheckinsInput['quietHours']> = {};
+      if (input.quietHours.enabled !== undefined) q.enabled = input.quietHours.enabled;
+      if (input.quietHours.start !== undefined) q.start = input.quietHours.start;
+      if (input.quietHours.end !== undefined) q.end = input.quietHours.end;
+      if (Object.keys(q).length > 0) body.quietHours = q;
+    }
+    return this.put<GoalCheckinsView>('/api/goals/checkins', body);
+  }
+
+  previewGoalCheckins(input: GoalCheckinPreviewInput = {}): Promise<GoalCheckinRunResult> {
+    const body: GoalCheckinPreviewInput = {};
+    if (input.slot !== undefined) body.slot = input.slot;
+    if (input.goalId !== undefined) body.goalId = input.goalId;
+    return this.req<GoalCheckinRunResult>('POST', '/api/goals/checkins/preview', body, { timeoutMs: 60_000 });
+  }
+
+  runGoalCheckins(input: GoalCheckinRunInput = {}): Promise<GoalCheckinRunResult> {
+    const body: GoalCheckinRunInput = {};
+    if (input.slot !== undefined) body.slot = input.slot;
+    if (input.goalId !== undefined) body.goalId = input.goalId;
+    if (input.force !== undefined) body.force = input.force;
+    return this.req<GoalCheckinRunResult>('POST', '/api/goals/checkins/run', body, { timeoutMs: 60_000 });
+  }
+
+  // ---- opt-in telemetry (null when endpoint is absent or unavailable) ----
+  async telemetry(): Promise<TelemetryStatus | null> {
+    try {
+      return await this.get<TelemetryStatus>('/api/telemetry');
+    } catch (e) {
+      if (isAbsentEndpoint(e, true)) return null;
+      throw e;
+    }
+  }
+
+  putTelemetrySettings(enabled: boolean): Promise<TelemetryStatus> {
+    return this.put<TelemetryStatus>('/api/telemetry/settings', { enabled });
+  }
+
+  async telemetryQueue(): Promise<TelemetryQueueSnapshot | null> {
+    try {
+      return await this.get<TelemetryQueueSnapshot>('/api/telemetry/queue');
+    } catch (e) {
+      if (isAbsentEndpoint(e, true)) return null;
+      throw e;
+    }
+  }
+
+  clearTelemetryQueue(): Promise<TelemetryClearResult> {
+    return this.del<TelemetryClearResult>('/api/telemetry/queue');
+  }
+
+  recordTelemetrySnapshot(): Promise<TelemetrySnapshotResult> {
+    return this.post<TelemetrySnapshotResult>('/api/telemetry/snapshot', {});
+  }
+
+  flushTelemetry(): Promise<TelemetryFlushResult> {
+    return this.post<TelemetryFlushResult>('/api/telemetry/flush', {});
+  }
+
   // ---- connector catalog (null when endpoint is absent or unavailable) ----
   async connectorCatalog(o: { transport?: ConnectorTransport; risk?: ConnectorRisk } = {}): Promise<ConnectorCatalogResponse | null> {
     const qs = new URLSearchParams();
@@ -747,7 +837,7 @@ export class Api {
 function isAbsentEndpoint(e: unknown, allowNotFound = true): boolean {
   if (!(e instanceof ApiError)) return false;
   if (e.status === 405) return true;
-  if (e.status === 503 && (e.code === 'unavailable' || e.code === 'http_503')) return true;
+  if (e.status === 503 && (e.code === 'unavailable' || e.code === 'telemetry_unavailable' || e.code === 'http_503')) return true;
   if (e.status === 404) return allowNotFound ? true : e.code !== 'not_found';
   return false;
 }
