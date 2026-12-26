@@ -1,5 +1,5 @@
 import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemoryBudget, MemorySettings, MemorySettingsPatch, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, UpkeepJournalEntry, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, RepositoryOptions, RepositoryReview, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, CompactResult, SidebarInput, SidebarState, McpServerView, SharedTableColumn, SharedTableSummary, SharedTableRow, SharedTableRowsPage } from './types.js';
-import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups, RunTrace, RunsResponse, ServerUpdateStatus, VaultSummary, VaultCredentialView, VaultGrantView, VaultAuditEntry, VaultScopeKind, VaultAuditAction, EvalCaseView, EvalRunSummary, EvalRunDetail } from './types.js';
+import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups, RunTrace, RunsResponse, ServerUpdateStatus, VaultSummary, VaultCredentialView, VaultGrantView, VaultAuditEntry, VaultScopeKind, VaultAuditAction, EvalCaseView, EvalRunSummary, EvalRunDetail, Goal, GoalActivity, GoalStatus, GoalsListResponse, GoalDetailResponse, GoalActivityListResponse, CreateGoalInput, UpdateGoalInput, CreateGoalActivityInput } from './types.js';
 import type { RepositoryDelivery } from './repository-delivery.js';
 
 /**
@@ -610,6 +610,89 @@ export class Api {
       throw e;
     }
   }
+
+  // ---- durable goals (null when endpoint is absent or unavailable) ----
+  async goals(o: { status?: GoalStatus; agentId?: string; q?: string; limit?: number; offset?: number } = {}): Promise<GoalsListResponse | null> {
+    const qs = new URLSearchParams();
+    if (o.status !== undefined) qs.set('status', o.status);
+    if (o.agentId !== undefined) qs.set('agentId', o.agentId);
+    if (o.q !== undefined) qs.set('q', o.q);
+    if (o.limit !== undefined) qs.set('limit', String(o.limit));
+    if (o.offset !== undefined) qs.set('offset', String(o.offset));
+    const suffix = qs.size ? `?${qs}` : '';
+    try {
+      const raw = await this.get<GoalsListResponse | Goal[]>(`/api/goals${suffix}`);
+      if (Array.isArray(raw)) {
+        return { goals: raw, total: raw.length, limit: o.limit ?? 50, offset: o.offset ?? 0, proactive: false };
+      }
+      return raw;
+    } catch (e) {
+      if (isAbsentEndpoint(e, true)) return null;
+      throw e;
+    }
+  }
+
+  async goal(id: string): Promise<GoalDetailResponse | null> {
+    try {
+      return await this.get<GoalDetailResponse>(`/api/goals/${enc(id)}`);
+    } catch (e) {
+      if (isAbsentEndpoint(e, false)) return null;
+      throw e;
+    }
+  }
+
+  createGoal(input: CreateGoalInput): Promise<Goal> {
+    const body: CreateGoalInput = { title: input.title };
+    if (input.objective !== undefined) body.objective = input.objective;
+    if (input.status !== undefined) body.status = input.status;
+    if (input.progressNotes !== undefined) body.progressNotes = input.progressNotes;
+    if (input.nextActions !== undefined) body.nextActions = input.nextActions;
+    if (input.agentId !== undefined) body.agentId = input.agentId;
+    return this.post<Goal>('/api/goals', body);
+  }
+
+  updateGoal(id: string, patch: UpdateGoalInput): Promise<Goal> {
+    const body: UpdateGoalInput = {};
+    if (patch.title !== undefined) body.title = patch.title;
+    if (patch.objective !== undefined) body.objective = patch.objective;
+    if (patch.status !== undefined) body.status = patch.status;
+    if (patch.progressNotes !== undefined) body.progressNotes = patch.progressNotes;
+    if (patch.nextActions !== undefined) body.nextActions = patch.nextActions;
+    if (patch.agentId !== undefined) body.agentId = patch.agentId;
+    return this.patch<Goal>(`/api/goals/${enc(id)}`, body);
+  }
+
+  deleteGoal(id: string): Promise<{ ok: true; id: string }> {
+    return this.del<{ ok: true; id: string }>(`/api/goals/${enc(id)}`);
+  }
+
+  async goalActivity(id: string, o: { limit?: number; offset?: number } = {}): Promise<GoalActivityListResponse | null> {
+    const qs = new URLSearchParams();
+    if (o.limit !== undefined) qs.set('limit', String(o.limit));
+    if (o.offset !== undefined) qs.set('offset', String(o.offset));
+    const suffix = qs.size ? `?${qs}` : '';
+    try {
+      return await this.get<GoalActivityListResponse>(`/api/goals/${enc(id)}/activity${suffix}`);
+    } catch (e) {
+      if (isAbsentEndpoint(e, false)) return null;
+      throw e;
+    }
+  }
+
+  addGoalActivity(id: string, input: CreateGoalActivityInput): Promise<GoalActivity> {
+    const body: CreateGoalActivityInput = { summary: input.summary };
+    if (input.kind !== undefined) body.kind = input.kind;
+    if (input.actor !== undefined) body.actor = input.actor;
+    return this.post<GoalActivity>(`/api/goals/${enc(id)}/activity`, body);
+  }
+}
+
+function isAbsentEndpoint(e: unknown, allowNotFound = true): boolean {
+  if (!(e instanceof ApiError)) return false;
+  if (e.status === 405) return true;
+  if (e.status === 503 && (e.code === 'unavailable' || e.code === 'http_503')) return true;
+  if (e.status === 404) return allowNotFound ? true : e.code !== 'not_found';
+  return false;
 }
 
 const enc = encodeURIComponent;

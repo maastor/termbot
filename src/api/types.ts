@@ -269,6 +269,7 @@ export type AppEvent =
   | { type: 'repositories_changed' }
   | { type: 'checkin'; agentId: string; text: string; at: number }
   | { type: 'checkins_changed'; checkins?: CheckinView }
+  | { type: 'goals_changed'; goalId?: string }
   | { type: 'update_status'; status: ServerUpdateStatus };
 
 export type ServerInstallMethod = 'desktop' | 'release' | 'git' | 'docker' | 'other';
@@ -784,4 +785,75 @@ export interface EvalRunSummary {
 
 export interface EvalRunDetail extends EvalRunSummary {
   results: EvalRunResultView[];
+}
+
+/** Durable goals and activity log (GET/POST /api/goals, /api/goals/:id, /api/goals/:id/activity). */
+export type GoalStatus = 'active' | 'paused' | 'done';
+export type GoalActivityKind = 'note' | 'progress' | 'status' | 'action';
+
+export interface Goal {
+  id: string;
+  title: string;
+  objective: string;
+  status: GoalStatus;
+  progressNotes: string;
+  nextActions: string[];
+  agentId: string | null;
+  activityCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface GoalActivity {
+  id: string;
+  goalId: string;
+  kind: GoalActivityKind;
+  summary: string;
+  actor: string;
+  createdAt: number;
+}
+
+export interface GoalsListResponse {
+  goals: Goal[];
+  total: number;
+  limit: number;
+  offset: number;
+  proactive: boolean;
+}
+
+export interface GoalDetailResponse extends Goal {
+  activity: GoalActivity[];
+  proactive: boolean;
+}
+
+export interface GoalActivityListResponse {
+  goalId: string;
+  activity: GoalActivity[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface CreateGoalInput {
+  title: string;
+  objective?: string;
+  status?: GoalStatus;
+  progressNotes?: string;
+  nextActions?: string[];
+  agentId?: string | null;
+}
+
+export interface UpdateGoalInput {
+  title?: string;
+  objective?: string;
+  status?: GoalStatus;
+  progressNotes?: string;
+  nextActions?: string[];
+  agentId?: string | null;
+}
+
+export interface CreateGoalActivityInput {
+  summary: string;
+  kind?: GoalActivityKind;
+  actor?: string;
 }
