@@ -12,6 +12,7 @@ import { Logger } from './log.js';
 import { migrateLegacyDirs, paths } from './paths.js';
 import type { Model } from './state/model.js';
 import { detectCaps, type Caps } from './term/caps.js';
+import { formatProviderDefault } from './state/apikeys.js';
 import { VERSION } from './version.js';
 import { bundledInstalled, rootDir, serverPaths, start as startServer, status as serverStatus, stop as stopServer, tail } from './server.js';
 import { isChannel, UpdateError, type Channel } from './update/core.js';
@@ -270,7 +271,13 @@ export async function doctor(p: Parsed, out: (s: string) => void = (s) => proces
         const apiLabel = compat.kind === 'compatible' ? `api v${compat.apiVersion}` : compat.kind === 'legacy-compatible' ? 'legacy api' : 'incompatible';
         line(bad ? 'fail' : 'ok', 'server', `${url} · Maestro ${h.version} (${apiLabel}, schema ${h.schemaVersion}) · up ${h.uptimeSec}s`, bad ? compat.reason : undefined);
         const prov = h.checks?.provider;
-        line(prov === 'ok' ? 'ok' : 'warn', 'provider', `${h.provider}${h.model ? ` · ${h.model}` : ''}${prov !== 'ok' ? ' (not ready: pick a coding-agent CLI or add an API key in 8 Settings)' : ''}`);
+        const provLabel = formatProviderDefault(h.provider, h.model);
+        const provMsg = prov === 'ok'
+          ? provLabel
+          : h.provider === 'mock'
+            ? 'mock (offline demo: pick a coding-agent CLI or add an API key in 8 Settings)'
+            : `${provLabel} (not ready: pick a coding-agent CLI or add an API key in 8 Settings)`;
+        line(prov === 'ok' ? 'ok' : 'warn', 'provider', provMsg);
         const agents = await api.agents();
         const ap = await api.approvals();
         line('ok', 'data', `${agents.length} bots, ${ap.length} pending approvals`);

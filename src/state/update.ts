@@ -685,6 +685,7 @@ export function onboard(m: Model, ctx: Ctx) {
             saving = false;
             return toast(m, 'Maestro did not confirm the provider. Retry or decide later.', 'error');
           }
+          if (m.conn.health && saved?.provider) m.conn.health = { ...m.conn.health, provider: saved.provider, model: saved.model ?? '' };
           if (m.overlays.at(-1) === picker) m.overlays.pop();
           done();
           const label = items.find((i) => i.value === v)?.label ?? v;
@@ -1746,7 +1747,7 @@ function pickModel(m: Model, a: Agent, ctx: Ctx) {
       const name = isCli ? `CLI · ${p.label ?? p.id}` : String(p.label ?? p.id);
       const models = ((p.models ?? (p as { staticModels?: string[] }).staticModels ?? []) as string[]).slice(0, 40);
       if (isCli && !models.length) items.push({ label: `${name} · its default model`, value: `${p.id}\u0001`, hint: p.id === r.provider ? 'current' : '', disabled: usable ? undefined : why });
-      for (const mod of models) items.push({ label: `${name} · ${mod}`, value: `${p.id}\u0001${mod}`, hint: mod === r.model && p.id === r.provider ? 'current' : '', disabled: usable ? undefined : why });
+      for (const mod of models) items.push({ label: (p.kind === 'mock' || p.id === 'mock') && mod === p.id ? name : `${name} · ${mod}`, value: `${p.id}\u0001${mod}`, hint: mod === r.model && p.id === r.provider ? 'current' : '', disabled: usable ? undefined : why });
     }
     items.push({ label: 'Type a model name…', value: '\u0000custom' });
     const missing = ordered.filter((p) => p.kind === 'cli' && cliById.get(p.id)?.installed === false).map((p) => cliById.get(p.id)?.install).filter(Boolean);

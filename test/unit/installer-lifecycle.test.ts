@@ -210,6 +210,33 @@ describe('client-only diagnostics', () => {
       else expect(output).toContain(mode === 'empty' ? 'identity no (no templates)' : 'identity yes');
     } finally { fetched.mockRestore(); }
   });
+
+  it('reports fresh-install mock provider honestly without redundant mock · mock', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-doctor-mock-'));
+    dirs.push(root);
+    const env = { TERMBOT_ROOT: root, TERMBOT_HOME: root };
+    fs.writeFileSync(path.join(root, 'install.json'), JSON.stringify({ kind: 'binary', version: '0.4.0', noServer: true }));
+    const fetched = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const route = new URL(String(input)).pathname;
+      if (route === '/api/health') {
+        return Response.json({
+          ok: true, version: '0.4.0', schemaVersion: 1, apiVersion: 1, uptimeSec: 5,
+          provider: 'mock', model: 'mock', checks: { provider: 'warn' },
+        });
+      }
+      if (route === '/api/events') return new Response('event: hello\n\n');
+      return Response.json([]);
+    });
+    try {
+      const parsed = parse(['doctor', '--server', 'http://example.test'], env);
+      const lines: string[] = [];
+      const code = await doctor(parsed, (line) => lines.push(line), env);
+      const output = lines.join('\n');
+      expect(code, output).toBe(0);
+      expect(output).toContain('mock (offline demo: pick a coding-agent CLI or add an API key in 8 Settings)');
+      expect(output).not.toContain('mock · mock');
+    } finally { fetched.mockRestore(); }
+  });
 });
 
 const ps = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';

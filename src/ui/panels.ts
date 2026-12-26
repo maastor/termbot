@@ -5,7 +5,7 @@ import type { MemoryBudget } from '../api/types.js';
 import type { Model } from '../state/model.js';
 import type { Theme } from './theme.js';
 import { isChatRunning, routineChatLabel, sideChatsForAgent } from '../state/chats.js';
-import { cliStatusText, isCliSignedOut, SETTINGS_SCREENS } from '../state/apikeys.js';
+import { cliStatusText, formatProviderDefault, isCliSignedOut, SETTINGS_SCREENS } from '../state/apikeys.js';
 import { displayModel, modelSourceLabel, sourceLabel, tokens } from '../state/runsettings.js';
 import { updateSettings } from '../update/policy.js';
 import { ago, bytes, shortWhen } from './format.js';
@@ -165,7 +165,7 @@ export function panelItems(m: Model, w = 60): PanelItem[] {
         } else {
           const modSrc = modelSourceLabel(r);
           const shownModel = displayModel(r);
-          const modVal = [r.provider && r.provider !== shownModel ? r.provider : '', shownModel || (r.provider ? '' : '—')].filter(Boolean).join(' · ') || '—';
+          const modVal = formatProviderDefault(r.provider, shownModel);
           rows.push({
             key: ':bot-model',
             immediateClick: true,
@@ -227,25 +227,31 @@ export function panelItems(m: Model, w = 60): PanelItem[] {
         const cliById = new Map((m.panels.clis ?? []).map((c) => [c.id, c]));
         for (const x of p.providers) {
           const isDefault = p.default.provider === x.id;
+          const isMock = x.kind === 'mock' || x.id === 'mock';
           const cli = cliById.get(x.id);
-          const ready = cli ? !!cli.installed && !isCliSignedOut(cli) : !x.needsKey || x.keySet;
+          const ready = cli ? !!cli.installed && !isCliSignedOut(cli) : !isMock && (!x.needsKey || x.keySet);
           const status = cli
             ? cliStatusText(cli)
-            : ready
-              ? (x.needsKey ? `key ${x.keyHint ?? 'set'}${x.keySource === 'env' ? ' (env)' : ''}` : 'no key needed')
-              : 'no key';
+            : isMock
+              ? 'offline demo'
+              : ready
+                ? (x.needsKey ? `key ${x.keyHint ?? 'set'}${x.keySource === 'env' ? ' (env)' : ''}` : 'no key needed')
+                : 'no key';
           const hint = cli
             ? (!cli.installed && cli.install ? `  (${cli.install})` : isCliSignedOut(cli) && cli.login ? `  (${cli.login})` : '')
             : x.needsKey
               ? (x.keySet && x.keySource !== 'env' ? '  (K update · x clear)' : x.keySet ? '  (K override)' : '  (K set key)')
               : '';
+          const defaultText = isMock || p.default.model === x.id
+            ? '  default'
+            : `  default · ${p.default.model || 'default model'}`;
           rows.push({
             key: x.id,
             cols: [
               { text: isDefault ? (a ? '* ' : '★ ') : '  ', style: { fg: C(t.star) } },
               { text: x.label, style: { fg: C(t.strong), bold: isDefault } },
               { text: `  ${status}`, style: { fg: C(ready ? t.ok : t.warn) } },
-              ...(isDefault ? [{ text: `  default · ${p.default.model || 'default model'}`, style: dim }] : []),
+              ...(isDefault ? [{ text: defaultText, style: dim }] : []),
               ...(hint ? [{ text: hint, style: { fg: C(t.faint) } }] : []),
             ],
             detail: '',
@@ -460,10 +466,10 @@ export function drawPanel(f: Frame, m: Model, r: Rect, headerH: number) {
     const s = m.panels.settings;
     if (bottom - y <= 15) {
       // Compact 2-line summary for 80x24 so the settings list keeps ample room with zero clipping.
-      f.line(x, y++, clipLine([{ text: 'Default ', style: { fg: C(t.dim) } }, { text: `${s.provider}${s.model ? ` · ${s.model}` : ''}`, style: { fg: C(t.fg) } }, { text: '   Server ', style: { fg: C(t.dim) } }, { text: `${m.conn.url} v${m.conn.health?.version ?? '?'}`, style: { fg: C(t.fg) } }], w), w);
+      f.line(x, y++, clipLine([{ text: 'Default ', style: { fg: C(t.dim) } }, { text: formatProviderDefault(s.provider, s.model), style: { fg: C(t.fg) } }, { text: '   Server ', style: { fg: C(t.dim) } }, { text: `${m.conn.url} v${m.conn.health?.version ?? '?'}`, style: { fg: C(t.fg) } }], w), w);
       f.line(x, y++, clipLine([{ text: 'Shell ', style: { fg: C(t.dim) } }, { text: s.shellApproval, style: { fg: C(t.fg) } }, { text: '  TZ ', style: { fg: C(t.dim) } }, { text: s.timezone, style: { fg: C(t.fg) } }, { text: '  Steps ', style: { fg: C(t.dim) } }, { text: String(s.maxSteps), style: { fg: C(t.fg) } }], w), w);
     } else {
-      const facts: [string, string][] = [['Default', `${s.provider}${s.model ? ` · ${s.model}` : ''}`], ['Shell approval', s.shellApproval], ['Timezone', s.timezone], ['Max steps', String(s.maxSteps)], ['Workspace', s.workspaceDir], ['Server', `${m.conn.url}  v${m.conn.health?.version ?? '?'}`]];
+      const facts: [string, string][] = [['Default', formatProviderDefault(s.provider, s.model)], ['Shell approval', s.shellApproval], ['Timezone', s.timezone], ['Max steps', String(s.maxSteps)], ['Workspace', s.workspaceDir], ['Server', `${m.conn.url}  v${m.conn.health?.version ?? '?'}`]];
       for (const [k, v] of facts) { f.line(x, y++, [{ text: k.padEnd(16), style: { fg: C(t.dim) } }, { text: v, style: { fg: C(t.fg) } }], w); }
     }
     y++;
