@@ -73,16 +73,16 @@ run('e2e (real Maestro): contract', () => {
     const t = await launch({ serverEnv: { LLM_PROVIDER: 'mock' } });
     try {
       const [bot] = await t.api<{ id: string }[]>('GET', '/api/agents');
-      await t.pty.waitFor('Grok');
+      await t.pty.waitFor('Chief');
       await t.pty.keys(KEYS.enter);
-      await t.pty.waitFor('Message Grok');
+      await t.pty.waitFor('Message Chief');
       await t.pty.waitFor('approvals: Balanced');
       for (const [shellApproval, label] of [['always', 'Ask for everything'], ['risky', 'Balanced']]) {
         await t.api('PUT', '/api/settings', { shellApproval });
         const policy = await t.api<{ effective: { label: string } }>('GET', `/api/approvals/policy?agentId=${bot.id}`);
         expect(policy.effective.label).toContain(label);
         await t.pty.waitFor(`approvals: ${label}`, 4000);
-        expect(t.pty.screen()).toContain('Message Grok');
+        expect(t.pty.screen()).toContain('Message Chief');
       }
     } finally { await t.done(); }
   });

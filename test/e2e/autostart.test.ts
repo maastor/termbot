@@ -130,7 +130,7 @@ suite('first run: auto-start and provider onboarding', () => {
     // second launch: found the running server, connects, no onboarding, no starting screen
     const q = new Pty({ env: { ...env, TERMBOT_SERVER_PORT: String(port) } });
     try {
-      await q.waitFor(/Pick a bot to start chatting|Grok/, 30_000);
+      await q.waitFor(/Pick a bot to start chatting|Chief/, 30_000);
       await sleep(600);
       expect(q.screen()).not.toContain('pick a brain');
       expect(q.raw).not.toContain('Starting Maestro');

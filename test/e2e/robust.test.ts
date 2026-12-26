@@ -27,7 +27,7 @@ run('e2e: connection', () => {
       try {
         await p.keys('r');
         await p.waitFor('termBot', 15_000);
-        await p.waitFor(/Grok/);
+        await p.waitFor(/Chief/);
       } finally { await srv.stop(); srv.cleanup(); }
     } finally { await p.kill(); }
   });
@@ -67,7 +67,7 @@ run('e2e: connection', () => {
       await p.type(srv.url);
       await p.keys(KEYS.enter);
       await p.waitFor('termBot', 15_000);
-      await p.waitFor(/Grok/);
+      await p.waitFor(/Chief/);
       expect(JSON.parse(fs.readFileSync(path.join(h, 'config.json'), 'utf8')).server).toBe(srv.url);
     } finally { await p.kill(); await srv.stop(); srv.cleanup(); }
   });
