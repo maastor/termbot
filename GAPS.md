@@ -48,7 +48,7 @@ What termBot doesn't do yet, or does differently from the web UI. Each has a rea
 - **Setup and peer controls.** `^k` → **Run setup again** clears a completed or skipped decision
   after confirmation. Finishing replaces the setup section of shared `USER.md`. It does not rerun
   provider selection or remove old routines. A new brief time adds a routine. Check `3` Routines
-  after a timeout. **Global messaging limits** changes one numeric limit at a time, not auto-approval.
+  after a timeout. **Global messaging limits** changes one numeric limit or the agent-run auto-approval toggle at a time.
   **Bot messaging settings** controls one bot's senders and chat readers. Maestro returns up to 200
   connection records, including decided requests. A simultaneous edit in another client can still
   race the check before a setup or messaging write.

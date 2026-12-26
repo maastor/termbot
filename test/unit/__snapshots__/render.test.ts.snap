@@ -210,11 +210,11 @@ exports[`render snapshots > command palette 1`] = `
 │                       │  Go to Routines                                                   4  │                       │
 │                       │  Remember something                                                  │                       │
 │                       │  MCP servers (add, edit, test, tool modes)                           │                       │
+│                       │  Server updates (Maestro version, channel, check)                    │                       │
 │                       │  Run setup again (Maestro server)                                    │                       │
 │                       │  Computers (sandboxed machines)                                      │                       │
 │                       │                                                                      │                       │
 │                       ╰───────────────────────────────────────── ↑↓ · enter run · esc close ─╯                       │
-│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │

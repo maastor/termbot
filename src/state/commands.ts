@@ -89,6 +89,7 @@ export function commands(m: Model): Command[] {
   add('notify', 'Notifications: cycle off / bell / osc / all');
   add('update-auto', 'Auto-update mode: cycle apply / notify / off');
   add('update-channel', 'Update channel: switch stable / latest');
+  add('server-updates', 'Server updates (Maestro version, channel, check)');
   add('reconnect', 'Reconnect now');
   add('help', 'Keyboard shortcuts', '?');
   add('quit', 'Quit', '^c ^c');
