@@ -1,6 +1,6 @@
 import { ApiError } from '../api/client.js';
 import { inspectOperator, listOperator, submitSideQuestion, submitTaskAction, type ActionReceipt, type OperatorDetail, type OperatorItem, type TaskAction } from '../api/operator.js';
-import { sanitize, sanitizeInline, truncate } from '../term/width.js';
+import { sanitize, sanitizeInline, truncate, width } from '../term/width.js';
 import { dur } from '../ui/format.js';
 import { adminOverlay, openAdmin } from './admin.js';
 import { advertisesFeature, loadAgentChats, openChatTasksOverlay, switchChat } from './chats.js';
@@ -26,15 +26,28 @@ export function operatorAvailable(m: Model) {
   return advertisesFeature(m.conn.health, 'operator-workspace');
 }
 
+function padRight(s: string, w: number): string {
+  const t = truncate(s, w);
+  return t + ' '.repeat(Math.max(0, w - width(t)));
+}
+
 function rowFor(item: OperatorItem, now: number): AdminRow {
   const { lane, task, status } = item;
   const age = dur(Math.max(0, Math.floor((now - item.at) / 1000)));
   const state = item.kind === 'turn' ? status : lane === 'needs' ? `!${item.kind}` : lane === 'waiting' ? 'wait' : lane === 'review' ? 'review' : status;
-  const chat = item.chatId === 'main' ? 'Main' : `${truncate(item.context, 9)}:${(item.chatId ?? item.roomId ?? item.threadId).slice(-4)}`;
-  const label = `${state} ${truncate(item.agentName, 10)}/${chat}${task ? ` #${task.number}` : ''} ${age} ${item.id.slice(-5)}`;
+  const stateCol = width(state) >= 9 ? state : ' '.repeat(9 - width(state)) + state;
+  const chat = item.chatId === 'main' ? 'Main' : truncate(item.context || 'Chat', task ? 7 : 10);
+  const where = `${truncate(item.agentName, 9)}/${chat}${task ? ` #${task.number}` : ''}`;
+  const label = `${stateCol} ${padRight(where, 20)}`;
+  const summary = item.kind === 'message'
+    ? item.text
+    : [item.title, item.text].map((s) => s?.trim()).filter(Boolean).join(' · ');
   return {
-    id: item.key, label: sanitizeInline(label), data: item,
-    detail: sanitizeInline(`${item.archived ? '[archived] ' : ''}${item.kind === 'message' ? '' : `${item.title} `}${item.text}`),
+    id: item.key,
+    label: sanitizeInline(label),
+    detail: sanitizeInline(`${item.archived ? '[archived] ' : ''}${summary}`),
+    right: sanitizeInline(`${age} · ${item.id.slice(-5)}`),
+    data: item,
     tone: lane === 'needs' || lane === 'waiting' ? 'warn' : lane === 'review' ? 'ok' : lane === 'stopped' ? 'err' : undefined,
   };
 }
