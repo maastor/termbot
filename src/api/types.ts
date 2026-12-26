@@ -268,7 +268,28 @@ export type AppEvent =
   | { type: 'compaction.status'; threadId: string; agentId: string; compacting: boolean; compactedTurns?: number; compactionCount: number; lastCompactedAt: number | null; method?: string }
   | { type: 'repositories_changed' }
   | { type: 'checkin'; agentId: string; text: string; at: number }
-  | { type: 'checkins_changed'; checkins?: CheckinView };
+  | { type: 'checkins_changed'; checkins?: CheckinView }
+  | { type: 'update_status'; status: ServerUpdateStatus };
+
+export type ServerInstallMethod = 'desktop' | 'release' | 'git' | 'docker' | 'other';
+export interface ServerUpdateStatus {
+  running: string;
+  installed: string;
+  restartRequired: boolean;
+  method: ServerInstallMethod | (string & {});
+  channel: 'stable' | 'latest';
+  autoCheck: boolean;
+  locked: { channel: boolean; autoCheck: boolean };
+  latest: string | null;
+  available: boolean;
+  behind?: number;
+  branch?: string | null;
+  checking: boolean;
+  checkedAt: number | null;
+  error: string | null;
+  notesUrl: string | null;
+  howTo: string;
+}
 
 export interface ContextUsageSnapshot {
   threadId: string;

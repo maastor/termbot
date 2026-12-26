@@ -2,7 +2,7 @@ import { ApiError, type MessagingLimits } from '../api/client.js';
 import type { AgentConnection, MessagingPolicy, PeerAccess, PeerGroups } from '../api/types.js';
 import { loadRows, openAdmin } from './admin.js';
 import { peerDraft } from './botmsg.js';
-import { activeThread, focusedBotId, type AdminState, type Model } from './model.js';
+import { activeThread, focusedBotId, type AdminRow, type AdminState, type Model } from './model.js';
 import { whileCurrent } from './ownership.js';
 import { agentById, confirm, errText, field, form, mutate, toast, type Ctx } from './update.js';
 
@@ -242,7 +242,8 @@ const limits = [
 ] as const;
 
 function validLimits(values: MessagingLimits) {
-  return limits.every(([key, , min, max]) => Number.isInteger(values?.[key]) && values[key] >= min && values[key] <= max);
+  return limits.every(([key, , min, max]) => Number.isInteger(values?.[key]) && values[key] >= min && values[key] <= max)
+    && (values.autoApproveAgentRuns === undefined || typeof values.autoApproveAgentRuns === 'boolean');
 }
 
 function openLimits(m: Model, ctx: Ctx) {
@@ -252,30 +253,62 @@ function openLimits(m: Model, ctx: Ctx) {
     if (!validLimits(values)) throw new Error('Incomplete messaging limits. Update Maestro.');
     return values;
   };
+  const toggleAutoApprove = (m: Model, ctx: Ctx, row: AdminRow, list: AdminState) => {
+    if (m.mutations.has(list.screen)) return toast(m, 'Saving. Wait for confirmation.');
+    if (m.conn.url !== server) return toast(m, 'Server changed. Reopen the limits.');
+    const before = Boolean(row.data);
+    const next = !before;
+    const title = next ? 'Allow auto-approve for agent runs?' : 'Cap agent-triggered runs at Balanced?';
+    const body = `${server}\nAuto-approve agent-triggered runs: ${before ? 'on' : 'off'} → ${next ? 'on' : 'off'}\n${next ? 'Agent-to-agent runs will be allowed above Balanced (up to Autonomous).' : 'Agent-to-agent runs will never go above Balanced.'}`;
+    review(m, ctx, list, title, body, read, async latest => {
+      if (latest.autoApproveAgentRuns !== before) throw new Error('Setting changed. Review again.');
+      const saved = await ctx.api.putMessagingLimit('autoApproveAgentRuns', next);
+      return validLimits(saved) && saved.autoApproveAgentRuns === next;
+    });
+  };
   openAdmin(m, ctx, {
     screen: 'messaging-limits', title: 'Global messaging limits', on: ['resync'],
-    reload: (m, ctx, list) => loadRows(m, ctx, list, read(), values => ({
-      head: [`All bots on ${server}`, 'Changing a limit does not change approvals or bot permissions.'],
-      rows: limits.map(([id, label]) => ({ id, label, detail: String(values[id]), data: values[id] })),
-    })),
-    keys: [{ keys: ['enter'], label: 'enter edit', needsRow: true, run: (m, ctx, row, list) => {
-      if (m.mutations.has(list.screen)) return toast(m, 'Saving. Wait for confirmation.');
-      const [key, label, min, max] = limits.find(([key]) => key === row!.id)!;
-      const before: number = row!.data;
-      form(m, 'Global messaging limits · all bots', [field(key, label, String(before), { hint: `whole number ${min}–${max}` })], v => {
-        const dialog = m.overlays.at(-1);
-        if (dialog?.kind !== 'form') return;
-        const raw = v[key].trim(), value = Number(raw);
-        if (!/^\d+$/.test(raw) || value < min || value > max) return dialog.error = `Enter a whole number from ${min} to ${max}.`;
-        if (value === before) return dialog.error = 'No change. Esc to go back.';
-        if (m.conn.url !== server) return dialog.error = 'Server changed. Reopen the limits.';
-        review(m, ctx, list, 'Change limit for all bots?', `${server}\n${label}: ${before} → ${value}`, read, async latest => {
-          if (latest[key] !== before) throw new Error('Limit changed. Review again.');
-          const saved = await ctx.api.putMessagingLimit(key, value);
-          return validLimits(saved) && saved[key] === value;
+    reload: (m, ctx, list) => loadRows(m, ctx, list, read(), values => {
+      const rows: AdminRow[] = limits.map(([id, label]) => ({ id, label, detail: String(values[id]), data: values[id] }));
+      if (typeof values.autoApproveAgentRuns === 'boolean') {
+        rows.push({
+          id: 'autoApproveAgentRuns',
+          label: 'Auto-approve agent-triggered runs',
+          detail: values.autoApproveAgentRuns ? 'on (Autonomous allowed)' : 'off (capped at Balanced)',
+          tone: values.autoApproveAgentRuns ? 'warn' : 'dim',
+          checked: values.autoApproveAgentRuns,
+          data: values.autoApproveAgentRuns,
         });
-      }, 'review');
-    } }],
+      }
+      return {
+        head: [`All bots on ${server}`, 'Numeric limits apply globally. Auto-approve controls whether bot-to-bot runs can exceed Balanced.'],
+        rows,
+      };
+    }),
+    keys: [
+      { keys: ['enter'], label: 'enter edit/toggle', needsRow: true, run: (m, ctx, row, list) => {
+        if (row!.id === 'autoApproveAgentRuns') return toggleAutoApprove(m, ctx, row!, list);
+        if (m.mutations.has(list.screen)) return toast(m, 'Saving. Wait for confirmation.');
+        const [key, label, min, max] = limits.find(([key]) => key === row!.id)!;
+        const before: number = row!.data;
+        form(m, 'Global messaging limits · all bots', [field(key, label, String(before), { hint: `whole number ${min}–${max}` })], v => {
+          const dialog = m.overlays.at(-1);
+          if (dialog?.kind !== 'form') return;
+          const raw = v[key].trim(), value = Number(raw);
+          if (!/^\d+$/.test(raw) || value < min || value > max) return dialog.error = `Enter a whole number from ${min} to ${max}.`;
+          if (value === before) return dialog.error = 'No change. Esc to go back.';
+          if (m.conn.url !== server) return dialog.error = 'Server changed. Reopen the limits.';
+          review(m, ctx, list, 'Change limit for all bots?', `${server}\n${label}: ${before} → ${value}`, read, async latest => {
+            if (latest[key] !== before) throw new Error('Limit changed. Review again.');
+            const saved = await ctx.api.putMessagingLimit(key, value);
+            return validLimits(saved) && saved[key] === value;
+          });
+        }, 'review');
+      } },
+      { keys: ['space'], label: '', needsRow: true, run: (m, ctx, row, list) => {
+        if (row!.id === 'autoApproveAgentRuns') toggleAutoApprove(m, ctx, row!, list);
+      } },
+    ],
   });
 }
 

@@ -219,7 +219,7 @@ describe('global messaging limits', () => {
     for (const text of [s.m.conn.url, 'All bots', 'Max hops', 'per minute', 'Wait for reply', 'Mail expires', 'Mailbox size', 'per conversation']) {
       expect(s.screen()).toContain(text);
     }
-    s.press('end', 'enter');
+    s.press('end', 'up', 'enter');
     for (const v of ['1', '501', '2.5', '2e1', '']) {
       s.press('ctrl+u', ...v, 'enter');
       expect(s.screen()).toContain('2 to 500');
@@ -260,6 +260,75 @@ describe('global messaging limits', () => {
     expect(s.calls('putMessagingLimit')).toEqual([['maxHops', 3]]);
   });
 
+  it('toggles autoApproveAgentRuns via enter and space with review, cancel, and stale-write checks', async () => {
+    let actual = { ...limits };
+    const s = setup({
+      messagingLimits: () => actual,
+      putMessagingLimit: (key: string, value: number | boolean) => actual = { ...actual, [key]: value },
+    });
+    await s.open('Global messaging limits');
+    expect(s.screen()).toContain('Auto-approve agent-triggered runs');
+    expect(s.screen()).toContain('on (Autonomous allowed)');
+
+    s.press('end', 'enter');
+    expect(s.screen()).toContain('Cap agent-triggered runs at Balanced?');
+    expect(s.screen()).toContain('on → off');
+    s.press('n');
+    expect(s.calls('putMessagingLimit')).toEqual([]);
+
+    s.press('space');
+    expect(s.screen()).toContain('Cap agent-triggered runs at Balanced?');
+    s.press('y');
+    await s.flush();
+    expect(s.calls('putMessagingLimit')).toEqual([['autoApproveAgentRuns', false]]);
+    expect(s.screen()).toContain('off (capped at Balanced)');
+
+    s.press('space');
+    expect(s.screen()).toContain('Allow auto-approve for agent runs?');
+    expect(s.screen()).toContain('off → on');
+    actual = { ...actual, autoApproveAgentRuns: true };
+    s.press('y');
+    await s.flush();
+    expect(s.screen()).toContain('Setting changed');
+    expect(s.calls('putMessagingLimit')).toHaveLength(1);
+    expect(s.screen()).toContain('on (Autonomous allowed)');
+
+    s.press('enter', 'y');
+    await s.flush();
+    expect(s.calls('putMessagingLimit')).toEqual([
+      ['autoApproveAgentRuns', false],
+      ['autoApproveAgentRuns', false],
+    ]);
+    expect(s.screen()).toContain('off (capped at Balanced)');
+  });
+
+  it('rejects unconfirmed autoApproveAgentRuns writes and refreshes', async () => {
+    const actual = { ...limits, autoApproveAgentRuns: false };
+    const s = setup({
+      messagingLimits: () => actual,
+      putMessagingLimit: { ...actual, autoApproveAgentRuns: false },
+    });
+    await s.open('Global messaging limits');
+    s.press('end', 'enter', 'y');
+    await s.flush();
+    expect(s.screen()).toContain('not confirm');
+    expect(s.screen()).toContain('off (capped at Balanced)');
+  });
+
+  it('omits auto-approve row when older server omits it and rejects non-boolean values', async () => {
+    const { autoApproveAgentRuns: _drop, ...legacy } = limits;
+    const old = setup({ messagingLimits: () => legacy });
+    await old.open('Global messaging limits');
+    expect(old.screen()).not.toContain('Auto-approve agent-triggered runs');
+    old.press('end', 'enter');
+    expect(old.screen()).toContain('Messages per conversation');
+
+    const bad = setup({ messagingLimits: () => ({ ...limits, autoApproveAgentRuns: 'on' }) });
+    await bad.open('Global messaging limits');
+    expect(bad.screen()).toContain('Update Maestro');
+    expect(bad.calls('putMessagingLimit')).toEqual([]);
+  });
+
   it.each([new ApiError(405, 'missing', 'missing'), { maxHops: 4 }, { ...limits, queueCap: 0 }])('blocks unsupported or incomplete settings', async result => {
     const s = setup({ messagingLimits: result });
     await s.open('Global messaging limits');
@@ -279,12 +348,14 @@ it('uses Maestro’s exact paths, methods and JSON for setup and messaging reque
   await api.messagingPolicy('a/b'); await api.putMessagingPolicy('a/b', policy);
   await api.agentConnections(); await api.decideConnection('ab/c', false);
   await api.messagingLimits(); await api.putMessagingLimit('waitSeconds', 15);
+  await api.putMessagingLimit('autoApproveAgentRuns', false);
   await api.resetOnboarding();
   expect(calls).toEqual([
     ['GET', '/api/agent-messaging/groups', null], ['PUT', '/api/agent-messaging/groups', { team: [ada.id] }],
     ['GET', '/api/agents/a%2Fb/messaging', null], ['PUT', '/api/agents/a%2Fb/messaging', policy],
     ['GET', '/api/agent-connections', null], ['POST', '/api/agent-connections/ab%2Fc', { approve: false }],
     ['GET', '/api/agent-messaging/settings', null], ['PUT', '/api/agent-messaging/settings', { waitSeconds: 15 }],
+    ['PUT', '/api/agent-messaging/settings', { autoApproveAgentRuns: false }],
     ['POST', '/api/onboarding/reset', {}],
   ]);
 });

@@ -32,6 +32,7 @@ import { openPolicy, pickLevel, openSecretsList, openMcp } from './manage.js';
 import { openInstalledImport } from './installed-import.js';
 import { onCheckinEvent, openCheckins } from './checkins.js';
 import { openWorkerDefaults } from './worker-defaults.js';
+import { onServerUpdateEvent, openServerUpdates } from './server-update.js';
 import { openTraces } from './traces.js';
 import { openTriggers } from './triggers.js';
 import { exportBot, importBot } from './portable.js';
@@ -748,6 +749,7 @@ export function onReset(m: Model, ctx: Ctx) {
 export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
   if (e.type === 'checkin') onCheckinEvent(m, e as { type: string; agentId?: string; text?: string });
   if (e.type === 'computer' || e.type === 'computers_changed') invalidate(m, 'computer-choice');
+  onServerUpdateEvent(m, e);
   onAdminEvent(m, e, ctx);
   if (onTakeoverEvent(m, e, ctx)) { invalidate(m, 'takeovers'); return syncRequests(m); }
   const isChatTaskEvt = e.type.startsWith('chat_task.');
@@ -1937,6 +1939,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'installed-import': openInstalledImport(m, ctx); return;
     case 'checkins': openCheckins(m, ctx); return;
     case 'worker-defaults': openWorkerDefaults(m, ctx); return;
+    case 'server-updates': openServerUpdates(m, ctx); return;
     case 'backups': openBackups(m, ctx); return;
     case 'computers': openComputers(m, ctx); return;
     case 'assign-computer': assignComputerToOpenBot(m, ctx); return;

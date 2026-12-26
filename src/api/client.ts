@@ -1,5 +1,5 @@
 import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemoryBudget, MemorySettings, MemorySettingsPatch, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, UpkeepJournalEntry, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, RepositoryOptions, RepositoryReview, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, CompactResult, SidebarInput, SidebarState, McpServerView, SharedTableColumn, SharedTableSummary, SharedTableRow, SharedTableRowsPage } from './types.js';
-import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups, RunTrace, RunsResponse } from './types.js';
+import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups, RunTrace, RunsResponse, ServerUpdateStatus } from './types.js';
 import type { RepositoryDelivery } from './repository-delivery.js';
 
 /**
@@ -14,7 +14,8 @@ export class ApiError extends Error {
 }
 
 export interface ClientOpts { baseUrl: string; timeoutMs?: number; fetchImpl?: typeof fetch; userAgent?: string }
-export type MessagingLimits = Record<'maxHops' | 'ratePerMin' | 'waitSeconds' | 'ttlHours' | 'queueCap' | 'chainBudget', number>;
+export type NumericMessagingLimitKey = 'maxHops' | 'ratePerMin' | 'waitSeconds' | 'ttlHours' | 'queueCap' | 'chainBudget';
+export type MessagingLimits = Record<NumericMessagingLimitKey, number> & { autoApproveAgentRuns?: boolean };
 export type SetupView = OnboardingState & { status: 'done' | 'skipped' | null; userMd: string };
 
 /** Minimum server version this client understands (the /api/health handshake checks it). */
@@ -296,7 +297,8 @@ export class Api {
   messagingPolicy = (id: string) => this.get<MessagingPolicy>(`/api/agents/${enc(id)}/messaging`);
   putMessagingPolicy = (id: string, p: Pick<MessagingPolicy, 'accept'> & Partial<MessagingPolicy>) => this.put<MessagingPolicy>(`/api/agents/${enc(id)}/messaging`, p);
   messagingLimits = () => this.get<MessagingLimits>('/api/agent-messaging/settings');
-  putMessagingLimit = (key: keyof MessagingLimits, value: number) => this.put<MessagingLimits>('/api/agent-messaging/settings', { [key]: value });
+  putMessagingLimit = <K extends keyof MessagingLimits>(key: K, value: NonNullable<MessagingLimits[K]>) =>
+    this.put<MessagingLimits>('/api/agent-messaging/settings', { [key]: value });
   peerGroups = () => this.get<PeerGroups>('/api/agent-messaging/groups');
   putPeerGroups = (groups: PeerGroups) => this.put<PeerGroups>('/api/agent-messaging/groups', groups);
   agentConnections = () => this.get<{ connections: AgentConnection[] }>('/api/agent-connections');
@@ -348,6 +350,12 @@ export class Api {
   onboarding = () => this.get<SetupView>('/api/onboarding');
   resetOnboarding = () => this.post<SetupView>('/api/onboarding/reset');
   completeOnboarding = (b: OnboardingBody) => this.post<OnboardingResult>('/api/onboarding/complete', b);
+
+  // ---- remote Maestro server updates (docs/UPDATES.md) ----
+  serverUpdate = () => this.get<ServerUpdateStatus>('/api/update');
+  checkServerUpdate = () => this.post<ServerUpdateStatus>('/api/update/check');
+  putServerUpdateSettings = (b: { channel?: 'stable' | 'latest'; autoCheck?: boolean }) =>
+    this.put<ServerUpdateStatus>('/api/update/settings', b);
   skipOnboarding = () => this.post<unknown>('/api/onboarding/skip', {});
 
   // ---- binary bodies (bot export/import, backup download/restore, MEMORY.md). Owner header, no JSON. ----
