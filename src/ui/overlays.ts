@@ -612,8 +612,13 @@ function adminView(f: Frame, m: Model, a: AdminState, isTop: boolean) {
     const row = a.rows[start + i]; const y = top + i; const sel = start + i === a.idx;
     const st: Style = sel ? { bg: C(t.selBg) ?? bg, fg: C(t.selFg), inverse: t.name === 'mono' ? true : undefined } : { bg, fg: C(t.fg) };
     f.fill({ x: r.x + 1, y, w: r.w - 2, h: 1 }, st);
+    const right = row.right ? sanitizeInline(row.right) : '';
+    const rightW = right ? width(right) : 0;
+    const showRight = rightW > 0 && rightW + 12 <= inner;
+    const leftBudget = showRight ? inner - rightW - 2 : inner;
+    if (showRight) f.text(r.x + r.w - rightW - 3, y, right, { ...st, fg: sel ? st.fg : C(t.faint) });
     const box = row.checked === undefined ? '' : row.checked ? (A ? '[x] ' : '☑ ') : (A ? '[ ] ' : '☐ ');
-    f.line(r.x + 3, y, clipLine([{ text: `${box}${row.label}`, style: { ...st, bold: true, fg: sel ? st.fg : C(tone(row.tone) ?? t.fg) } }, ...(row.detail ? [{ text: `  ${row.detail}`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }] : [])], inner));
+    f.line(r.x + 3, y, clipLine([{ text: `${box}${row.label}`, style: { ...st, bold: true, fg: sel ? st.fg : C(tone(row.tone) ?? t.fg) } }, ...(row.detail ? [{ text: `  ${row.detail}`, style: { ...st, fg: sel ? st.fg : C(t.dim) } }] : [])], leftBudget));
   }
 }
 

@@ -228,7 +228,7 @@ export const selectedChatId = (m: Model, agentId: string) => (m.features.multipl
 export const activeThread = (m: Model, agentId: string | null = m.openId): string | null => (agentId ? threadForChat(agentId, selectedChatId(m, agentId)) : null);
 
 /** A list screen with actions: the shape every management screen (policy, rules, MCP, triggers, secrets, pickers) uses. */
-export interface AdminRow { id: string; label: string; detail?: string; tone?: 'ok' | 'warn' | 'err' | 'dim'; checked?: boolean; data?: any }
+export interface AdminRow { id: string; label: string; detail?: string; right?: string; tone?: 'ok' | 'warn' | 'err' | 'dim'; checked?: boolean; data?: any }
 export interface AdminKey { keys: string[]; label: string; run: (m: Model, ctx: Ctx, row: AdminRow | undefined, a: AdminState) => void; needsRow?: boolean }
 export interface AdminState {
   screen: string; title: string; rows: AdminRow[]; idx: number; loading: boolean; error?: string;

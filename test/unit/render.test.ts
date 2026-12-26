@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { view } from '../../src/ui/view.js';
-import { botsLayout, TILE_H, TILE_W } from '../../src/ui/layout.js';
+import { chatGeom, view } from '../../src/ui/view.js';
+import { botsLayout, layout, TILE_H, TILE_W } from '../../src/ui/layout.js';
 import { openRequests } from '../../src/state/pending.js';
 import type { Model } from '../../src/state/model.js';
 import { agent, msg, onlineModel, NOW } from '../helpers/fixtures.js';
@@ -156,5 +156,52 @@ describe('Grok Bot visual adaptation layout and styling', () => {
     expect(frame.cells.some((c) => c.ch === '╭' && c.style.fg === '#84c0fe')).toBe(true);
     // No dashes between tabs in the unbroken tab strip
     expect(text).not.toMatch(/1 Chat ─ 2 Tasks/);
+  });
+});
+
+describe('MT-71: compact avatar header and 120-wide tab labels', () => {
+  it('uses a compact 3-row avatar header even on tall terminals (120x36, 140x40)', () => {
+    for (const [cols, rows] of [[120, 36], [140, 40]] as const) {
+      const m = base({ open: shop.id, cols, rows });
+      const L = layout(m);
+      const g = chatGeom(m, L.right!);
+      expect(g.bigAvatar).toBe(false);
+      expect(g.header.h).toBe(3);
+      expect(g.tabs).toBe(L.right!.y + 3);
+      const t = snap(m);
+      expect(t).toContain('Shopping ★');
+      expect(t).toContain('● connected');
+      expect(t).toContain('Compact');
+    }
+  });
+
+  it('shows all 8 tabs in full at 120 wide without overflow', () => {
+    const m = base({ open: shop.id, cols: 120, rows: 36 });
+    const tabLine = snap(m).split('\n')[4];
+    expect(tabLine).not.toContain('›');
+    expect(tabLine).not.toContain('‹');
+    for (const label of ['1 Chat', '2 Side chats', '3 Tasks', '4 Routines', '5 Memory', '6 Skills', '7 Files', '8 Settings']) {
+      expect(tabLine).toContain(label);
+    }
+  });
+
+  it('shows all 9 tabs at 120 wide with Identity enabled and keeps the active tab full', () => {
+    const m = base({ open: shop.id, cols: 120, rows: 36 });
+    m.features.identity = true;
+    const cases: [Model['view'], string][] = [
+      ['chat', '1 Chat'],
+      ['side-chats', '2 Side chats'],
+      ['memory', '5 Memory'],
+      ['settings', '8 Settings'],
+      ['identity', '9 Identity'],
+    ];
+    for (const [v, activeLabel] of cases) {
+      m.view = v;
+      const tabLine = snap(m).split('\n')[4];
+      expect(tabLine).not.toContain('›');
+      expect(tabLine).not.toContain('‹');
+      expect(tabLine).toContain(activeLabel);
+      for (let n = 1; n <= 9; n++) expect(tabLine).toContain(`${n} `);
+    }
   });
 });

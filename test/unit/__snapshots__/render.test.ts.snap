@@ -41,23 +41,19 @@ exports[`render snapshots > approval overlay and inline approval bar 1`] = `
 
 exports[`render snapshots > ascii + no colour keeps the layout and uses no box or block glyphs 1`] = `
 "+----------------------------------------------------------------------------------------------------------------------+
-|                                        |       ++                                                                    |
-| termBot                       2 unread |   ++oo%%%oo%                                                   * connected  |
-|                                        |  ++%%%oo%%%%%  Shopping *                                                   |
-|      ++           ++                   |     =====%                                                                  |
-|   ++o%%oo%     ++o%%oo%                |     =@o=@o     mock                                                Compact  |
-|     %%%%         %%%%                  |      %%%%                                                                   |
+|                                        |   o%%o   Shopping *                                            * connected  |
+| termBot                       2 unread |   =@@=                                                                      |
+|                                        |          mock                                                      Compact  |
+|      ++           ++                   |-1 Chat 2 Side chats 3 Tasks 4 Routines 5 Memory 6 Skills 7 Files 8 Settings-|
+|   ++o%%oo%     ++o%%oo%                |                                                                             |
+|     %%%%         %%%%                  |  --------------------------------- Today ---------------------------------  |
 |     =o=o         =o=o                  |                                                                             |
-|      %%           %%                   |----------1 Chat 2 Side chats 3 Tasks 4 Routines 5 Memory 6 Skills 7 Files›--|
-| *  Shopping    Research                |                                                                             |
-|                                        |  --------------------------------- Today ---------------------------------  |
-| PERSONAL ORGANIZATION ---------------- |                                                                             |
-| +@  @% Calendar             12:00 PM * |                                                              12:50 PM  You  |
-|        Dentist moved to 14:30          |                                    Find me an espresso machine under £400   |
+|      %%           %%                   |                                                              12:50 PM  You  |
+| *  Shopping    Research                |                                    Find me an espresso machine under £400   |
 |                                        |                                                                             |
-|                                        |   > > web_search  espresso under 400                        v done · 1.2s   |
-|                                        |                                                                             |
-|                                        |  Shopping  12:50 PM · grok-4                                                |
+| PERSONAL ORGANIZATION ---------------- |   > > web_search  espresso under 400                        v done · 1.2s   |
+| +@  @% Calendar             12:00 PM * |                                                                             |
+|        Dentist moved to 14:30          |  Shopping  12:50 PM · grok-4                                                |
 |                                        |  Here are three:                                                            |
 |                                        |                                                                             |
 |                                        |   * Sage Bambino Plus · £299                                                |
@@ -69,6 +65,10 @@ exports[`render snapshots > ascii + no colour keeps the layout and uses no box o
 |                                        |                                                                             |
 |                                        |                                                              12:58 PM  You  |
 |                                        |                                             Which is easiest to clean? 👋   |
+|                                        |                                                                             |
+|                                        |                                                                             |
+|                                        |                                                                             |
+|                                        |                                                                             |
 |                                        |                                                                             |
 |                                        |                                                                             |
 |                                        | +- > Compose -------------------------------------------------------------+ |
@@ -119,28 +119,28 @@ exports[`render snapshots > bot list only (nothing open) 1`] = `
 
 exports[`render snapshots > bot-to-bot cards: outgoing, incoming and reply 1`] = `
 "╭────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────╮
-│                                        │    ▄▄▄██▄▄▄                                                                 │
-│ termBot                       2 unread │   ██▀▀███▀▀█                                                   ● connected  │
-│                                        │  ▀▀▀██▀▀█▀▀██  Research                                                     │
-│    ▄▄██▄▄       ▄▄██▄▄                 │     ▀▀▀▀▀█                                                                  │
-│   ██▀██▀▀█     ██▀██▀▀█                │     ▀▀▀█▀▀     mock                                                Compact  │
-│  ▀▀▀████▀▀▀   ▀▀▀████▀▀▀               │     ▀████▀                                                                  │
+│                                        │  ▄▀██▀▄  Research                                              ● connected  │
+│ termBot                       2 unread │   ▀▀▀▀                                                                      │
+│                                        │          mock                                                      Compact  │
+│    ▄▄██▄▄       ▄▄██▄▄                 │─1 Chat 2 Side chats 3 Tasks 4 Routines 5 Memory 6 Skills 7 Files 8 Settings─│
+│   ██▀██▀▀█     ██▀██▀▀█                │                                                                             │
+│  ▀▀▀████▀▀▀   ▀▀▀████▀▀▀               │  ───────────────────────────────── Today ─────────────────────────────────  │
 │     ▀▀█▀         ▀▀█▀                  │                                                                             │
-│     ▀██▀         ▀██▀                  │──────────1 Chat 2 Side chats 3 Tasks 4 Routines 5 Memory 6 Skills 7 Files›──│
-│  ★ Shopping    Research                │                                                                             │
-│                                        │  ───────────────────────────────── Today ─────────────────────────────────  │
-│ PERSONAL ORGANIZATION ──────────────── │                                                                             │
-│ ▀▄▄▄▄▀ Calendar             12:00 PM ● │                                                              11:43 AM  You  │
-│  ▀▀▀▀  Dentist moved to 14:30          │                                           ask Shopping: cheapest Bambino?   │
+│     ▀██▀         ▀██▀                  │                                                              11:43 AM  You  │
+│  ★ Shopping    Research                │                                           ask Shopping: cheapest Bambino?   │
 │                                        │                                                                             │
-│                                        │  ▎ ▄▀██▀▄ Research → Shopping                         ✓ replied  12:59 PM   │
-│                                        │  ▎  ▀▀▀▀  cheapest Bambino?                                                 │
-│                                        │  ▎        ▸ reply from Shopping  £279 at Currys                             │
+│ PERSONAL ORGANIZATION ──────────────── │  ▎ ▄▀██▀▄ Research → Shopping                         ✓ replied  12:59 PM   │
+│ ▀▄▄▄▄▀ Calendar             12:00 PM ● │  ▎  ▀▀▀▀  cheapest Bambino?                                                 │
+│  ▀▀▀▀  Dentist moved to 14:30          │  ▎        ▸ reply from Shopping  £279 at Currys                             │
 │                                        │  ▎                                                                          │
 │                                        │                                                                             │
 │                                        │  ▎ ▄▀██▀▄ Reply from Shopping                         ✓ replied  11:42 AM   │
 │                                        │  ▎  ▀▀▀▀  £279 at Currys                                                    │
 │                                        │  ▎                                                                          │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
 │                                        │                                                                             │
 │                                        │                                                                             │
 │                                        │                                                                             │
@@ -275,23 +275,19 @@ exports[`render snapshots > help overlay 1`] = `
 
 exports[`render snapshots > main view with grid, sections, unread and an open chat 1`] = `
 "╭────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────╮
-│                                        │    ▄▄▄██▄▄▄                                                                 │
-│ termBot                       2 unread │   ██▀▀███▀▀█                                                   ● connected  │
-│                                        │  ▀▀▀██▀▀█▀▀██  Shopping ★                                                   │
-│    ▄▄██▄▄       ▄▄██▄▄                 │     ▀▀▀▀▀█                                                                  │
-│   ██▀██▀▀█     ██▀██▀▀█                │     ▀▀▀█▀▀     mock                                                Compact  │
-│  ▀▀▀████▀▀▀   ▀▀▀████▀▀▀               │     ▀████▀                                                                  │
+│                                        │  ▄▀██▀▄  Shopping ★                                            ● connected  │
+│ termBot                       2 unread │   ▀▀▀▀                                                                      │
+│                                        │          mock                                                      Compact  │
+│    ▄▄██▄▄       ▄▄██▄▄                 │─1 Chat 2 Side chats 3 Tasks 4 Routines 5 Memory 6 Skills 7 Files 8 Settings─│
+│   ██▀██▀▀█     ██▀██▀▀█                │                                                                             │
+│  ▀▀▀████▀▀▀   ▀▀▀████▀▀▀               │  ───────────────────────────────── Today ─────────────────────────────────  │
 │     ▀▀█▀         ▀▀█▀                  │                                                                             │
-│     ▀██▀         ▀██▀                  │──────────1 Chat 2 Side chats 3 Tasks 4 Routines 5 Memory 6 Skills 7 Files›──│
-│ ★  Shopping    Research                │                                                                             │
-│                                        │  ───────────────────────────────── Today ─────────────────────────────────  │
-│ PERSONAL ORGANIZATION ──────────────── │                                                                             │
-│ ▀▄▄▄▄▀ Calendar             12:00 PM ● │                                                              12:50 PM  You  │
-│  ▀▀▀▀  Dentist moved to 14:30          │                                    Find me an espresso machine under £400   │
+│     ▀██▀         ▀██▀                  │                                                              12:50 PM  You  │
+│ ★  Shopping    Research                │                                    Find me an espresso machine under £400   │
 │                                        │                                                                             │
-│                                        │   ▸ ⌕ web_search  espresso under 400                        ✓ done · 1.2s   │
-│                                        │                                                                             │
-│                                        │  Shopping  12:50 PM · grok-4                                                │
+│ PERSONAL ORGANIZATION ──────────────── │   ▸ ⌕ web_search  espresso under 400                        ✓ done · 1.2s   │
+│ ▀▄▄▄▄▀ Calendar             12:00 PM ● │                                                                             │
+│  ▀▀▀▀  Dentist moved to 14:30          │  Shopping  12:50 PM · grok-4                                                │
 │                                        │  Here are three:                                                            │
 │                                        │                                                                             │
 │                                        │   • Sage Bambino Plus · £299                                                │
@@ -303,6 +299,10 @@ exports[`render snapshots > main view with grid, sections, unread and an open ch
 │                                        │                                                                             │
 │                                        │                                                              12:58 PM  You  │
 │                                        │                                             Which is easiest to clean? 👋   │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
+│                                        │                                                                             │
 │                                        │                                                                             │
 │                                        │                                                                             │
 │                                        │ ╭─ ▸ Compose ─────────────────────────────────────────────────────────────╮ │
@@ -317,7 +317,7 @@ exports[`render snapshots > narrow terminal shows one pane 1`] = `
 │  ▄▀██▀▄  Shopping ★                                   ● connected  │
 │   ▀▀▀▀                                                             │
 │          mock                                             Compact  │
-│─────────1 Chat 2 Side chats 3 Tasks 4 Routines 5 Memory 6 Skills›──│
+│──1 Chat 2 Chats 3 Tasks 4 Routines 5 Mem 6 Skills 7 Files 8 Prefs──│
 │   ▸ ⌕ web_search  espresso under 400               ✓ done · 1.2s   │
 │                                                                    │
 │  Shopping  12:50 PM · grok-4                                       │

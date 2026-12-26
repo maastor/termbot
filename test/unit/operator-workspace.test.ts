@@ -8,6 +8,7 @@ import { focusedCard } from '../../src/state/pending.js';
 import { update } from '../../src/state/update.js';
 import { key, printable } from '../../src/term/input.js';
 import { view } from '../../src/ui/view.js';
+import { lineWidth } from '../../src/ui/wrap.js';
 import { agent, fakeCtx, NOW, onlineModel, settle } from '../helpers/fixtures.js';
 
 const a = agent('Ava'), b = agent('Bob');
@@ -166,5 +167,46 @@ describe('operator at 80x24', () => {
     await settle(ctx);
     expect(activeThread(m)).toBe('chat:side');
     expect(ctx.calls.filter((c) => ['send', 'steerChatTask', 'cancelChatTask'].includes(c.name))).toEqual([]);
+  });
+
+  it('renders scannable, column-aligned operator rows with right-aligned age and id at 80x24 and 120x36', async () => {
+    const items: OperatorItem[] = [
+      { ...decision('12345'), at: NOW - 60_000, title: 'Review shell', text: 'ls -la' },
+      {
+        key: 'task:fghij', kind: 'task', id: 'fghij', agentId: a.id, agentName: a.name,
+        lane: 'active', status: 'running', threadId: 'ptask:fghij', context: 'Main', chatId: 'main',
+        task: { id: 'fghij', number: 1, title: 'Build report' }, title: 'Build report', text: 'Generating summary', at: NOW - 14_000,
+      },
+      {
+        key: 'task:45678', kind: 'task', id: '45678', agentId: b.id, agentName: b.name,
+        lane: 'review', status: 'done', threadId: 'ptask:45678', context: 'Build', chatId,
+        task: { id: '45678', number: 4, title: 'Price check' }, title: 'Price check', text: 'Found 3 options', at: NOW - 300_000,
+      },
+    ];
+    for (const [cols, rows] of [[80, 24], [120, 36]] as const) {
+      const m = onlineModel([a, b], { open: a.id, cols, rows });
+      m.conn.health!.features = ['operator-workspace'];
+      const ctx = fakeCtx(() => m, { get: () => ({ items }) });
+      openOperator(m, ctx);
+      await settle(ctx);
+      const lines = view(m).toText().split('\n');
+      for (const line of lines) expect(lineWidth([{ text: line }])).toBeLessThanOrEqual(cols);
+      const r0 = lines.find((l) => l.includes('12345'))!;
+      const r1 = lines.find((l) => l.includes('fghij'))!;
+      const r2 = lines.find((l) => l.includes('45678'))!;
+      expect(r0 && r1 && r2).toBeTruthy();
+      // Target column (Bot/Chat) aligns vertically across different status widths
+      expect(r0.indexOf('Bob/Build')).toBe(r1.indexOf('Ava/Main'));
+      expect(r1.indexOf('Ava/Main')).toBe(r2.indexOf('Bob/Build'));
+      // Detail column aligns vertically and separates title from body with ·
+      expect(r0.indexOf('Review shell · ls -la')).toBe(r1.indexOf('Build report ·'));
+      expect(r1.indexOf('Build report ·')).toBe(r2.indexOf('Price check ·'));
+      // Age and short id are right-aligned at the edge
+      expect(r0).toContain('1m · 12345');
+      expect(r1).toContain('14s · fghij');
+      expect(r2).toContain('5m · 45678');
+      expect(r0.indexOf('12345') + 5).toBe(r1.indexOf('fghij') + 5);
+      expect(r1.indexOf('fghij') + 5).toBe(r2.indexOf('45678') + 5);
+    }
   });
 });

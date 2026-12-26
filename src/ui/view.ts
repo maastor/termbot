@@ -55,10 +55,12 @@ export function inputLayout(m: Model, w: number, agent: Agent | undefined): { li
   return wrapStyledInput(text, m.input.cursor, inner, m.agents, t, { allowAll: false, highlightMcp: true });
 }
 
+export const CHAT_HEADER_H = 3;
+
 export function chatGeom(m: Model, r: Rect): ChatGeom {
   const agent = m.agents.find((a) => a.id === m.openId);
-  const bigAvatar = r.h >= 30 && r.w >= 40;
-  const headerH = bigAvatar ? 7 : 3;
+  const bigAvatar = false;
+  const headerH = CHAT_HEADER_H;
   const header = { x: r.x, y: r.y, w: r.w, h: headerH };
   const tabs = r.y + headerH;
   const il = inputLayout(m, r.w - 2, agent);
@@ -141,7 +143,7 @@ export function view(m: Model): Frame {
   return f;
 }
 
-const chatHeaderH = (r: Rect) => (r.h >= 30 && r.w >= 40 ? 7 : 3);
+const chatHeaderH = (_r: Rect) => CHAT_HEADER_H;
 
 export function fileScrollMax(m: Model): number {
   const r = layout(m).right;
@@ -461,13 +463,18 @@ export function drawTabs(f: Frame, m: Model, r: Rect, y: number) {
   const a = ascii(m);
   f.text(r.x, y, (a ? '-' : '─').repeat(r.w), { fg: C(t.rule) });
   const names = { chat: 'Chat', 'side-chats': 'Side chats', tasks: 'Tasks', routines: 'Routines', memory: 'Memory', skills: 'Skills', files: 'Files', settings: 'Settings', identity: 'Identity' } as const;
+  const shortNames = { chat: 'Chat', 'side-chats': 'Chats', tasks: 'Tasks', routines: 'Routines', memory: 'Mem', skills: 'Skills', files: 'Files', settings: 'Prefs', identity: 'ID' } as const;
   const shown = VIEWS.map((v, i) => ({ v, i })).filter(({ v }) => v !== 'identity' || m.features.identity); // identity only when the server has it
-  // Full names when they fit. Otherwise scroll full names so labels are never chopped mid-word.
   const fullL = (v: View, i: number) => `${i + 1} ${names[v]}`;
-  const maxW = Math.max(0, r.w - 4);
+  const compactL = (v: View, i: number) => `${i + 1} ${m.view === v ? names[v] : shortNames[v]}`;
+  const maxW = Math.max(0, r.w - 2);
+  const spanWith = (lbl: (v: View, i: number) => string, from: number, to: number) =>
+    shown.slice(from, to).reduce((n, { v, i }, idx) => n + width(lbl(v, i)) + (idx ? 1 : 0), 0);
+  // Full names when all tabs fit; otherwise compact inactive labels (active stays full) so 120-wide terminals show every tab.
+  const labelOf = spanWith(fullL, 0, shown.length) <= maxW ? fullL : compactL;
   const activeAt = Math.max(0, shown.findIndex(({ v }) => v === m.view));
   let start = 0, end = shown.length;
-  const span = (from: number, to: number) => shown.slice(from, to).reduce((n, { v, i }, idx) => n + width(fullL(v, i)) + (idx ? 1 : 0), 0);
+  const span = (from: number, to: number) => spanWith(labelOf, from, to);
   if (span(0, shown.length) > maxW) {
     start = m.tabShift ?? activeAt; end = Math.min(shown.length, start + 1);
     if (m.tabShift == null) {
@@ -485,7 +492,7 @@ export function drawTabs(f: Frame, m: Model, r: Rect, y: number) {
   if (start > 0) { shiftAt.push({ dir: -1, offset: 0 }); bar.push({ text: '‹', style: { fg: C(t.faint), bg: C(t.bg) } }); used += 1; }
   for (const { v, i } of shown.slice(start, end)) {
     const active = m.view === v;
-    const label = fullL(v, i);
+    const label = labelOf(v, i);
     const gap = bar.length ? 1 : 0;
     const lw = width(label);
     if (used + gap + lw > maxW) break;
@@ -501,8 +508,9 @@ export function drawTabs(f: Frame, m: Model, r: Rect, y: number) {
   }
   if (end < shown.length) { shiftAt.push({ dir: 1, offset: used }); bar.push({ text: '›', style: { fg: C(t.faint), bg: C(t.bg) } }); used += 1; }
   if (!bar.length) return;
+  const pad = used <= r.w - 4 ? 2 : 1;
   const rightAlign = m.view === 'chat' && r.w >= 64;
-  const x = rightAlign ? Math.max(r.x + 2, r.x + r.w - 2 - used) : r.x + 2;
+  const x = rightAlign ? Math.max(r.x + pad, r.x + r.w - pad - used) : r.x + pad;
   f.line(x, y, bar, used);
   for (const tr of tabRects) f.hits.add({ x: x + tr.offset, y, w: tr.w, h: 1 }, { kind: 'tab', view: tr.view }, HIT_Z.control);
   for (const s of shiftAt) f.hits.add({ x: x + s.offset, y, w: 1, h: 1 }, { kind: 'tab-shift', dir: s.dir }, HIT_Z.control);
