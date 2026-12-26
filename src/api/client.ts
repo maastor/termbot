@@ -1,5 +1,5 @@
 import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemoryBudget, MemorySettings, MemorySettingsPatch, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, UpkeepJournalEntry, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, RepositoryOptions, RepositoryReview, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, CompactResult, SidebarInput, SidebarState, McpServerView, SharedTableColumn, SharedTableSummary, SharedTableRow, SharedTableRowsPage } from './types.js';
-import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups, RunTrace, RunsResponse, ServerUpdateStatus, VaultSummary, VaultCredentialView, VaultGrantView, VaultAuditEntry, VaultScopeKind, VaultAuditAction, EvalCaseView, EvalRunSummary, EvalRunDetail, Goal, GoalActivity, GoalStatus, GoalsListResponse, GoalDetailResponse, GoalActivityListResponse, CreateGoalInput, UpdateGoalInput, CreateGoalActivityInput } from './types.js';
+import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups, RunTrace, RunsResponse, ServerUpdateStatus, VaultSummary, VaultCredentialView, VaultGrantView, VaultAuditEntry, VaultScopeKind, VaultAuditAction, EvalCaseView, EvalRunSummary, EvalRunDetail, Goal, GoalActivity, GoalStatus, GoalsListResponse, GoalDetailResponse, GoalActivityListResponse, CreateGoalInput, UpdateGoalInput, CreateGoalActivityInput, ConnectorCatalogResponse, ConnectorPreset, ConnectorPresetResponse, ConnectorRisk, ConnectorTransport } from './types.js';
 import type { RepositoryDelivery } from './repository-delivery.js';
 
 /**
@@ -684,6 +684,34 @@ export class Api {
     if (input.kind !== undefined) body.kind = input.kind;
     if (input.actor !== undefined) body.actor = input.actor;
     return this.post<GoalActivity>(`/api/goals/${enc(id)}/activity`, body);
+  }
+
+  // ---- connector catalog (null when endpoint is absent or unavailable) ----
+  async connectorCatalog(o: { transport?: ConnectorTransport; risk?: ConnectorRisk } = {}): Promise<ConnectorCatalogResponse | null> {
+    const qs = new URLSearchParams();
+    if (o.transport !== undefined) qs.set('transport', o.transport);
+    if (o.risk !== undefined) qs.set('risk', o.risk);
+    const suffix = qs.size ? `?${qs}` : '';
+    try {
+      const raw = await this.get<ConnectorCatalogResponse | ConnectorPreset[]>(`/api/connectors/catalog${suffix}`);
+      if (Array.isArray(raw)) {
+        return { version: 1, scopeNote: '', presets: raw };
+      }
+      return raw;
+    } catch (e) {
+      if (isAbsentEndpoint(e, true)) return null;
+      throw e;
+    }
+  }
+
+  async connectorPreset(id: string): Promise<ConnectorPreset | null> {
+    try {
+      const raw = await this.get<ConnectorPresetResponse | ConnectorPreset>(`/api/connectors/catalog/${enc(id)}`);
+      return raw && typeof raw === 'object' && 'preset' in raw ? raw.preset : raw;
+    } catch (e) {
+      if (isAbsentEndpoint(e, false)) return null;
+      throw e;
+    }
   }
 }
 

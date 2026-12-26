@@ -1,0 +1,464 @@
+import { describe, expect, it } from 'vitest';
+import { Api, ApiError } from '../../src/api/client.js';
+import type { ConnectorCatalogResponse, ConnectorPreset, McpServerView } from '../../src/api/types.js';
+import { adminOverlay } from '../../src/state/admin.js';
+import { commands } from '../../src/state/commands.js';
+import { termbotSlashCommands } from '../../src/state/composer.js';
+import {
+  buildPresetServerPayload,
+  formatConnectorDetail,
+  formatConnectorRow,
+  nextPresetServerName,
+  openConnectors,
+} from '../../src/state/connectors.js';
+import { act, onEvent, update } from '../../src/state/update.js';
+import { key, printable } from '../../src/term/input.js';
+import { view } from '../../src/ui/view.js';
+import { agent, fakeCtx, onlineModel, settle } from '../helpers/fixtures.js';
+
+const grok = agent('Grok');
+
+const githubPreset: ConnectorPreset = {
+  id: 'github',
+  name: 'GitHub',
+  defaultServerName: 'github',
+  description: 'Search repositories, inspect issues and pull requests, read files, and create updates.',
+  transport: 'stdio',
+  command: 'npx',
+  args: ['-y', '@modelcontextprotocol/server-github'],
+  auth: 'none',
+  requiredEnvKeys: ['GITHUB_PERSONAL_ACCESS_TOKEN'],
+  scopes: ['repo', 'read:org'],
+  risk: 'read-write',
+  riskSummary: 'Can read and modify repositories, issues, and pull requests allowed by your token.',
+  defaultPolicy: 'ask',
+  docsUrl: 'https://github.com/modelcontextprotocol/servers',
+  scopeNote: 'Use a fine-grained token scoped to specific repos when adding this preset for a single bot.',
+};
+
+const linearPreset: ConnectorPreset = {
+  id: 'linear',
+  name: 'Linear',
+  defaultServerName: 'linear',
+  description: 'Query issues, projects, and cycles over Streamable HTTP with OAuth.',
+  transport: 'http',
+  url: 'https://mcp.linear.app/mcp',
+  auth: 'oauth',
+  requiredEnvKeys: [],
+  scopes: ['read', 'write', 'issues:create'],
+  risk: 'read-write',
+  riskSummary: 'Can read workspace items and create or update issues.',
+  defaultPolicy: 'ask',
+  docsUrl: 'https://linear.app/docs/mcp',
+  scopeNote: 'Scope to one bot to keep Linear issue mutations limited to that bot.',
+};
+
+const vercelPreset: ConnectorPreset = {
+  id: 'vercel',
+  name: 'Vercel',
+  defaultServerName: 'vercel',
+  description: 'Inspect Vercel projects, deployment status, and runtime logs over Streamable HTTP with OAuth.',
+  transport: 'http',
+  url: 'https://mcp.vercel.com',
+  auth: 'oauth',
+  requiredEnvKeys: [],
+  scopes: ['deployments:read', 'projects:read', 'logs:read'],
+  risk: 'read',
+  riskSummary: 'Read-only access to projects, deployments, and logs in this preset.',
+  defaultPolicy: 'ask',
+  docsUrl: 'https://vercel.com/docs/mcp/vercel-mcp',
+  scopeNote: 'Available to all bots by default, or scope to a deployment/review bot.',
+};
+
+const sampleCatalog: ConnectorCatalogResponse = {
+  version: 1,
+  scopeNote: 'Install a preset for all bots (agentId: null) or scope it to one bot (agentId).',
+  presets: [githubPreset, linearPreset, vercelPreset],
+};
+
+function makeServer(name: string): McpServerView {
+  return {
+    id: `srv-${name}`,
+    name,
+    agentId: null,
+    enabled: false,
+    transport: 'stdio',
+    command: 'npx',
+    args: [],
+    url: '',
+    env: [],
+    headers: [],
+    auth: 'none',
+    defaultPolicy: 'ask',
+    status: { state: 'disabled' },
+    tools: [],
+  };
+}
+
+describe('Api connector catalog methods & absent-endpoint handling', () => {
+  function mockFetch(routes: Record<string, { status: number; body: unknown }>) {
+    const seen: { method: string; path: string; header: string | null }[] = [];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const u = new URL(url);
+      const headers = new Headers(init?.headers);
+      seen.push({
+        method: init?.method ?? 'GET',
+        path: u.pathname + u.search,
+        header: headers.get('x-maestro'),
+      });
+      const hit = routes[u.pathname] ?? { status: 404, body: { error: 'Not found', code: 'http_404' } };
+      return new Response(JSON.stringify(hit.body), {
+        status: hit.status,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+    return { fetchImpl, seen };
+  }
+
+  it('calls catalog and preset endpoints with query filters, x-maestro header, and { preset } unwrapping', async () => {
+    const { fetchImpl, seen } = mockFetch({
+      '/api/connectors/catalog': { status: 200, body: sampleCatalog },
+      '/api/connectors/catalog/github': { status: 200, body: { preset: githubPreset } },
+    });
+    const api = new Api({ baseUrl: 'http://127.0.0.1:7777', fetchImpl });
+
+    expect(await api.connectorCatalog()).toEqual(sampleCatalog);
+    expect(await api.connectorCatalog({ transport: 'stdio', risk: 'read-write' })).toEqual(sampleCatalog);
+    expect(await api.connectorPreset('github')).toEqual(githubPreset);
+
+    expect(seen).toEqual([
+      { method: 'GET', path: '/api/connectors/catalog', header: '1' },
+      { method: 'GET', path: '/api/connectors/catalog?transport=stdio&risk=read-write', header: '1' },
+      { method: 'GET', path: '/api/connectors/catalog/github', header: '1' },
+    ]);
+  });
+
+  it('normalizes raw array catalog responses and raw preset responses', async () => {
+    const { fetchImpl } = mockFetch({
+      '/api/connectors/catalog': { status: 200, body: [githubPreset] },
+      '/api/connectors/catalog/linear': { status: 200, body: linearPreset },
+    });
+    const api = new Api({ baseUrl: 'http://127.0.0.1:7777', fetchImpl });
+
+    expect(await api.connectorCatalog()).toEqual({ version: 1, scopeNote: '', presets: [githubPreset] });
+    expect(await api.connectorPreset('linear')).toEqual(linearPreset);
+  });
+
+  it('returns null when absent/unavailable (404 http_404, 405, 503 unavailable), preserves 404 not_found on preset detail, and propagates 400/500', async () => {
+    const missing404 = mockFetch({});
+    const api404 = new Api({ baseUrl: 'http://127.0.0.1:7777', fetchImpl: missing404.fetchImpl });
+    expect(await api404.connectorCatalog()).toBeNull();
+    expect(await api404.connectorPreset('github')).toBeNull();
+
+    const missing405 = mockFetch({
+      '/api/connectors/catalog': { status: 405, body: { error: 'Method not allowed' } },
+      '/api/connectors/catalog/github': { status: 405, body: { error: 'Method not allowed' } },
+    });
+    const api405 = new Api({ baseUrl: 'http://127.0.0.1:7777', fetchImpl: missing405.fetchImpl });
+    expect(await api405.connectorCatalog()).toBeNull();
+    expect(await api405.connectorPreset('github')).toBeNull();
+
+    const unavail503 = mockFetch({
+      '/api/connectors/catalog': { status: 503, body: { error: 'Disabled', code: 'unavailable' } },
+      '/api/connectors/catalog/github': { status: 503, body: { error: 'Disabled', code: 'unavailable' } },
+    });
+    const api503 = new Api({ baseUrl: 'http://127.0.0.1:7777', fetchImpl: unavail503.fetchImpl });
+    expect(await api503.connectorCatalog()).toBeNull();
+    expect(await api503.connectorPreset('github')).toBeNull();
+
+    const notFoundPreset = mockFetch({
+      '/api/connectors/catalog/missing': { status: 404, body: { error: 'Connector preset not found', code: 'not_found' } },
+    });
+    const apiNotFound = new Api({ baseUrl: 'http://127.0.0.1:7777', fetchImpl: notFoundPreset.fetchImpl });
+    await expect(apiNotFound.connectorPreset('missing')).rejects.toThrow('Connector preset not found');
+
+    const fail = mockFetch({
+      '/api/connectors/catalog': { status: 400, body: { error: 'Invalid transport', code: 'validation' } },
+      '/api/connectors/catalog/github': { status: 500, body: { error: 'Catalog boom' } },
+    });
+    const apiFail = new Api({ baseUrl: 'http://127.0.0.1:7777', fetchImpl: fail.fetchImpl });
+    await expect(apiFail.connectorCatalog()).rejects.toThrow('Invalid transport');
+    await expect(apiFail.connectorPreset('github')).rejects.toThrow('Catalog boom');
+  });
+});
+
+describe('connector naming, payload building & formatting', () => {
+  it('picks non-colliding server names including case-insensitive and slug collisions', () => {
+    expect(nextPresetServerName('github', [])).toBe('github');
+    expect(nextPresetServerName('github', ['linear'])).toBe('github');
+    expect(nextPresetServerName('github', ['GitHub'])).toBe('github-2');
+    expect(nextPresetServerName('github', ['github', 'github-2'])).toBe('github-3');
+    expect(nextPresetServerName('my-app', ['my_app'])).toBe('my-app-2');
+  });
+
+  it('builds stdio and http payloads following the contract without plaintext secret values', () => {
+    const ghPayload = buildPresetServerPayload(githubPreset, {
+      agentId: grok.id,
+      existingNames: ['github'],
+    });
+    expect(ghPayload).toEqual({
+      name: 'github-2',
+      agentId: grok.id,
+      enabled: false,
+      defaultPolicy: 'ask',
+      transport: 'stdio',
+      command: 'npx',
+      args: ['-y', '@modelcontextprotocol/server-github'],
+      env: [{ name: 'GITHUB_PERSONAL_ACCESS_TOKEN', secret: true }],
+      auth: 'none',
+    });
+    expect('value' in (ghPayload.env as Record<string, unknown>[])[0]).toBe(false);
+
+    const linearPayload = buildPresetServerPayload(linearPreset, {
+      agentId: null,
+      existingNames: [],
+    });
+    expect(linearPayload).toEqual({
+      name: 'linear',
+      agentId: null,
+      enabled: true,
+      defaultPolicy: 'ask',
+      transport: 'http',
+      url: 'https://mcp.linear.app/mcp',
+      auth: 'oauth',
+      headers: [],
+    });
+  });
+
+  it('formats rows with risk tones, secret counts, and installed badges, and formats detail with contract notes', () => {
+    const ghRow = formatConnectorRow(githubPreset, { installedCount: 1 });
+    expect(ghRow.tone).toBe('warn');
+    expect(ghRow.label).toBe('GitHub');
+    expect(ghRow.detail).toContain('stdio');
+    expect(ghRow.detail).toContain('1 secret');
+    expect(ghRow.detail).toContain('read-write');
+    expect(ghRow.detail).toContain('policy: ask');
+    expect(ghRow.detail).toContain('installed');
+
+    const vercelRow = formatConnectorRow(vercelPreset, { installedCount: 2 });
+    expect(vercelRow.tone).toBe('ok');
+    expect(vercelRow.detail).toContain('oauth');
+    expect(vercelRow.detail).toContain('read-only');
+    expect(vercelRow.detail).toContain('installed (2)');
+
+    const ghDetail = formatConnectorDetail(githubPreset, {
+      catalogScopeNote: sampleCatalog.scopeNote,
+      scopeAgentName: 'Grok',
+    });
+    expect(ghDetail).toContain('ID:              github');
+    expect(ghDetail).toContain('Command:         npx -y @modelcontextprotocol/server-github');
+    expect(ghDetail).toContain('Install scope:   bot: Grok');
+    expect(ghDetail).toContain('GITHUB_PERSONAL_ACCESS_TOKEN (write-only placeholder)');
+    expect(ghDetail).toContain('Installed disabled.');
+    expect(ghDetail).toContain(githubPreset.scopeNote);
+    expect(ghDetail).toContain(sampleCatalog.scopeNote);
+
+    const linearDetail = formatConnectorDetail(linearPreset);
+    expect(linearDetail).toContain('URL:             https://mcp.linear.app/mcp');
+    expect(linearDetail).toContain('OAuth sign-in');
+    expect(linearDetail).toContain('POST /api/mcp/servers/:id/oauth/start');
+  });
+});
+
+describe('connectors overlay, slash commands & install flows', () => {
+  it('registers connectors in palette and slash commands, opens via /connectors, /CONNECTOR, filters, and palette action', async () => {
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    expect(commands(m).some((c) => c.id === 'connectors')).toBe(true);
+    expect(termbotSlashCommands().some((c) => c.name === 'connectors')).toBe(true);
+
+    const ctx = fakeCtx(() => m, {
+      connectorCatalog: sampleCatalog,
+      mcpServers: [makeServer('github')],
+    });
+
+    m.input = { text: '/connectors', cursor: 11 };
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+    const screen = view(m).toText();
+    expect(screen).toContain('Connector catalog');
+    expect(screen).toContain('GitHub');
+    expect(screen).toContain('Linear');
+    expect(screen).toContain('Vercel');
+    expect(screen).toContain('installed');
+    expect(screen.split('\n').every((line) => line.length <= 80)).toBe(true);
+
+    update(m, { type: 'key', key: key('escape') }, ctx);
+    m.input = { text: '/CONNECTOR', cursor: 10 };
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+    expect(adminOverlay(m, 'connectors')).toBeTruthy();
+
+    update(m, { type: 'key', key: key('escape') }, ctx);
+    m.input = { text: '/connectors stdio', cursor: 17 };
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+    expect(ctx.calls.filter((c) => c.name === 'connectorCatalog').at(-1)?.args[0]).toEqual({ transport: 'stdio' });
+
+    update(m, { type: 'key', key: key('escape') }, ctx);
+    m.input = { text: '/connectors read', cursor: 16 };
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+    expect(ctx.calls.filter((c) => c.name === 'connectorCatalog').at(-1)?.args[0]).toEqual({ risk: 'read' });
+
+    update(m, { type: 'key', key: key('escape') }, ctx);
+    act(m, 'connectors', ctx);
+    await settle(ctx);
+    expect(adminOverlay(m, 'connectors')).toBeTruthy();
+  });
+
+  it('inspects detail, installs stdio with secret placeholders and collision naming, installs OAuth enabled, scopes bot, filters, copies, opens mcp, and reloads on SSE', async () => {
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctx = fakeCtx(() => m, {
+      connectorCatalog: sampleCatalog,
+      connectorPreset: (id: string) => sampleCatalog.presets.find((p) => p.id === id) ?? null,
+      mcpServers: [makeServer('github')],
+      createMcp: (payload: Record<string, unknown>) => ({ id: 'new-srv', name: payload.name }),
+    });
+
+    openConnectors(m, ctx);
+    await settle(ctx);
+
+    // Inspect GitHub preset detail with Enter (scroll to secret placeholders below the fold)
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+    expect(ctx.calls.find((c) => c.name === 'connectorPreset')?.args[0]).toBe('github');
+    update(m, { type: 'key', key: key('end') }, ctx);
+    expect(view(m).toText()).toContain('GITHUB_PERSONAL_ACCESS_TOKEN');
+    update(m, { type: 'key', key: key('escape') }, ctx);
+
+    // Cycle scope to Grok (s) and install GitHub preset (collision -> github-2, disabled + secret placeholder)
+    update(m, { type: 'key', key: printable('s') }, ctx);
+    expect(view(m).toText()).toContain('scope: Grok');
+    update(m, { type: 'key', key: printable('i') }, ctx);
+    expect(m.overlays.at(-1)?.kind).toBe('confirm');
+    const ghConfirm = view(m).toText();
+    expect(ghConfirm).toContain('github-2');
+    expect(ghConfirm).toContain('disabled');
+    expect(ghConfirm).toContain('GITHUB_PERSONAL_ACCESS_TOKEN');
+    update(m, { type: 'key', key: printable('y') }, ctx);
+    await settle(ctx);
+    const ghCreated = ctx.calls.filter((c) => c.name === 'createMcp')[0]?.args[0] as Record<string, unknown>;
+    expect(ghCreated).toEqual({
+      name: 'github-2',
+      agentId: grok.id,
+      enabled: false,
+      defaultPolicy: 'ask',
+      transport: 'stdio',
+      command: 'npx',
+      args: ['-y', '@modelcontextprotocol/server-github'],
+      env: [{ name: 'GITHUB_PERSONAL_ACCESS_TOKEN', secret: true }],
+      auth: 'none',
+    });
+    expect('value' in (ghCreated.env as Record<string, unknown>[])[0]).toBe(false);
+    expect(m.toast?.text).toContain('disabled');
+    expect(m.toast?.text).toContain('GITHUB_PERSONAL_ACCESS_TOKEN');
+
+    // Reset scope to all bots (s), move to Linear (j), inspect OAuth note, and install enabled
+    update(m, { type: 'key', key: printable('s') }, ctx);
+    expect(view(m).toText()).toContain('scope: all bots');
+    update(m, { type: 'key', key: printable('j') }, ctx);
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+    update(m, { type: 'key', key: key('end') }, ctx);
+    expect(view(m).toText()).toContain('OAuth sign-in');
+    update(m, { type: 'key', key: key('escape') }, ctx);
+
+    update(m, { type: 'key', key: printable('i') }, ctx);
+    expect(m.overlays.at(-1)?.kind).toBe('confirm');
+    expect(view(m).toText()).toContain('auth: oauth');
+    update(m, { type: 'key', key: printable('y') }, ctx);
+    await settle(ctx);
+    expect(ctx.calls.filter((c) => c.name === 'createMcp')[1]?.args[0]).toEqual({
+      name: 'linear',
+      agentId: null,
+      enabled: true,
+      defaultPolicy: 'ask',
+      transport: 'http',
+      url: 'https://mcp.linear.app/mcp',
+      auth: 'oauth',
+      headers: [],
+    });
+    expect(m.toast?.text).toContain('OAuth');
+
+    // Copy detail with y
+    update(m, { type: 'key', key: printable('y') }, ctx);
+    expect(ctx.copied.at(-1)).toContain('ID:              linear');
+
+    // Cycle transport (t) and risk (f) filters
+    update(m, { type: 'key', key: printable('t') }, ctx);
+    await settle(ctx);
+    expect(ctx.calls.filter((c) => c.name === 'connectorCatalog').at(-1)?.args[0]).toEqual({ transport: 'stdio' });
+
+    update(m, { type: 'key', key: printable('f') }, ctx);
+    await settle(ctx);
+    expect(ctx.calls.filter((c) => c.name === 'connectorCatalog').at(-1)?.args[0]).toEqual({
+      transport: 'stdio',
+      risk: 'read',
+    });
+
+    // SSE mcp_changed reloads catalog
+    const beforeSse = ctx.calls.filter((c) => c.name === 'connectorCatalog').length;
+    onEvent(m, { type: 'mcp_changed' }, ctx);
+    await settle(ctx);
+    expect(ctx.calls.filter((c) => c.name === 'connectorCatalog').length).toBe(beforeSse + 1);
+
+    // Open MCP servers with m
+    update(m, { type: 'key', key: printable('m') }, ctx);
+    await settle(ctx);
+    expect(adminOverlay(m, 'mcp')).toBeTruthy();
+  });
+
+  it('degrades gracefully when connector catalog endpoint is absent (null, 404, 405, 503) and displays 500 errors', async () => {
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctxNull = fakeCtx(() => m);
+    const origApi = ctxNull.api;
+    ctxNull.api = new Proxy(origApi, {
+      get(target, prop) {
+        if (prop === 'connectorCatalog') {
+          return () => {
+            const p = Promise.resolve(null);
+            ctxNull.pending.push(p);
+            return p;
+          };
+        }
+        return (target as unknown as Record<PropertyKey, unknown>)[prop];
+      },
+    });
+    act(m, 'connectors', ctxNull);
+    await settle(ctxNull);
+
+    const screen = view(m).toText();
+    expect(screen).toContain('Connector catalog is not available');
+    expect(screen).toContain('Endpoint unavailable');
+    expect(screen.split('\n').every((line) => line.length <= 80)).toBe(true);
+
+    // i, t, f are guarded when unavailable
+    const callsBefore = ctxNull.calls.length;
+    update(m, { type: 'key', key: printable('i') }, ctxNull);
+    update(m, { type: 'key', key: printable('t') }, ctxNull);
+    update(m, { type: 'key', key: printable('f') }, ctxNull);
+    expect(m.overlays.at(-1)?.kind).toBe('admin');
+    expect(ctxNull.calls.length).toBe(callsBefore);
+
+    update(m, { type: 'key', key: key('escape') }, ctxNull);
+    expect(m.overlays).toHaveLength(0);
+
+    for (const err of [
+      new ApiError(404, 'http_404', 'Not Found'),
+      new ApiError(405, 'http_405', 'Method Not Allowed'),
+      new ApiError(503, 'unavailable', 'Connectors unavailable'),
+    ]) {
+      const ctxErr = fakeCtx(() => m, { connectorCatalog: () => err });
+      openConnectors(m, ctxErr);
+      await settle(ctxErr);
+      expect(view(m).toText()).toContain('Endpoint unavailable');
+      update(m, { type: 'key', key: key('escape') }, ctxErr);
+    }
+
+    const ctx500 = fakeCtx(() => m, { connectorCatalog: () => new ApiError(500, 'http_500', 'Catalog DB offline') });
+    openConnectors(m, ctx500);
+    await settle(ctx500);
+    expect(view(m).toText()).toContain('Catalog DB offline');
+  });
+});
