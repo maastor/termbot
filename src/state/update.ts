@@ -1141,7 +1141,8 @@ function send(m: Model, ctx: Ctx, retry?: Draft, confirmed = false) {
     if (attachmentsReading.get(m.attachments) || draft.attachments.length) return toast(m, 'Finish and remove images before asking /btw.');
     return askOnSide(m, ctx, id, cid, content.replace(sideCommand, '').trim());
   }
-  if (!retry && content.startsWith('/') && slash(m, content, ctx)) return;
+  const trimmed = content.trim();
+  if (!retry && trimmed.startsWith('/') && slash(m, trimmed, ctx)) return;
   if (!writable(m)) return;
   if (attachmentsReading.get(m.attachments)) return toast(m, 'Still reading images. Wait, then send again.');
   const failed = failedSend(m, thId, draft);
@@ -1197,7 +1198,13 @@ function slash(m: Model, s: string, ctx: Ctx): boolean {
   const lower = name.toLowerCase();
   const cmd = WORKSPACE_CMDS.includes(lower) || lower === '/side' || lower === '/main' || lower === '/compact' || lower === '/traces' || lower === '/runs' ? lower : name;
   const arg = s.slice(cmd.length).trim();
-  const clear = () => { m.input = ed(); m.histIdx = null; m.composerPopup = { idx: 0, dismissed: null }; };
+  const clear = () => {
+    m.input = ed();
+    const thId = activeThread(m);
+    if (thId) m.drafts[thId] = '';
+    m.histIdx = null;
+    m.composerPopup = { idx: 0, dismissed: null };
+  };
   switch (cmd) {
     case '/compact': clear(); act(m, 'compact-context', ctx); return true;
     case '/traces': case '/runs': clear(); openTraces(m, ctx); return true;
@@ -1247,6 +1254,7 @@ function slash(m: Model, s: string, ctx: Ctx): boolean {
     const knownSkill = (m.openId ? (m.composerSkills[m.openId] ?? []) : [])
       .some((sk) => sk.enabled !== false && !sk.overridden && sk.name.toLowerCase() === skillName);
     if (!knownSkill) {
+      clear();
       toast(m, `Unknown command: ${name}. Type /help for commands.`, 'error');
       return true;
     }

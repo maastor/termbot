@@ -25,8 +25,8 @@ function session() {
   return { m, ctx, type, screen: () => view(m).toText() };
 }
 
-describe('MT-68 unknown slash command handling', () => {
-  it('rejects unknown single-token /word locally with parity error toast and never sends', async () => {
+describe('MT-68/MT-75 unknown slash command handling', () => {
+  it('rejects unknown single-token /word locally with parity error toast, clears composer, and never sends', async () => {
     const { m, ctx, type, screen } = session();
     type('/zzzunknown\r');
     await settle(ctx);
@@ -34,18 +34,32 @@ describe('MT-68 unknown slash command handling', () => {
     expect(m.toast?.kind).toBe('error');
     expect(m.toast?.text).toBe('Unknown command: /zzzunknown. Type /help for commands.');
     expect(screen()).toContain('Unknown command: /zzzunknown. Type /help for commands.');
-    expect(m.input.text).toBe('/zzzunknown');
+    expect(m.input.text).toBe('');
+    expect(m.drafts[`${ava.id}:main`] ?? '').toBe('');
+    expect(m.focus).toBe('input');
     expect(m.sending.size).toBe(0);
+
+    // Subsequent message composes cleanly without stale unknown command prefix
+    type('hello\r');
+    await settle(ctx);
+    expect(ctx.calls.filter((c) => c.name === 'send').map((c) => c.args[1])).toEqual(['hello']);
   });
 
-  it('rejects hyphenated and underscored unknown single-token commands', async () => {
-    for (const cmd of ['/not-a-cmd', '/bad_cmd', '/UnknownCmd2']) {
+  it('rejects hyphenated, underscored, and whitespace-padded unknown single-token commands and clears composer', async () => {
+    for (const [raw, expected] of [
+      ['/not-a-cmd', '/not-a-cmd'],
+      ['/bad_cmd', '/bad_cmd'],
+      ['/UnknownCmd2', '/UnknownCmd2'],
+      ['  /ZZZ_bad-1  ', '/ZZZ_bad-1'],
+    ] as const) {
       const { m, ctx, type } = session();
-      type(`${cmd}\r`);
+      type(`${raw}\r`);
       await settle(ctx);
       expect(ctx.calls.some((c) => c.name === 'send')).toBe(false);
       expect(m.toast?.kind).toBe('error');
-      expect(m.toast?.text).toBe(`Unknown command: ${cmd}. Type /help for commands.`);
+      expect(m.toast?.text).toBe(`Unknown command: ${expected}. Type /help for commands.`);
+      expect(m.input.text).toBe('');
+      expect(m.drafts[`${ava.id}:main`] ?? '').toBe('');
     }
   });
 
@@ -99,5 +113,6 @@ describe('MT-68 unknown slash command handling', () => {
     await settle(s2.ctx);
     expect(s2.ctx.calls.some((c) => c.name === 'send')).toBe(false);
     expect(s2.m.toast?.text).toBe('Unknown command: /old-skill. Type /help for commands.');
+    expect(s2.m.input.text).toBe('');
   });
 });
