@@ -74,7 +74,7 @@ printf '\\nAlways answer in one line.\\n' >> "$1"
     if (!has) return t.skip();
     await api('POST', '/api/memory', { content: 'Max prefers window seats', type: 'preference', agentId: null });
     await api('POST', '/api/memory', { content: 'Trip to Lisbon in March', type: 'workstream', agentId: id });
-    await p.keys('4');
+    await p.keys('5');
     await p.waitFor(/preference\s+Max prefers window seats/);
     expect(p.screen()).toMatch(/workstream\s+Trip to Lisbon in March\s+Shopping/);
     await p.keys('f', 'f'); // preference
@@ -93,7 +93,7 @@ printf '\\nAlways answer in one line.\\n' >> "$1"
     if (!has) return t.skip();
     await open();
     await api('PUT', `/api/agents/${id}/skills/price-check`, { description: 'Compare prices', body: '# Price check' });
-    await p.keys('5');
+    await p.keys('6');
     await p.waitFor(/price-check\s+this bot/);
     const shared = (await api<{ name: string; scope: string; enabled: boolean }[]>('GET', `/api/agents/${id}/skills`)).filter((s) => s.scope === 'shared');
     expect(shared.length).toBeGreaterThan(0);

@@ -53,7 +53,7 @@ printf '\\nUser prefers metric units.\\n' >> "$1"
 
   it('memory: toggles recall, configures upkeep schedule, exports and imports MEMORY.md with dry-run confirm', async () => {
     await api('POST', '/api/memory', { content: 'Deployment window is Tuesdays', type: 'fact', agentId: id });
-    await p.keys('4');
+    await p.keys('5');
     await p.waitFor('Deployment window is Tuesdays');
 
     // Toggle recall with R
@@ -109,7 +109,7 @@ printf '\\nUser prefers metric units.\\n' >> "$1"
   });
 
   it('identity extras: edits shared USER.md with 409 conflict, browses/restores history, sets approval policy', async () => {
-    await p.keys('8');
+    await p.keys('9');
     await p.waitFor('Shared USER.md');
     await p.waitFor('Self-edit approval');
 
