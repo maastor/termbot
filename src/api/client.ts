@@ -1,5 +1,5 @@
 import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemoryBudget, MemorySettings, MemorySettingsPatch, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, UpkeepJournalEntry, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, RepositoryOptions, RepositoryReview, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, CompactResult, SidebarInput, SidebarState, McpServerView, SharedTableColumn, SharedTableSummary, SharedTableRow, SharedTableRowsPage } from './types.js';
-import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups } from './types.js';
+import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups, RunTrace, RunsResponse } from './types.js';
 import type { RepositoryDelivery } from './repository-delivery.js';
 
 /**
@@ -480,6 +480,38 @@ export class Api {
   patchChannelChat = (id: string, chatId: string, patch: { trust?: 'owner' | 'guest'; status?: 'allowed' | 'blocked' }) => this.patch<ChannelChat>(`/api/channels/${enc(id)}/chats/${enc(chatId)}`, patch);
   deleteChannelChat = (id: string, chatId: string) => this.del<{ ok: true }>(`/api/channels/${enc(id)}/chats/${enc(chatId)}`);
   pairChannel = (id: string, code: string, trust?: 'owner' | 'guest') => this.post<ChannelChat>(`/api/channels/${enc(id)}/pair`, { code, ...(trust ? { trust } : {}) });
+
+  // ---- per-run traces (MT-73: GET /api/usage/traces, legacy /api/runs fallback; null when absent) ----
+  async runs(o: { agentId?: string; limit?: number } = {}): Promise<RunTrace[] | null> {
+    const qs = new URLSearchParams();
+    if (o.agentId) qs.set('agentId', o.agentId);
+    if (o.limit !== undefined) qs.set('limit', String(o.limit));
+    const suffix = qs.size ? `?${qs}` : '';
+    const normalize = (r: RunTrace & Record<string, any>): RunTrace => {
+      const tk = (r.tokens ?? {}) as Record<string, any>;
+      const bd = tk.breakdown ?? {};
+      return { ...r, model: r.model ?? r.resolvedModel ?? r.requestedModel ?? null,
+        tokens: { system: tk.system ?? bd.system, history: tk.history ?? bd.history,
+          tools: tk.tools ?? bd.tools, output: tk.output ?? bd.output,
+          total: tk.total, source: tk.source } };
+    };
+    const unwrap = (raw: RunsResponse | null | undefined): RunTrace[] => {
+      const list = Array.isArray(raw) ? raw : Array.isArray(raw?.runs) ? raw.runs
+        : Array.isArray(raw?.traces) ? raw.traces : [];
+      return list.map((r) => normalize(r as RunTrace & Record<string, any>));
+    };
+    try {
+      return unwrap(await this.get<RunsResponse>(`/api/usage/traces${suffix}`));
+    } catch (e) {
+      if (!(e instanceof ApiError) || (e.status !== 404 && e.status !== 405)) throw e;
+    }
+    try {
+      return unwrap(await this.get<RunsResponse>(`/api/runs${suffix}`));
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 404 || e.status === 405)) return null;
+      throw e;
+    }
+  }
 }
 
 const enc = encodeURIComponent;

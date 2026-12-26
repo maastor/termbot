@@ -547,3 +547,37 @@ export interface SharedTableRow {
   id: string; tableName: string; data: Record<string, unknown>; createdBy: string; createdAt: number; updatedAt: number;
 }
 export interface SharedTableRowsPage { table: SharedTableSummary; rows: SharedTableRow[]; total: number }
+
+/** Per-run observability traces (MT-73: GET /api/runs or /api/traces). */
+export interface RunTraceTokens {
+  system?: number;
+  history?: number;
+  tools?: number;
+  output?: number;
+  total?: number;
+  source?: string;
+}
+export interface RunTraceToolCall {
+  id?: string;
+  name?: string;
+  tool?: string;
+  latencyMs?: number;
+  status?: string;
+  error?: string | null;
+}
+export interface RunTrace {
+  id: string;
+  agentId?: string | null;
+  agentName?: string | null;
+  threadId?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  tokens?: RunTraceTokens | null;
+  latencyMs?: number | null;
+  toolCalls?: number | (string | RunTraceToolCall)[] | null;
+  failureClass?: string | null;
+  error?: string | null;
+  startedAt?: number | string | null;
+  finishedAt?: number | string | null;
+}
+export type RunsResponse = RunTrace[] | { runs?: RunTrace[]; traces?: RunTrace[] };
