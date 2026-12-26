@@ -48,7 +48,7 @@ import { leaveRoom, loadRooms, onRoomEvent, openRooms, readRoom, roomsKey, rooms
 import { openSharedTables } from './tables.js';
 import { loadPause, onUsageEvent, openUsage, openPrices, usageKey, togglePauseBot, togglePauseAll } from './usage.js';
 import { checkOnboarding, runSetupAgain } from './onboarding.js';
-import { loadSecrets, onSecretEvent, answerFirstSecret } from './secrets.js';
+import { loadSecrets, onSecretEvent, answerFirstSecret, declineSecret, pendingSecretsForThread } from './secrets.js';
 import { detectApprovals, onApprovalEvent, loadApprovals, replaceApprovals, loadPolicy } from './approvals.js';
 import { cardAction, focusedCard, focusSecret, openRequests, requestsKey, selectRequest, syncRequests } from './pending.js';
 import { claim, invalidate, LiveList, whileCurrent } from './ownership.js';
@@ -105,7 +105,7 @@ export function createModel(o: InitOpts): Model {
     openId: null, view: 'chat', threads: {}, chat: {}, input: ed(), drafts: {}, draftAttachments: {}, sending: new Map(), failedSends: {}, clearing: new Set(), mutations: new Set(), histIdx: null, histDraft: '', attachments: [],
     panels: { idx: 0, loading: false, filesPath: '.', scroll: 0, memType: 'all', memScope: 'all', memBudget: null, memSettings: null }, attachPane: false, overlays: [], toast: null, quitArmedAt: 0, termFocused: true,
     takeovers: [], dismissedTakeovers: new Set(), browserSessions: {}, browser: null, termInfo: { cell: null, pixelMouse: false, da1: null },
-    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false, multipleChats: false, parallelTasks: false, scheduledBackups: false, sidebarSync: false, hybridMemory: false, unifiedOrchestration: false, sharedTables: false, installedImport: false, repositoryWorktree: false, repositoryWorkspaces: false, proactiveCheckins: false, workerModel: false }, sidebarRevision: 0, composerSkills: {}, composerMcp: {}, composerPopup: { idx: 0, dismissed: null }, chats: {}, chatTasks: {}, routes: {}, lastBootId: null, templates: [], runSettings: {}, contextUsage: {}, compaction: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], roomUnread: {}, roomSeeded: new Set(), pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun,
+    features: { agentMessaging: false, identity: false, takeover: false, messagingV2: false, approvalPolicy: false, secrets: false, rooms: false, usage: false, multipleChats: false, parallelTasks: false, scheduledBackups: false, sidebarSync: false, hybridMemory: false, unifiedOrchestration: false, sharedTables: false, installedImport: false, repositoryWorktree: false, repositoryWorkspaces: false, proactiveCheckins: false, workerModel: false }, sidebarRevision: 0, composerSkills: {}, composerMcp: {}, composerPopup: { idx: 0, dismissed: null }, chats: {}, chatTasks: {}, routes: {}, lastBootId: null, templates: [], runSettings: {}, contextUsage: {}, compaction: {}, agentMessages: [], peers: {}, policy: {}, secrets: [], dismissedSecrets: new Set(), rooms: [], roomUnread: {}, roomSeeded: new Set(), pause: { all: false, bots: [] }, onboardingAsked: false, digest: null, agentUnread: {}, update: null, firstRun: o.firstRun, welcomeQueue: [], welcomeBlocked: false, providerAsked: false,
   } as Model;
 }
 
@@ -641,16 +641,29 @@ export function onHello(m: Model, h: Hello, reconnect: boolean, ctx: Ctx) {
   ctx.log.info('hello', { replay: h.replay, reconnect, bootChanged });
 }
 
+const WELCOME_OVERLAY_IDS = new Set(['welcome-provider', 'welcome-setup', 'welcome-setup-retry']);
+export function isWelcomeOverlay(o: Overlay | undefined): boolean {
+  return o?.kind === 'picker' && !!o.id && WELCOME_OVERLAY_IDS.has(o.id);
+}
+
+/** Show a welcome modal upfront or queue it behind another welcome modal; never interrupt user navigation. */
+export function enqueueWelcome(m: Model, show: () => void) {
+  if (m.welcomeBlocked) return;
+  if (!m.overlays.length) { show(); return; }
+  if (isWelcomeOverlay(m.overlays.at(-1))) m.welcomeQueue.push(show);
+}
+
 /**
  * First run: if the server has no working provider yet, offer the coding-agent CLIs it detected
  * (GET /api/cli: claude, cursor-agent, gemini, codex, grok, agy) with mock as the fallback.
  * Servers without /api/cli skip this silently.
  */
 export function onboard(m: Model, ctx: Ctx) {
-  if (m.local.onboarded || m.onboardingAsked || m.overlays.some((o) => o.kind === 'picker' && o.id === 'welcome-provider')) return;
+  if (m.local.onboarded || m.providerAsked || m.onboardingAsked || m.welcomeBlocked || m.overlays.some((o) => o.kind === 'picker' && o.id === 'welcome-provider')) return;
   const current = claim(m, 'welcome-provider');
   const personalize = () => checkOnboarding(m, ctx);
   run(whileCurrent(ctx, current), Promise.all([ctx.api.providers(), ctx.api.get<{ clis?: CliStatus[] }>('/api/cli')]), (m, [pv, cl]) => {
+    if (m.welcomeBlocked || m.providerAsked) return;
     if (!Array.isArray(cl?.clis) || !Array.isArray(pv?.providers)) return personalize();
     const def = pv.default?.provider;
     const cur = pv.providers.find((p) => p.id === def);
@@ -694,8 +707,8 @@ export function onboard(m: Model, ctx: Ctx) {
         }, (m, e) => { saving = false; toast(m, `Couldn't save provider: ${errText(e)}`, 'error'); });
       },
     };
-    if (m.overlays.length) m.welcome = () => { if (current()) m.overlays.push(picker); };
-    else m.overlays.push(picker);
+    m.providerAsked = true;
+    enqueueWelcome(m, () => { if (current() && !m.welcomeBlocked) m.overlays.push(picker); });
   }, personalize);
 }
 
@@ -1031,9 +1044,8 @@ export function currentChatGeom(m: Model) {
 
 /** Called before each render: keeps a scrolled-up view still while new lines arrive, clamps selection. */
 export function reconcile(m: Model) {
-  if (!m.overlays.length && m.welcome) {
-    const show = m.welcome;
-    m.welcome = undefined;
+  if (!m.overlays.length && !m.welcomeBlocked && m.welcomeQueue.length) {
+    const show = m.welcomeQueue.shift()!;
     show();
   }
   syncRequests(m);
@@ -1226,18 +1238,31 @@ function slash(m: Model, s: string, ctx: Ctx): boolean {
     case '/main': clear(); goMainChat(m, ctx); return true;
     case '/tasks': clear(); openChatTasksOverlay(m, ctx); return true;
     case '/stop': {
+      const id = m.openId;
+      const thId = activeThread(m);
+      const blockedSecrets = id && thId ? pendingSecretsForThread(m, id, thId) : [];
       if (!arg) {
-        const thId = activeThread(m);
-        if (thId && m.running.has(thId)) { clear(); stop(m, ctx); return true; }
+        if (thId && (m.running.has(thId) || blockedSecrets.length > 0)) { clear(); stop(m, ctx); return true; }
         if (m.features.parallelTasks && thId && activeTasksForThread(m, thId).length > 0) return false;
         clear(); toast(m, 'Nothing is running in this chat.', 'info'); return true;
       }
       if (!m.features.parallelTasks) { clear(); toast(m, 'Parallel tasks need a newer Maestro.', 'info'); return true; }
+      if (id && thId && blockedSecrets.length > 0 && cancelBlockedSecretsByArg(m, id, thId, blockedSecrets, arg, ctx, 'Stopped.')) {
+        clear(); return true;
+      }
       return false; // let Maestro Stage 1 router handle `/stop #N` and `/stop all`
     }
-    case '/cancel':
+    case '/cancel': {
+      const id = m.openId;
+      const thId = activeThread(m);
+      const blockedSecrets = id && thId ? pendingSecretsForThread(m, id, thId) : [];
+      if (!arg && blockedSecrets.length > 0) { clear(); stop(m, ctx); return true; }
       if (!m.features.parallelTasks) { clear(); toast(m, 'Parallel tasks need a newer Maestro.', 'info'); return true; }
+      if (arg && id && thId && blockedSecrets.length > 0 && cancelBlockedSecretsByArg(m, id, thId, blockedSecrets, arg, ctx, 'Cancelled.')) {
+        clear(); return true;
+      }
       return false; // let Maestro Stage 1 router handle `/cancel` and `/cancel #N`
+    }
     case '/steer':
       if (!m.features.parallelTasks) { clear(); toast(m, 'Parallel tasks need a newer Maestro.', 'info'); return true; }
       if (!arg) { clear(); toast(m, 'Usage: /steer #N <instruction>', 'info'); return true; }
@@ -1265,14 +1290,66 @@ function slash(m: Model, s: string, ctx: Ctx): boolean {
 
 const nextTheme = (m: Model): ThemeName => (m.cfg.theme === 'navy' ? 'light' : m.cfg.theme === 'light' ? 'contrast' : 'navy');
 
+function cancelBlockedSecretsByArg(
+  m: Model,
+  id: string,
+  thId: string,
+  blockedSecrets: Model['secrets'],
+  arg: string,
+  ctx: Ctx,
+  label: string,
+): boolean {
+  const cid = selectedChatId(m, id);
+  const active = activeTasksForThread(m, thId);
+  if (arg.toLowerCase() === 'all') {
+    for (const r of blockedSecrets) declineSecret(m, r, ctx, { silent: true });
+    if (m.running.has(thId)) {
+      const req = cid === MAIN_CHAT_ID ? ctx.api.stop(id) : ctx.api.stop(id, cid);
+      run(ctx, req, () => {});
+    }
+    for (const tk of active) run(ctx, ctx.api.cancelChatTask(id, cid, tk.id), () => {});
+    syncRequests(m);
+    toast(m, label, 'info');
+    return true;
+  }
+  const match = /^#?(\d+)$/.exec(arg.trim());
+  if (!match) return false;
+  const num = Number(match[1]);
+  const task = active.find((tk) => tk.taskNumber === num);
+  const matching = blockedSecrets.filter((r) => r.taskNumber === num || (task && r.taskId === task.id) || (!r.taskId && r.taskNumber == null));
+  if (!matching.length) return false;
+  for (const r of matching) declineSecret(m, r, ctx, { silent: true });
+  if (task) run(ctx, ctx.api.cancelChatTask(id, cid, task.id), () => {});
+  syncRequests(m);
+  toast(m, label, 'info');
+  return true;
+}
+
 function stop(m: Model, ctx: Ctx): boolean {
   const id = m.openId;
   if (!id) return false;
   const cid = selectedChatId(m, id);
   const thId = threadForChat(id, cid);
-  if (!m.running.has(thId)) return false;
-  const req = cid === MAIN_CHAT_ID ? ctx.api.stop(id) : ctx.api.stop(id, cid);
-  run(ctx, req, (m, r) => toast(m, r?.stopped === true ? 'Stopped.' : r?.stopped === false ? 'Nothing was running.' : 'Stop not confirmed.', 'info'));
+  const blockedSecrets = pendingSecretsForThread(m, id, thId);
+  const isRunning = m.running.has(thId);
+  if (!isRunning && !blockedSecrets.length) return false;
+  for (const r of blockedSecrets) declineSecret(m, r, ctx, { silent: true });
+  if (blockedSecrets.length && m.features.parallelTasks) {
+    const taskIds = new Set(blockedSecrets.map((r) => r.taskId).filter((x): x is string => !!x));
+    const taskNums = new Set(blockedSecrets.map((r) => r.taskNumber).filter((x): x is number => typeof x === 'number'));
+    for (const tk of activeTasksForThread(m, thId)) {
+      if (taskIds.has(tk.id) || taskNums.has(tk.taskNumber) || tk.awaitingHuman === 'secret') {
+        run(ctx, ctx.api.cancelChatTask(id, cid, tk.id), () => {});
+      }
+    }
+  }
+  if (isRunning) {
+    const req = cid === MAIN_CHAT_ID ? ctx.api.stop(id) : ctx.api.stop(id, cid);
+    run(ctx, req, (m, r) => toast(m, r?.stopped === true ? 'Stopped.' : r?.stopped === false ? 'Nothing was running.' : 'Stop not confirmed.', 'info'));
+  } else {
+    toast(m, blockedSecrets.length > 1 ? `Cancelled ${blockedSecrets.length} pending secret requests.` : 'Cancelled pending secret request.', 'info');
+  }
+  syncRequests(m);
   return true;
 }
 
@@ -2186,6 +2263,10 @@ function finishMouseDrag(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, c
 
 function mouse(m: Model, ev: Extract<InputEvent, { type: 'mouse' }>, ctx: Ctx) {
   if (ev.pixels) return;
+  if ((m.conn.everOnline || m.conn.state === 'online') && (ev.action === 'down' || ev.action === 'wheelup' || ev.action === 'wheeldown') && !isWelcomeOverlay(m.overlays.at(-1))) {
+    m.welcomeBlocked = true;
+    m.welcomeQueue.length = 0;
+  }
   if (m.overlays.length && m.mouseDrag) m.mouseDrag = null;
   if (m.mouseDrag && (ev.action === 'drag' || ev.action === 'up')) {
     if (ev.action === 'drag' && ev.button !== 0) return;
@@ -2344,6 +2425,10 @@ function key(m: Model, k: Key, ctx: Ctx) {
     if (k.id === 'r') ctx.reconnectNow();
     if (k.id === 's') serverForm(m, ctx);
     return;
+  }
+  if (!isWelcomeOverlay(m.overlays.at(-1))) {
+    m.welcomeBlocked = true;
+    m.welcomeQueue.length = 0;
   }
   if (k.id === 'ctrl+c') return ctrlC(m, ctx);
   // A single read can combine Esc with a printable key or Tab. Explicit CSI Alt+Tab is unambiguous.

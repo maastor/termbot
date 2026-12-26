@@ -107,6 +107,80 @@ describe('optional first-run routine at 80x24', () => {
     await s.flush();
     expect(s.screen()).toContain('Welcome to Maestro');
   });
+
+  it('does not interrupt fresh navigation or swallow keys when delayed welcome modals arrive', async () => {
+    let resolveProviders!: (v: unknown) => void;
+    let resolveOnboarding!: (v: unknown) => void;
+    const m = onlineModel(bots, { rows: 24, cols: 80 });
+    m.firstRun = true;
+    const ctx = fakeCtx(() => m, {
+      agents: bots,
+      providers: () => new Promise(r => { resolveProviders = r; }),
+      get: { clis: [] },
+      onboarding: () => new Promise(r => { resolveOnboarding = r; }),
+    });
+    const press = (...ids: string[]) => {
+      for (const id of ids) update(m, { type: 'key', key: id.length === 1 ? printable(id) : key(id) }, ctx);
+    };
+    loadAll(m, ctx);
+    // User starts navigating before delayed welcome responses arrive
+    press('j', 'enter', ...'hi');
+    expect(m.openId).toBe(bots[1].id);
+    expect(m.input.text).toBe('hi');
+
+    resolveProviders({ providers: [{ id: 'mock', kind: 'mock' }], default: { provider: 'mock' } });
+    await settle(ctx);
+    expect(m.overlays).toHaveLength(0);
+    expect(m.welcomeQueue).toHaveLength(0);
+
+    // Even a separate delayed onboarding response must not pop over navigation
+    checkOnboarding(m, ctx);
+    resolveOnboarding?.(onboarding);
+    await settle(ctx);
+    expect(m.overlays).toHaveLength(0);
+
+    // Subsequent keys still reach the composer and are not swallowed
+    press('!');
+    expect(m.input.text).toBe('hi!');
+  });
+
+  it('does not ambush after closing a user-opened overlay, and shows provider welcome at most once per session', async () => {
+    let resolveOnboarding!: (v: unknown) => void;
+    const m = onlineModel(bots, { rows: 24, cols: 80 });
+    const ctx = fakeCtx(() => m, {
+      agents: bots,
+      onboarding: () => new Promise(r => { resolveOnboarding = r; }),
+    });
+    const press = (...ids: string[]) => {
+      for (const id of ids) update(m, { type: 'key', key: id.length === 1 ? printable(id) : key(id) }, ctx);
+    };
+    checkOnboarding(m, ctx);
+    press('?');
+    expect(m.overlays.at(-1)?.kind).toBe('help');
+    resolveOnboarding(onboarding);
+    await settle(ctx);
+    press('escape');
+    expect(m.overlays).toHaveLength(0);
+
+    // Provider welcome shows once upfront and does not reappear on reconnect when onboarding is not needed
+    const m2 = onlineModel(bots, { rows: 24, cols: 80 });
+    m2.firstRun = true;
+    const ctx2 = fakeCtx(() => m2, {
+      agents: bots,
+      providers: { providers: [{ id: 'mock', kind: 'mock' }], default: { provider: 'mock' } },
+      get: { clis: [] },
+      onboarding: { needed: false },
+    });
+    loadAll(m2, ctx2);
+    await settle(ctx2);
+    expect(m2.overlays.at(-1)).toMatchObject({ kind: 'picker', id: 'welcome-provider' });
+    update(m2, { type: 'key', key: key('escape') }, ctx2);
+    await settle(ctx2);
+    expect(m2.overlays).toHaveLength(0);
+    loadAll(m2, ctx2);
+    await settle(ctx2);
+    expect(m2.overlays).toHaveLength(0);
+  });
 });
 
 describe('Run setup again', () => {

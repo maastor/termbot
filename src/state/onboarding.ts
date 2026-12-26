@@ -8,7 +8,7 @@ import type { OnboardingBody } from '../api/types.js';
 import { loadRows, openAdmin } from './admin.js';
 import type { Model, Overlay } from './model.js';
 import { claim, whileCurrent } from './ownership.js';
-import { confirm, errText, field, form, mutate, openAgent, run, submitForm, toast, loadAll, type Ctx } from './update.js';
+import { confirm, enqueueWelcome, errText, field, form, mutate, openAgent, run, submitForm, toast, loadAll, type Ctx } from './update.js';
 
 export const STYLES = ['concise', 'balanced', 'detailed'] as const;
 export const validZone = (tz: string) => { try { new Intl.DateTimeFormat('en', { timeZone: tz }); return true; } catch { return false; } };
@@ -19,20 +19,20 @@ const choices = (rows?: Choice[]): Choice[] => Array.isArray(rows)
   ? rows.filter(t => typeof t?.id === 'string' && t.id && typeof t.name === 'string' && t.name)
   : [];
 
-/** Defer the prompt until the provider picker or another dialog closes. */
+/** Defer the prompt until the provider picker closes; never interrupt active user navigation. */
 export function checkOnboarding(m: Model, ctx: Ctx) {
-  if (m.onboardingAsked) return;
+  if (m.onboardingAsked || m.welcomeBlocked) return;
   const current = claim(m, 'onboarding');
   const offer = (picker: Extract<Overlay, { kind: 'picker' }>) => {
+    if (m.welcomeBlocked) return;
     m.onboardingAsked = true;
-    if (m.overlays.length) m.welcome = () => { if (current()) m.overlays.push(picker); };
-    else m.overlays.push(picker);
+    enqueueWelcome(m, () => { if (current() && !m.welcomeBlocked) m.overlays.push(picker); });
   };
   run(whileCurrent(ctx, current), ctx.api.onboarding(), (m, s) => {
-    if (s?.needed !== true || m.onboardingAsked) return;
+    if (s?.needed !== true || m.onboardingAsked || m.welcomeBlocked) return;
     const extras = choices(s.templates).length ? ' Optional first bot and daily brief.' : choices(s.agents).length ? ' Optional daily brief.' : '';
     const welcome: Extract<Overlay, { kind: 'picker' }> = {
-      kind: 'picker', title: 'Welcome to Maestro: set up now?', idx: 0,
+      kind: 'picker', id: 'welcome-setup', title: 'Welcome to Maestro: set up now?', idx: 0,
       note: `Name, time zone and answer style.${extras} Tab moves between fields. Esc asks again next time.`,
       items: [{ label: 'Set up now', value: 'now' }, { label: 'Skip', hint: 'change nothing', value: 'skip' }],
       pick: v => {
@@ -47,7 +47,7 @@ export function checkOnboarding(m: Model, ctx: Ctx) {
     offer(welcome);
   }, (m, e) => {
     if (e instanceof ApiError && (e.status === 404 || e.status === 405)) return;
-    offer({ kind: 'picker', title: 'Setup unavailable', note: errText(e), idx: 0,
+    offer({ kind: 'picker', id: 'welcome-setup-retry', title: 'Setup unavailable', note: errText(e), idx: 0,
       items: [{ label: 'Retry setup', value: 'retry' }, { label: 'Decide later', value: 'later' }],
       pick: v => { if (v === 'retry') { m.onboardingAsked = false; checkOnboarding(m, ctx); } },
     });

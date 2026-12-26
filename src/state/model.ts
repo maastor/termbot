@@ -209,7 +209,12 @@ export interface Model {
   update: { latest?: string; status?: 'available' | 'staged' | 'rolled-back'; channel?: Channel; failedVersion?: string; reason?: string } | null;
   /** True when this is the first run (no config file): show onboarding on connection failure. */
   firstRun: boolean;
-  welcome?: () => void;
+  /** Upfront welcome modals queued behind an active welcome modal. */
+  welcomeQueue: (() => void)[];
+  /** True once the user navigates outside a welcome modal, preventing delayed welcome modals from interrupting. */
+  welcomeBlocked: boolean;
+  /** True once the first-run provider picker has been shown in this session. */
+  providerAsked: boolean;
 }
 
 export const DEFAULT_CHAT = (): ChatState => ({ scroll: 0, sel: null, mouseSel: null, expanded: {}, lastTotal: 0 });
