@@ -36,7 +36,8 @@ import { onServerUpdateEvent, openServerUpdates } from './server-update.js';
 import { openTraces } from './traces.js';
 import { openVaults } from './vaults.js';
 import { openEvals } from './evals.js';
-import { openGoals } from './goals.js';
+import { openGoalCheckins, openGoals } from './goals.js';
+import { onTelemetryEvent, openTelemetry } from './telemetry.js';
 import { openConnectors } from './connectors.js';
 import { openTriggers } from './triggers.js';
 import { exportBot, importBot } from './portable.js';
@@ -754,6 +755,7 @@ export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
   if (e.type === 'checkin') onCheckinEvent(m, e as { type: string; agentId?: string; text?: string });
   if (e.type === 'computer' || e.type === 'computers_changed') invalidate(m, 'computer-choice');
   onServerUpdateEvent(m, e);
+  onTelemetryEvent(m, e, ctx);
   onAdminEvent(m, e, ctx);
   if (onTakeoverEvent(m, e, ctx)) { invalidate(m, 'takeovers'); return syncRequests(m); }
   const isChatTaskEvt = e.type.startsWith('chat_task.');
@@ -1224,13 +1226,13 @@ function send(m: Model, ctx: Ctx, retry?: Draft, confirmed = false) {
 }
 
 const WORKSPACE_CMDS = ['/operator', '/search', '/repo', '/workspaces', '/btw'];
-const KNOWN_SLASH_CMDS = new Set(['/compact', '/clear', '/retry', '/copy', '/chat', '/chats', '/side', '/main', '/tasks', '/traces', '/runs', '/vaults', '/vault', '/evals', '/eval', '/goals', '/goal', '/connectors', '/connector', '/channels', '/channel', '/stop', '/cancel', '/steer', '/task', '/help', '/theme', '/attach', ...WORKSPACE_CMDS]);
+const KNOWN_SLASH_CMDS = new Set(['/compact', '/clear', '/retry', '/copy', '/chat', '/chats', '/side', '/main', '/tasks', '/traces', '/runs', '/vaults', '/vault', '/evals', '/eval', '/goals', '/goal', '/telemetry', '/connectors', '/connector', '/channels', '/channel', '/stop', '/cancel', '/steer', '/task', '/help', '/theme', '/attach', ...WORKSPACE_CMDS]);
 const SINGLE_SLASH_WORD_RE = /^\/[a-zA-Z][a-zA-Z0-9_-]*$/;
 
 function slash(m: Model, s: string, ctx: Ctx): boolean {
   const [name] = s.split(/\s+/, 1);
   const lower = name.toLowerCase();
-  const cmd = WORKSPACE_CMDS.includes(lower) || lower === '/side' || lower === '/main' || lower === '/compact' || lower === '/traces' || lower === '/runs' || lower === '/vaults' || lower === '/vault' || lower === '/evals' || lower === '/eval' || lower === '/goals' || lower === '/goal' || lower === '/connectors' || lower === '/connector' || lower === '/channels' || lower === '/channel' ? lower : name;
+  const cmd = WORKSPACE_CMDS.includes(lower) || lower === '/side' || lower === '/main' || lower === '/compact' || lower === '/traces' || lower === '/runs' || lower === '/vaults' || lower === '/vault' || lower === '/evals' || lower === '/eval' || lower === '/goals' || lower === '/goal' || lower === '/telemetry' || lower === '/connectors' || lower === '/connector' || lower === '/channels' || lower === '/channel' ? lower : name;
   const arg = s.slice(cmd.length).trim();
   const clear = () => {
     m.input = ed();
@@ -1247,10 +1249,16 @@ function slash(m: Model, s: string, ctx: Ctx): boolean {
     case '/goals': case '/goal': {
       clear();
       const a = arg.toLowerCase();
+      if (a === 'checkins' || a === 'checkin') {
+        openGoals(m, ctx);
+        openGoalCheckins(m, ctx);
+        return true;
+      }
       const status = a === 'active' || a === 'paused' || a === 'done' ? a : undefined;
       openGoals(m, ctx, status ? { status } : {});
       return true;
     }
+    case '/telemetry': clear(); openTelemetry(m, ctx); return true;
     case '/connectors': case '/connector': {
       clear();
       const a = arg.toLowerCase();
@@ -1956,6 +1964,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'vaults': openVaults(m, ctx); return;
     case 'evals': openEvals(m, ctx); return;
     case 'goals': openGoals(m, ctx); return;
+    case 'telemetry': openTelemetry(m, ctx); return;
     case 'connectors': openConnectors(m, ctx); return;
     case 'policy': openPolicy(m, ctx); return;
     case 'policy-bot': pickLevel(m, ctx, 'agent'); return;

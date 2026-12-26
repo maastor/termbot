@@ -1,12 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import { Api, ApiError } from '../../src/api/client.js';
-import type { Goal, GoalActivity, GoalDetailResponse, GoalsListResponse } from '../../src/api/types.js';
+import type {
+  Goal,
+  GoalActivity,
+  GoalCheckinRunResult,
+  GoalCheckinsView,
+  GoalDetailResponse,
+  GoalsListResponse,
+} from '../../src/api/types.js';
 import { commands } from '../../src/state/commands.js';
 import { termbotSlashCommands } from '../../src/state/composer.js';
 import {
+  formatGoalCheckinRunResult,
+  formatGoalCheckinsView,
   formatGoalDetail,
   formatGoalRow,
+  isGoalCheckinsView,
   nextGoalStatus,
+  openGoalCheckins,
   openGoals,
 } from '../../src/state/goals.js';
 import { act, onEvent, update } from '../../src/state/update.js';
@@ -395,5 +406,352 @@ describe('goals overlay, slash commands & CRUD flows', () => {
     openGoals(m, ctx500);
     await settle(ctx500);
     expect(view(m).toText()).toContain('Goals DB offline');
+  });
+});
+
+const sampleCheckins: GoalCheckinsView = {
+  proactive: false,
+  timezone: 'UTC',
+  inQuietHours: false,
+  activeGoalsCount: 1,
+  slots: {
+    morning: {
+      enabled: false,
+      time: '09:00',
+      nextRunAt: null,
+      lastSlotAt: null,
+      lastRunAt: null,
+      lastStatus: null,
+      lastReason: null,
+      lastEntriesCount: 0,
+    },
+    afternoon: {
+      enabled: true,
+      time: '14:00',
+      nextRunAt: null,
+      lastSlotAt: null,
+      lastRunAt: NOW - 600_000,
+      lastStatus: 'ok',
+      lastReason: null,
+      lastEntriesCount: 1,
+    },
+    evening: {
+      enabled: false,
+      time: '19:00',
+      nextRunAt: null,
+      lastSlotAt: null,
+      lastRunAt: null,
+      lastStatus: null,
+      lastReason: null,
+      lastEntriesCount: 0,
+    },
+  },
+  quietHours: {
+    enabled: false,
+    start: '22:00',
+    end: '07:00',
+  },
+};
+
+const samplePreviewResult: GoalCheckinRunResult = {
+  preview: true,
+  ran: true,
+  slot: 'morning',
+  proactive: false,
+  inQuietHours: false,
+  quiet: false,
+  skippedReason: null,
+  evaluatedGoals: 1,
+  suppressedCount: 0,
+  items: [
+    {
+      goalId: 'goal-1',
+      goalTitle: 'Ship durable goals',
+      briefing: 'Slice 2 check-in overlay is almost done.',
+      suggestedNextActions: ['Run vitest suite'],
+      addedNextActions: [],
+    },
+  ],
+  entriesCreated: [],
+  at: NOW,
+};
+
+const sampleRunResult: GoalCheckinRunResult = {
+  preview: false,
+  ran: true,
+  slot: 'morning',
+  proactive: true,
+  inQuietHours: false,
+  quiet: false,
+  skippedReason: null,
+  evaluatedGoals: 1,
+  suppressedCount: 0,
+  items: [
+    {
+      goalId: 'goal-1',
+      goalTitle: 'Ship durable goals',
+      briefing: 'Logged morning progress.',
+      suggestedNextActions: ['Verify typecheck'],
+      addedNextActions: ['Verify typecheck'],
+      activityId: 'act-9',
+    },
+  ],
+  entriesCreated: [
+    {
+      id: 'act-9',
+      goalId: 'goal-1',
+      kind: 'action',
+      summary: '[Morning check-in] Logged morning progress.',
+      actor: 'checkin:morning',
+      createdAt: NOW,
+    },
+  ],
+  at: NOW,
+};
+
+describe('Api goal check-ins methods & absent-endpoint handling', () => {
+  function mockFetch(routes: Record<string, { status: number; body: unknown }>) {
+    const seen: { method: string; path: string; header: string | null; body: unknown }[] = [];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const u = new URL(url);
+      const headers = new Headers(init?.headers);
+      const rawBody = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      seen.push({
+        method: init?.method ?? 'GET',
+        path: u.pathname + u.search,
+        header: headers.get('x-maestro'),
+        body: rawBody,
+      });
+      const hit = routes[u.pathname] ?? { status: 404, body: { error: 'Not found', code: 'http_404' } };
+      return new Response(JSON.stringify(hit.body), {
+        status: hit.status,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+    return { fetchImpl, seen };
+  }
+
+  it('calls GET/PUT /api/goals/checkins, preview, and run with strict allowlisted bodies', async () => {
+    const { fetchImpl, seen } = mockFetch({
+      '/api/goals/checkins': { status: 200, body: sampleCheckins },
+      '/api/goals/checkins/preview': { status: 200, body: samplePreviewResult },
+      '/api/goals/checkins/run': { status: 200, body: sampleRunResult },
+    });
+    const api = new Api({ baseUrl: 'http://127.0.0.1:7777', fetchImpl });
+
+    expect(await api.goalCheckins()).toEqual(sampleCheckins);
+    await api.putGoalCheckins({
+      proactive: true,
+      slots: { morning: { enabled: true, time: '08:30' } },
+      quietHours: { enabled: true, start: '23:00', end: '06:30' },
+      ...({ extraField: 'ignored' } as Record<string, unknown>),
+    });
+    await api.previewGoalCheckins({ slot: 'morning', goalId: 'goal-1', ...({ extra: 1 } as Record<string, unknown>) });
+    await api.runGoalCheckins({ slot: 'morning', force: true, ...({ bogus: true } as Record<string, unknown>) });
+
+    expect(seen).toEqual([
+      { method: 'GET', path: '/api/goals/checkins', header: '1', body: undefined },
+      {
+        method: 'PUT',
+        path: '/api/goals/checkins',
+        header: '1',
+        body: {
+          proactive: true,
+          slots: { morning: { enabled: true, time: '08:30' } },
+          quietHours: { enabled: true, start: '23:00', end: '06:30' },
+        },
+      },
+      { method: 'POST', path: '/api/goals/checkins/preview', header: '1', body: { slot: 'morning', goalId: 'goal-1' } },
+      { method: 'POST', path: '/api/goals/checkins/run', header: '1', body: { slot: 'morning', force: true } },
+    ]);
+  });
+
+  it('returns null for absent/legacy check-ins responses (404 http_404, Slice-1 404 not_found, 405, 503, non-checkins JSON) and propagates 500', async () => {
+    for (const resp of [
+      { status: 404, body: { error: 'Not Found', code: 'http_404' } },
+      { status: 404, body: { error: 'Goal not found', code: 'not_found' } },
+      { status: 405, body: { error: 'Method Not Allowed' } },
+      { status: 503, body: { error: 'Goal check-ins disabled', code: 'unavailable' } },
+      { status: 200, body: { messages: [] } },
+    ]) {
+      const { fetchImpl } = mockFetch({ '/api/goals/checkins': resp });
+      const api = new Api({ baseUrl: 'http://127.0.0.1:7777', fetchImpl });
+      expect(await api.goalCheckins()).toBeNull();
+    }
+
+    const fail = mockFetch({ '/api/goals/checkins': { status: 500, body: { error: 'Check-ins boom' } } });
+    const apiFail = new Api({ baseUrl: 'http://127.0.0.1:7777', fetchImpl: fail.fetchImpl });
+    await expect(apiFail.goalCheckins()).rejects.toThrow('Check-ins boom');
+  });
+});
+
+describe('goal check-ins overlay & flows', () => {
+  it('formats view and run result cleanly and validates view shape', () => {
+    expect(isGoalCheckinsView(sampleCheckins)).toBe(true);
+    expect(isGoalCheckinsView({ messages: [] })).toBe(false);
+    const formatted = formatGoalCheckinsView(sampleCheckins, NOW);
+    expect(formatted.rows.map((r) => r.id)).toEqual(['proactive', 'slot:morning', 'slot:afternoon', 'slot:evening', 'quietHours']);
+    expect(formatted.head[0]).toContain('Proactive: off');
+    expect(formatted.head[0]).toContain('slots: 1/3');
+
+    const previewText = formatGoalCheckinRunResult(samplePreviewResult, NOW);
+    expect(previewText).toContain('dry-run');
+    expect(previewText).toContain('Run vitest suite');
+
+    const runText = formatGoalCheckinRunResult(sampleRunResult, NOW);
+    expect(runText).toContain('Manual run');
+    expect(runText).toContain('Verify typecheck');
+  });
+
+  it('opens check-ins from /goals (key c) and /goals checkins, toggles, edits with validation, previews, runs, and reloads on SSE', async () => {
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    let state = structuredClone(sampleCheckins);
+    const ctx = fakeCtx(() => m, {
+      goals: sampleList,
+      goalCheckins: () => structuredClone(state),
+      putGoalCheckins: (patch: Record<string, any>) => {
+        if (patch.proactive !== undefined) state.proactive = patch.proactive;
+        if (patch.slots?.morning?.enabled !== undefined) state.slots.morning.enabled = patch.slots.morning.enabled;
+        if (patch.slots?.morning?.time !== undefined) state.slots.morning.time = patch.slots.morning.time;
+        if (patch.quietHours?.enabled !== undefined) state.quietHours.enabled = patch.quietHours.enabled;
+        if (patch.quietHours?.start !== undefined) state.quietHours.start = patch.quietHours.start;
+        if (patch.quietHours?.end !== undefined) state.quietHours.end = patch.quietHours.end;
+        return structuredClone(state);
+      },
+      previewGoalCheckins: () => samplePreviewResult,
+      runGoalCheckins: () => (state.proactive
+        ? sampleRunResult
+        : { ...sampleRunResult, ran: false, quiet: true, skippedReason: 'proactivity_disabled', items: [], entriesCreated: [] }),
+    });
+
+    openGoals(m, ctx);
+    await settle(ctx);
+    expect(view(m).toText()).toContain('check-ins: 1/3');
+
+    // Open check-ins overlay via c
+    update(m, { type: 'key', key: printable('c') }, ctx);
+    await settle(ctx);
+    const screen = view(m).toText();
+    expect(screen).toContain('Goal check-ins');
+    expect(screen).toContain('Proactive goal check-ins');
+    expect(screen.split('\n').every((line) => line.length <= 80)).toBe(true);
+
+    // Run while proactive is off shows opt-in hint
+    update(m, { type: 'key', key: printable('R') }, ctx);
+    await settle(ctx);
+    expect(m.toast?.text).toContain('Enable proactive goal check-ins first');
+
+    // Toggle proactive on (row 0)
+    update(m, { type: 'key', key: key('space') }, ctx);
+    await settle(ctx);
+    expect(ctx.calls.find((c) => c.name === 'putGoalCheckins')?.args[0]).toEqual({ proactive: true });
+    expect(state.proactive).toBe(true);
+
+    // Move to Morning slot, toggle on, edit time with invalid then valid HH:MM
+    update(m, { type: 'key', key: key('down') }, ctx);
+    update(m, { type: 'key', key: key('space') }, ctx);
+    await settle(ctx);
+    expect(state.slots.morning.enabled).toBe(true);
+
+    update(m, { type: 'key', key: printable('e') }, ctx);
+    expect(m.overlays.at(-1)?.kind).toBe('form');
+    for (let i = 0; i < 5; i++) update(m, { type: 'key', key: key('backspace') }, ctx);
+    for (const ch of '25:99') update(m, { type: 'key', key: printable(ch) }, ctx);
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    expect((m.overlays.at(-1) as { error?: string }).error).toContain('HH:MM');
+    for (let i = 0; i < 5; i++) update(m, { type: 'key', key: key('backspace') }, ctx);
+    for (const ch of '08:15') update(m, { type: 'key', key: printable(ch) }, ctx);
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+    expect(state.slots.morning.time).toBe('08:15');
+
+    // Preview Morning slot (p)
+    update(m, { type: 'key', key: printable('p') }, ctx);
+    await settle(ctx);
+    expect(ctx.calls.find((c) => c.name === 'previewGoalCheckins')?.args[0]).toEqual({ slot: 'morning' });
+    expect(view(m).toText()).toContain('dry-run');
+    update(m, { type: 'key', key: key('escape') }, ctx);
+
+    // Run Morning slot (R) while proactive is on
+    update(m, { type: 'key', key: printable('R') }, ctx);
+    await settle(ctx);
+    expect(ctx.calls.filter((c) => c.name === 'runGoalCheckins').at(-1)?.args[0]).toEqual({ slot: 'morning', force: true });
+    expect(view(m).toText()).toContain('Logged morning progress.');
+    update(m, { type: 'key', key: key('escape') }, ctx);
+
+    // Quiet hours edit & toggle (row 4)
+    update(m, { type: 'key', key: key('end') }, ctx);
+    update(m, { type: 'key', key: key('space') }, ctx);
+    await settle(ctx);
+    expect(state.quietHours.enabled).toBe(true);
+
+    update(m, { type: 'key', key: printable('e') }, ctx);
+    expect(m.overlays.at(-1)?.kind).toBe('form');
+    for (let i = 0; i < 5; i++) update(m, { type: 'key', key: key('backspace') }, ctx);
+    for (const ch of '23:00') update(m, { type: 'key', key: printable(ch) }, ctx);
+    update(m, { type: 'key', key: key('tab') }, ctx);
+    for (let i = 0; i < 5; i++) update(m, { type: 'key', key: key('backspace') }, ctx);
+    for (const ch of '06:30') update(m, { type: 'key', key: printable(ch) }, ctx);
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+    expect(state.quietHours.start).toBe('23:00');
+    expect(state.quietHours.end).toBe('06:30');
+
+    // SSE goals_changed reloads check-ins
+    const beforeSse = ctx.calls.filter((c) => c.name === 'goalCheckins').length;
+    onEvent(m, { type: 'goals_changed' }, ctx);
+    await settle(ctx);
+    expect(ctx.calls.filter((c) => c.name === 'goalCheckins').length).toBeGreaterThan(beforeSse);
+
+    // Close overlays and open directly via /goals checkins
+    update(m, { type: 'key', key: key('escape') }, ctx);
+    update(m, { type: 'key', key: key('escape') }, ctx);
+    m.input = { text: '/goals checkins', cursor: 15 };
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+    expect(m.overlays.at(-1)?.kind).toBe('admin');
+    expect(view(m).toText()).toContain('Goal check-ins');
+  });
+
+  it('degrades gracefully when check-ins endpoint is absent on old/Slice-1 servers and guards actions', async () => {
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    for (const err of [
+      null,
+      new ApiError(404, 'not_found', 'Goal not found'),
+      new ApiError(405, 'http_405', 'Method Not Allowed'),
+      new ApiError(503, 'unavailable', 'Disabled'),
+    ]) {
+      const ctx = fakeCtx(() => m, {
+        goalCheckins: () => err,
+      });
+      if (err === null) {
+        const orig = ctx.api;
+        ctx.api = new Proxy(orig, {
+          get(target, prop) {
+            if (prop === 'goalCheckins') {
+              return () => {
+                const p = Promise.resolve(null);
+                ctx.pending.push(p);
+                return p;
+              };
+            }
+            return (target as unknown as Record<PropertyKey, unknown>)[prop];
+          },
+        });
+      }
+      openGoalCheckins(m, ctx);
+      await settle(ctx);
+      const screen = view(m).toText();
+      expect(screen).toContain('Goal check-ins are not available');
+      expect(screen).toContain('Endpoint unavailable');
+      const callsBefore = ctx.calls.length;
+      update(m, { type: 'key', key: key('space') }, ctx);
+      update(m, { type: 'key', key: printable('e') }, ctx);
+      update(m, { type: 'key', key: printable('p') }, ctx);
+      update(m, { type: 'key', key: printable('R') }, ctx);
+      expect(ctx.calls.length).toBe(callsBefore);
+      update(m, { type: 'key', key: key('escape') }, ctx);
+    }
   });
 });

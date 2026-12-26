@@ -270,6 +270,9 @@ export function panelItems(m: Model, w = 60): PanelItem[] {
       });
       for (const sc of SETTINGS_SCREENS) {
         const enabled = screenAvailable(m, sc.cmd);
+        const telemetrySuffix = sc.key === ':open-telemetry' && typeof m.panels.settings?.telemetryEnabled === 'boolean'
+          ? ` · ${m.panels.settings.telemetryEnabled ? 'on' : 'off'}`
+          : '';
         rows.push({
           key: sc.key,
           header: !enabled,
@@ -277,7 +280,7 @@ export function panelItems(m: Model, w = 60): PanelItem[] {
           cols: [
             { text: !enabled ? '  ' : a ? '- ' : '· ', style: { fg: C(t.accent) } },
             { text: sc.label.padEnd(11), style: { fg: C(t.strong), bold: true } },
-            { text: enabled ? sc.desc : 'Unavailable on this server', style: dim },
+            { text: enabled ? `${sc.desc}${telemetrySuffix}` : 'Unavailable on this server', style: dim },
             ...(enabled && sc.shortcut ? [{ text: `  (${sc.shortcut})`, style: { fg: C(t.faint) } }] : []),
           ],
           detail: '',

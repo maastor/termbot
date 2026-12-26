@@ -47,6 +47,7 @@ export function commands(m: Model): Command[] {
   add('vaults', 'Vaults (keys, grants, audit)', '/vaults');
   add('evals', 'Usage evals (cases and suite runs)', '/evals');
   add('goals', 'Goals (durable goals and activity)', '/goals');
+  add('telemetry', 'Telemetry & privacy (opt-in, queue)', '/telemetry');
   add('connectors', 'Connectors (MCP catalog, install)', '/connectors');
   add('pause-bot', m.pause.bots.includes(target ?? '') ? 'Resume this bot' : 'Pause this bot', 'P', m.features.usage && !!target && !m.pause.all);
   add('pause-all', m.pause.all ? 'Resume all except individually paused bots' : 'Pause every bot', 'U then P', m.features.usage);
