@@ -1104,7 +1104,7 @@ function lastReply(m: Model): Message | undefined {
 }
 function retryMessage(m: Model, ctx: Ctx) {
   const th = activeThread(m), bot = m.openId;
-  if (!th || !bot) return;
+  if (!th || !bot) { toast(m, 'Open a bot first.', 'info'); return; }
   if (m.failedSends[th]?.length) return chooseFailed(m, th, draft => {
     if (m.openId === bot && activeThread(m) === th) send(m, ctx, draft);
   });
@@ -1646,6 +1646,12 @@ function openOrToast(m: Model): Agent | null {
   return a ?? null;
 }
 
+function targetOrToast(m: Model): Agent | null {
+  const a = targetAgent(m);
+  if (!a) toast(m, 'Select a bot first.', 'info');
+  return a ?? null;
+}
+
 const unsupported = 'needs a newer Maestro';
 
 function runMenuContent(m: Model, a: Agent) {
@@ -2018,40 +2024,40 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
   if (a.startsWith('open:')) { openAgent(m, a.slice(5), ctx); return; }
   switch (a) {
     case 'new-agent': newBot(m, ctx); return;
-    case 'edit-agent': if (agent) agentForm(m, ctx, agent); return;
-    case 'rename-agent': if (agent) form(m, `Rename ${agent.name}`, [field('name', 'Name', agent.name)], (v) => {
+    case 'edit-agent': { const t = targetOrToast(m); if (t) agentForm(m, ctx, t); return; }
+    case 'rename-agent': { const t = targetOrToast(m); if (t) form(m, `Rename ${t.name}`, [field('name', 'Name', t.name)], (v) => {
       const name = v.name.trim(); if (!name) return; if (!writable(m)) return; m.overlays.pop();
-      run(ctx, ctx.api.updateAgent(agent.id, { name }), (m, s) => { const i = m.agents.findIndex((x) => x.id === s.id); if (i >= 0) m.agents[i] = { ...m.agents[i], ...s }; toast(m, 'Renamed.', 'ok'); });
-    }, 'rename'); return;
-    case 'delete-agent': if (agent) confirm(m, `Delete ${agent.name}?`, `This deletes ${agent.name}'s chat history, tasks and routines on the server. It can't be undone.`, () => {
+      run(ctx, ctx.api.updateAgent(t.id, { name }), (m, s) => { const i = m.agents.findIndex((x) => x.id === s.id); if (i >= 0) m.agents[i] = { ...m.agents[i], ...s }; toast(m, 'Renamed.', 'ok'); });
+    }, 'rename'); return; }
+    case 'delete-agent': { const t = targetOrToast(m); if (t) confirm(m, `Delete ${t.name}?`, `This deletes ${t.name}'s chat history, tasks and routines on the server. It can't be undone.`, () => {
       if (!writable(m)) return;
-      run(ctx, ctx.api.deleteAgent(agent.id), (m) => {
+      run(ctx, ctx.api.deleteAgent(t.id), (m) => {
         invalidate(m, 'agents');
-        setAgents(m, m.agents.filter((x) => x.id !== agent.id), ctx);
-        toast(m, `Deleted ${agent.name}.`, 'ok');
+        setAgents(m, m.agents.filter((x) => x.id !== t.id), ctx);
+        toast(m, `Deleted ${t.name}.`, 'ok');
       });
-    }, true); return;
-    case 'pin': if (agent) {
+    }, true); return; }
+    case 'pin': { const t = targetOrToast(m); if (t) {
       const next = snapshotSidebarLocal(m.local);
-      if (next.pins.includes(agent.id)) {
-        next.pins = next.pins.filter((x) => x !== agent.id);
-        if (next.primary === agent.id) next.primary = null;
-        toast(m, `Unpinned ${agent.name}`, 'info');
+      if (next.pins.includes(t.id)) {
+        next.pins = next.pins.filter((x) => x !== t.id);
+        if (next.primary === t.id) next.primary = null;
+        toast(m, `Unpinned ${t.name}`, 'info');
       } else {
-        next.pins.push(agent.id);
-        toast(m, `Pinned ${agent.name}`, 'ok');
+        next.pins.push(t.id);
+        toast(m, `Pinned ${t.name}`, 'ok');
       }
       persistSidebarChange(m, next, ctx);
       ensureBotVisible(m);
-    } return;
-    case 'primary': if (agent) {
+    } return; }
+    case 'primary': { const t = targetOrToast(m); if (t) {
       const next = snapshotSidebarLocal(m.local);
-      next.primary = next.primary === agent.id ? null : agent.id;
-      if (next.primary) next.pins = [agent.id, ...next.pins.filter((x) => x !== agent.id)];
+      next.primary = next.primary === t.id ? null : t.id;
+      if (next.primary) next.pins = [t.id, ...next.pins.filter((x) => x !== t.id)];
       persistSidebarChange(m, next, ctx);
-      toast(m, next.primary ? `${agent.name} is your primary bot ★` : 'No primary bot.', 'ok');
-    } return;
-    case 'section': if (agent) pickSection(m, agent, ctx); return;
+      toast(m, next.primary ? `${t.name} is your primary bot ★` : 'No primary bot.', 'ok');
+    } return; }
+    case 'section': { const t = targetOrToast(m); if (t) pickSection(m, t, ctx); return; }
     case 'retry': return retryMessage(m, ctx);
     case 'copy-last': {
       const r = lastReply(m);
@@ -2059,7 +2065,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
       ctx.copy(r.content); toast(m, 'Copied the last reply.', 'ok'); return;
     }
     case 'compact-context': return triggerCompaction(m, ctx);
-    case 'clear-chat': if (m.openId) { const id = m.openId; const cid = selectedChatId(m, id); const thId = threadForChat(id, cid); const name = agentById(m, id)?.name ?? 'this bot'; confirm(m, 'Clear chat history?', `Deletes every message in this chat with ${name} on the server.`, () => {
+    case 'clear-chat': { const openBot = openOrToast(m); if (openBot) { const id = openBot.id; const cid = selectedChatId(m, id); const thId = threadForChat(id, cid); const name = openBot.name ?? 'this bot'; confirm(m, 'Clear chat history?', `Deletes every message in this chat with ${name} on the server.`, () => {
       if (!writable(m) || activeThread(m) !== thId || m.clearing.has(thId)) return;
       m.clearing.add(thId);
       const req = cid === MAIN_CHAT_ID ? ctx.api.clear(id) : ctx.api.clear(id, cid);
@@ -2076,7 +2082,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
         loadContextUsage(m, id, thId, ctx);
         toast(m, 'Chat cleared.', 'ok');
       }, (m, e) => { if (m.clearing.delete(thId)) toast(m, errText(e), 'error'); });
-    }, true); } return;
+    }, true); } return; }
     case 'attach-file': {
       const th = activeThread(m), owner = m.openId, generation = m.attachments;
       if (!th) return toast(m, 'Open a chat first.');
@@ -2089,11 +2095,12 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     }
     case 'editor': {
       const th = activeThread(m), input = m.input;
+      if (!th) { toast(m, 'Open a bot first.', 'info'); return; }
       run(ctx, ctx.edit(input.text, 'md'), (m, text) => { if (text !== null && activeThread(m) === th && m.input === input) { m.input = ed(text.replace(/\n$/, '')); m.focus = 'input'; } });
       return;
     }
-    case 'new-task': if (m.openId) newTask(m, ctx); return;
-    case 'new-routine': if (m.openId) newRoutine(m, ctx); return;
+    case 'new-task': if (openOrToast(m)) newTask(m, ctx); return;
+    case 'new-routine': if (openOrToast(m)) newRoutine(m, ctx); return;
     case 'add-memory': return addMemory(m, ctx);
   }
 }
@@ -2533,7 +2540,11 @@ function focusComposerSlash(m: Model, ctx: Ctx, initial = '/') {
 function botsAction(m: Model, a: Action, ctx: Ctx) {
   switch (a) {
     case 'up': case 'down': case 'left': case 'right': case 'top': case 'bottom': moveBot(m, a); return;
-    case 'open': if (m.botCursor) openAgent(m, m.botCursor, ctx); return;
+    case 'open':
+      if (m.botCursor && m.botCursor === m.openId && m.view === 'chat') { m.focus = 'input'; m.requestFocus = null; }
+      else if (m.botCursor) openAgent(m, m.botCursor, ctx);
+      else if (m.openId) { m.view = 'chat'; m.focus = 'input'; m.requestFocus = null; }
+      return;
     case 'focus-input':
       if (m.openId) { m.view = 'chat'; m.focus = 'input'; m.requestFocus = null; }
       else if (m.botCursor) openAgent(m, m.botCursor, ctx, true);
@@ -2599,7 +2610,7 @@ function chatAction(m: Model, a: Action, ctx: Ctx, keyId?: string) {
     case 'toggle-block': {
       const b = selectedBlock(m);
       if (!b || !m.openId) {
-        if (keyId === 'enter' && m.openId) { m.focus = 'input'; return; }
+        if (keyId === 'enter' && m.openId) { m.focus = 'input'; m.requestFocus = null; return; }
         selectBlock(m, -1);
         return;
       }
@@ -2614,7 +2625,7 @@ function chatAction(m: Model, a: Action, ctx: Ctx, keyId?: string) {
     }
     case 'pager': { const b = selectedBlock(m) ?? (() => { const r = lastReply(m); return r ? { text: r.content } : null; })(); if (b) run(ctx, ctx.page(b.text)); return; }
     case 'run-code': return runCode(m, ctx);
-    case 'focus-input': m.focus = 'input'; return;
+    case 'focus-input': m.focus = 'input'; m.requestFocus = null; return;
     case 'focus-slash': focusComposerSlash(m, ctx); return;
     default: act(m, a, ctx);
   }

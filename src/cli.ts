@@ -47,6 +47,7 @@ Options
       --no-auto-update   same as --no-update-check
       --config <file>    use this config file
       --log-level <lvl>  error, warn, info (default) or debug
+      --perf             log render timings to the log file
   -h, --help             show this help
   -v, --version          print the version
 

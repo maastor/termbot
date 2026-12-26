@@ -7,7 +7,7 @@ import { KEYMAP, NOT_TYPING, hints, lookup } from '../../src/state/keymap.js';
 import { migrateConfig, loadConfig, DEFAULT_CONFIG } from '../../src/config.js';
 import { LocalStore, serverKey } from '../../src/localstate.js';
 import { Logger } from '../../src/log.js';
-import { parse, UsageError } from '../../src/cli.js';
+import { HELP, parse, UsageError } from '../../src/cli.js';
 import { Api, ApiError, cmpVersion } from '../../src/api/client.js';
 import { EventStream } from '../../src/api/events.js';
 import { isMaestroHealth } from '../../src/discover.js';
@@ -132,6 +132,8 @@ describe('cli parse', () => {
     expect(parse(['--theme', 'light'], env()).cfg.theme).toBe('light');
     expect(parse(['doctor'], env()).cmd).toBe('doctor');
     expect(parse(['-v'], env()).cmd).toBe('version');
+    expect(parse(['--perf'], env()).cmd).toBe('run');
+    expect(HELP).toContain('--perf');
     expect(parse([], env()).firstRun).toBe(true);
   });
   it('rejects bad usage', () => {

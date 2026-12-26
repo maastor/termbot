@@ -110,11 +110,27 @@ describe('MT-70 focus state, key routing, and settings cursor', () => {
     press('i');
     expect(m.focus).toBe('input');
 
-    // From bots focus via Enter
+    // From bots focus via Enter (refocuses open bot without resetting scroll or refetching)
+    const thId = `agent:${ava.id}`;
+    m.threads[thId] = {
+      messages: [{ id: 'm1', agentId: ava.id, threadId: thId, role: 'assistant', content: 'line\n'.repeat(40), createdAt: 1000 }],
+      hasMore: false, oldestId: 'm1', loaded: true, loading: false, loadingOlder: false,
+    };
+    m.chat[thId] = { scroll: 5, sel: null, expanded: {}, lastTotal: 0 };
     press('escape');
     expect(m.focus).toBe('bots');
+    const callsBefore = ctx.calls.length;
     press('enter');
     expect(m.focus).toBe('input');
+    expect(m.chat[thId].scroll).toBe(5);
+    expect(ctx.calls.length).toBe(callsBefore);
+
+    // From bots focus via Enter when botCursor is null still refocuses open bot
+    press('escape');
+    m.botCursor = null;
+    press('enter');
+    expect(m.focus).toBe('input');
+    m.botCursor = ava.id;
 
     // From chat focus (e.g. after tabbing to chat or pressing 1 from a panel) via Enter
     press('tab', 'tab'); // input -> bots -> chat
