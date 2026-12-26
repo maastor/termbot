@@ -141,6 +141,23 @@ describe('per-run trace formatting & token explanation', () => {
     expect(detail).toContain('read_file');
     expect(detail).toContain('run_shell');
   });
+
+  it('labels internal event routine runs in trace row and detail', () => {
+    const m = onlineModel([grok], { open: grok.id });
+    const eventRun: RunTrace = {
+      ...sampleRuns[0],
+      id: 'run_ev_1',
+      routineName: 'Triage',
+      triggerKind: 'event',
+      eventType: 'task_completed',
+      provenance: 'internal',
+    };
+    const row = formatRunTraceRow(eventRun, NOW);
+    expect(row.detail).toContain('event:task_completed (internal)');
+    const detail = formatRunTraceDetail(m, eventRun);
+    expect(detail).toContain('Routine:        Triage');
+    expect(detail).toContain('Trigger:        event:task_completed (internal)');
+  });
 });
 
 describe('per-run trace overlay & commands', () => {

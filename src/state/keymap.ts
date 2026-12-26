@@ -125,7 +125,7 @@ export const KEYMAP: Binding[] = [
   { ctx: 'panel', keys: ['e'], label: 'e', desc: 'Edit ($EDITOR for long text)', action: 'panel-edit', hint: 4, views: ['routines', 'memory', 'skills', 'files', 'identity'] },
   { ctx: 'panel', keys: ['x', 'delete'], label: 'x', desc: 'Delete / clear key', action: 'panel-delete', hint: 5, views: ['routines', 'memory', 'skills', 'files', 'identity', 'settings'] },
   { ctx: 'panel', keys: ['r'], label: 'r', desc: 'Run now', action: 'panel-run', hint: 6, views: ['routines'] },
-  { ctx: 'panel', keys: ['T'], label: 'T', desc: 'Triggers (webhook, file, git) and event log', action: 'panel-triggers', hint: 8, views: ['routines'] },
+  { ctx: 'panel', keys: ['T'], label: 'T', desc: 'Triggers (webhook, file, git, event) and event log', action: 'panel-triggers', hint: 8, views: ['routines'] },
   { ctx: 'panel', keys: ['space'], label: 'space', desc: 'Enable / disable', action: 'panel-toggle', hint: 7, views: ['routines', 'skills'] },
   { ctx: 'panel', keys: ['i'], label: 'i', desc: 'Scan installed tools (Claude/Cursor/Codex)', action: 'installed-import', views: ['skills'] },
   { ctx: 'panel', keys: ['f'], label: 'f', desc: 'Filter by type (fact, preference, workstream, journal)', action: 'memory-type', hint: 6, views: ['memory'] },

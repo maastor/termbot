@@ -2,6 +2,7 @@
 import { ApiError } from '../api/client.js';
 import type { RunTrace, RunTraceTokens, RunTraceToolCall } from '../api/types.js';
 import { ago } from '../ui/format.js';
+import { routineRunLabel } from '../ui/badges.js';
 import { openAdmin } from './admin.js';
 import { focusedBotId, type AdminRow, type AdminState, type Model } from './model.js';
 import { claim, whileCurrent } from './ownership.js';
@@ -115,8 +116,10 @@ export function formatRunTraceRow(trace: RunTrace, now: number): AdminRow {
   const failText = failed ? `fail:${formatFailureClass(trace.failureClass)}` : 'ok';
   const started = normalizeStartedAt(trace.startedAt);
   const when = started !== null ? ago(started, now) : '';
+  const triggerLabel = routineRunLabel(trace);
   const detail = [
     ...(failed ? [failText] : []),
+    ...(triggerLabel ? [triggerLabel] : []),
     tokText,
     latency,
     tools,
@@ -153,10 +156,13 @@ export function formatRunTraceDetail(m: Model, trace: RunTrace): string {
   const toolLines = formatToolCallsDetail(trace.toolCalls);
   const count = toolCallCount(trace.toolCalls);
 
+  const triggerLabel = routineRunLabel(trace);
   const lines: string[] = [
     `Run ID:         ${trace.id}`,
     ...(botName ? [`Bot:            ${botName}`] : trace.agentId ? [`Bot ID:         ${trace.agentId}`] : []),
     ...(trace.threadId ? [`Thread:         ${trace.threadId}`] : []),
+    ...(trace.routineName || trace.routineId ? [`Routine:        ${trace.routineName || trace.routineId}`] : []),
+    ...(triggerLabel ? [`Trigger:        ${triggerLabel}`] : []),
     `Started:        ${startedIso}${startedRel}`,
     `Provider:       ${provider}`,
     `Resolved model: ${model}`,

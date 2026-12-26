@@ -1,4 +1,4 @@
-import type { Agent, AgentMessage, Approval, Chain, ChatSummary, ChatTask, ChatTaskDetail, CliStatus, ContextUsageSnapshot, Health, IdentityView, McpServerView, Memory, MemoryBudget, MemorySettings, MemoryType, Message, Providers, RouteSummary, Routine, Settings, Skill, Task, Template, WorkspaceView, SecretRequest, Room, RoomView, Usage, Pause, Takeover } from '../api/types.js';
+import type { Agent, AgentMessage, Approval, Chain, ChatSummary, ChatTask, ChatTaskDetail, CliStatus, ContextUsageSnapshot, Health, IdentityView, McpServerView, Memory, MemoryBudget, MemorySettings, MemoryType, Message, Providers, RouteSummary, Routine, RoutineTrigger, Settings, Skill, Task, Template, WorkspaceView, SecretRequest, Room, RoomView, Usage, Pause, Takeover } from '../api/types.js';
 import type { Gfx, Pixels } from '../browser/render.js';
 import type { Channel } from '../update/core.js';
 import type { RunInfo } from './runsettings.js';
@@ -88,7 +88,7 @@ export interface Panels {
   idx: number;
   loading: boolean;
   error?: string;
-  tasks?: Task[]; routines?: Routine[]; memory?: Memory[]; skills?: Skill[];
+  tasks?: Task[]; routines?: Routine[]; routineTriggers?: Record<string, RoutineTrigger[]>; memory?: Memory[]; skills?: Skill[];
   /** Bot identity files of the open bot (servers with identity only). */
   identity?: IdentityView;
   /** Memory filters: by type, and by who sees it (this bot / shared / everything). */

@@ -5,6 +5,7 @@ import type { MemoryBudget } from '../api/types.js';
 import type { Model } from '../state/model.js';
 import type { Theme } from './theme.js';
 import { isChatRunning, routineChatLabel, sideChatsForAgent } from '../state/chats.js';
+import { routineEventTriggerSummary, routineTriggersDetail } from '../state/triggers.js';
 import { cliStatusText, formatProviderDefault, isCliSignedOut, SETTINGS_SCREENS } from '../state/apikeys.js';
 import { displayModel, modelSourceLabel, sourceLabel, tokens } from '../state/runsettings.js';
 import { updateSettings } from '../update/policy.js';
@@ -94,16 +95,19 @@ export function panelItems(m: Model, w = 60): PanelItem[] {
     }));
     case 'routines': return (m.panels.routines ?? []).filter((x) => !m.openId || x.agentId === m.openId).map((x) => {
       const chatLabel = m.features.multipleChats && x.chatId && x.chatId !== 'main' ? routineChatLabel(m, x.agentId, x.chatId) : '';
+      const triggers = x.triggers ?? m.panels.routineTriggers?.[x.id];
+      const eventTrigger = routineEventTriggerSummary(triggers);
       return {
         key: x.id,
         cols: [
           { text: x.enabled ? (a ? '[on]  ' : '● ') : (a ? '[off] ' : '○ '), style: { fg: C(x.enabled ? t.ok : t.faint) } },
           { text: x.name, style: { fg: C(t.strong) } },
           { text: `  ${x.cron || 'no schedule'}`, style: { fg: C(t.accent2) } },
+          ...(eventTrigger ? [{ text: `  ${eventTrigger}`, style: { fg: C(t.accent) } }] : []),
           ...(chatLabel ? [{ text: `  ${a ? '->' : '→'} ${chatLabel}`, style: { fg: C(t.accent) } }] : []),
           { text: `  ${x.running ? 'running' : x.nextRunAt ? `next ${ago(x.nextRunAt, m.now)}` : !x.cron ? 'on triggers' : 'paused'}${x.lastRunAt ? ` · last ${ago(x.lastRunAt, m.now)}` : ''}`, style: dim },
         ],
-        detail: `**${x.name}** \`${x.cron || 'no schedule'}\` — ${x.enabled ? 'enabled' : 'disabled'}${chatLabel ? `  \nDeliver to: ${chatLabel}` : ''}\n\n${x.prompt}`, markdown: true,
+        detail: `**${x.name}** \`${x.cron || 'no schedule'}\` — ${x.enabled ? 'enabled' : 'disabled'}${chatLabel ? `  \nDeliver to: ${chatLabel}` : ''}${routineTriggersDetail(triggers)}\n\n${x.prompt}`, markdown: true,
       };
     });
     case 'memory': return memoryShown(m).map((x) => ({
