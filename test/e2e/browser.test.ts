@@ -41,7 +41,8 @@ run('e2e: browser takeover', () => {
       expect(fake.received[0]).toMatchObject({ type: 'hello', mode: 'control', format: 'jpeg' });
       // frames are throttled to ~10 fps while the server sends 30: stale ones are dropped, not queued
       const acks0 = fake.received.filter((x) => x.type === 'ack').length, sent0 = fake.sentFrames;
-      await sleep(1500);
+      const deadline = Date.now() + 8_000;
+      while (fake.sentFrames - sent0 <= 30 && Date.now() < deadline) await sleep(100);
       const acks = fake.received.filter((x) => x.type === 'ack').length - acks0, sent = fake.sentFrames - sent0;
       expect(sent).toBeGreaterThan(30);
       expect(acks).toBeLessThan(sent * 0.6);

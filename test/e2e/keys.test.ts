@@ -200,7 +200,7 @@ run('e2e: keymap and screens', () => {
     await p.keys(KEYS.esc);
   });
 
-  it('1–8 switch views: side chats, tasks, routines, memory (add), skills, files, settings, chat', async () => {
+  it('1–9 switch views: chat, side chats, tasks, routines, memory (add), skills, files, settings, identity', async () => {
     await p.keys(KEYS.esc);
     await p.keys('2'); await p.waitFor(/Side chats/);
     await p.keys('3'); await p.waitFor(/Tasks/);
@@ -212,12 +212,16 @@ run('e2e: keymap and screens', () => {
     await p.keys('6'); await p.waitFor(/Skills/);
     await p.keys('7'); await p.waitFor(/Files/);
     await p.keys('8'); await p.waitFor(/mock/);
+    await p.keys('9'); await p.waitFor(/Identity/);
     await p.keys('1'); await p.waitFor('Message Shopping');
   });
 
   it('m opens model settings: model, context window and effort (disabled on this server)', async () => {
+    await open('Shopping');
     await p.keys(KEYS.alt('m')); // global; `m` in chat focus is covered by the unit tests
-    await p.waitFor('model settings');
+    await sleep(250); // a cold run-settings fetch shows a loading toast; press again once it completes
+    if (!p.screen().includes('Shopping: model settings')) await p.keys(KEYS.alt('m'));
+    await p.waitFor('Shopping: model settings');
     const s = p.screen();
     expect(s).toMatch(/Model\s+mock/);
     expect(s).toMatch(/Context\s+\d+k/);

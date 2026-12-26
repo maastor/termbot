@@ -10,7 +10,7 @@ import { MEMORY_TYPES, type Agent, type AgentMessage, type AppEvent, type CliSta
 import { applyComposerCompletion, buildComposerPopupItems, detectComposerTrigger, sideCommand, termbotSlashCommands, type ComposerPopupItem, type ComposerTrigger } from './composer.js';
 import type { Config, ThemeName } from '../config.js';
 import { updateSettings } from '../update/policy.js';
-import { DEFAULT_SECTION, HISTORY_MAX, type ServerLocal } from '../localstate.js';
+import { DEFAULT_SECTION, type ServerLocal } from '../localstate.js';
 import { key as mkKey, printable, type InputEvent, type Key } from '../term/input.js';
 import type { Caps } from '../term/caps.js';
 import { isMaestroHealth } from '../discover.js';
@@ -53,6 +53,7 @@ import { cardAction, focusedCard, focusSecret, openRequests, requestsKey, select
 import { claim, invalidate, LiveList, whileCurrent } from './ownership.js';
 import { attachmentsReading, beginSend, chooseFailed, deliveryUncertain, draftLabel, failedSend, recoverSend, sameDraft, switchDraft } from './drafts.js';
 import { ed, editKey, insert, vertical, type Editor } from './editor.js';
+import { recordThreadHistory } from './thread-history.js';
 import { isBound, lookup, lookupNotTyping, type Action } from './keymap.js';
 import { DEFAULT_CHAT, activeThread, focusedBotId, MAIN_CHAT_ID, pendingComposer, selectedChatId, thread, threadForChat, VIEWS, type ChatState, type Draft, type FormField, type Model, type Overlay, type View } from './model.js';
 import { activeTasksForThread, advertisesFeature, chatsForAgent, chatsOverlayKey, chatTasksOverlayKey, closeActiveChatTab, closeChatTab, createSideChat, cycleChat, detectChatsAndTasks, forgetThread, goMainChat, hydrateActiveTasks, isHiddenMessage, loadAgentChats, loadThreadTasks, MULTIPLE_CHATS_FLAG, onChatTaskEvent, onTaskThreadStreamEvent, openChatsOverlay, openChatTabsForAgent, openChatTasksOverlay, PARALLEL_TASKS_FLAG, pruneRoutesForThread, resolveAgentIdForThread, resolveRoutineChatInput, routineChatLabel, sortedTasksForThread, switchChat } from './chats.js';
@@ -1147,6 +1148,8 @@ function send(m: Model, ctx: Ctx, retry?: Draft, confirmed = false) {
   if (!m.features.parallelTasks && m.running.has(thId)) { toast(m, `${agentById(m, id)?.name ?? 'The bot'} is still working — ^c stops it.`, 'info'); return; }
   const pending = beginSend(m, thId, draft);
   if (!pending) return toast(m, 'Waiting for the server to acknowledge this message.');
+  m.local.threadHistory = recordThreadHistory(m.local.threadHistory, thId, content);
+  ctx.persist();
   const atts = draft.attachments.map((a) => ({ type: 'image' as const, name: a.name, dataUrl: a.dataUrl }));
   if (!retry || (failed && sameDraft(draft, composer))) {
     m.input = ed(); m.drafts[thId] = ''; m.histIdx = null; m.attachments = []; delete m.draftAttachments[thId];
@@ -1165,10 +1168,6 @@ function send(m: Model, ctx: Ctx, retry?: Draft, confirmed = false) {
     return res;
   }), (m, res) => {
     pending.finish();
-    const h = m.local.threadHistory ??= [];
-    if (content && (h.at(-1)?.threadId !== thId || h.at(-1)?.text !== content)) h.push({ threadId: thId, text: content });
-    if (h.length > HISTORY_MAX) h.splice(0, h.length - HISTORY_MAX);
-    ctx.persist();
     if (res?.messageId && res?.route) {
       m.routes[res.messageId] = res.route;
       const msg = m.threads[thId]?.messages.find((x) => x.id === res.messageId);
