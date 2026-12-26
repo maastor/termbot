@@ -907,10 +907,21 @@ function drawInput(f: Frame, m: Model, g: ChatGeom, agent: Agent) {
   const runningLabel = m.features.parallelTasks ? 'replying · type anytime · ^c stop' : 'working · ^c stop';
   const waiting = previewCard(m);
   const hint = waiting?.kind === 'secret' ? (focused ? 'M-s secret' : 'S secret') : waiting ? '^p review' : '';
-  f.box(g.input, { fg: C(border) }, {
+  const focusLabel: Line = focused
+    ? [{ text: ascii(m) ? '> Compose' : '▸ Compose', style: { fg: C(t.accent), bold: true } }]
+    : [{ text: g.input.w >= 34 ? 'Nav (enter/i to type)' : 'Nav (i)', style: { fg: C(t.dim) } }];
+  const title: Line = att ? [...focusLabel, { text: ' · ', style: { fg: C(t.faint) } }, ...att] : focusLabel;
+  const footerText = failed
+    ? `${failed} failed · ^k retry`
+    : missing > 0
+      ? 'enter review · ^j new line'
+      : focused
+        ? 'enter send · ^j new line'
+        : 'enter/i compose · 1-9 views';
+  f.box(g.input, { fg: C(border), ...(focused ? { bold: true } : {}) }, {
     ascii: ascii(m),
-    footerRight: [{ text: `${hint ? `${hint} · ` : ''}${failed ? `${failed} failed · ^k retry` : missing > 0 ? 'enter review · ^j new line' : 'enter send · ^j new line'}`, style: { fg: C(hint || failed ? t.warn : t.dim) } }],
-    ...(att ? { title: att } : {}),
+    title,
+    footerRight: [{ text: `${hint ? `${hint} · ` : ''}${footerText}`, style: { fg: C(hint || failed ? t.warn : t.dim) } }],
     ...(running ? { titleRight: [{ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} ${runningLabel}`, style: { fg: C(t.running) } }] } : {}),
   });
   g.inputLines.forEach((l, i) => f.line(g.input.x + 2, g.input.y + 1 + i, l, g.input.w - 4));
@@ -995,8 +1006,10 @@ function drawFooter(f: Frame, m: Model, L: Layout) {
     : [{ key: 'esc', desc: 'close', action: 'escape' as const }];
   const canHelp = ctx === 'chat' || ctx === 'bots' || ctx === 'panel' || ctx === 'input';
   if (ctx === 'input' && hintsW < 100) {
-    const code = items.findIndex(h => h.action === 'run-code');
-    if (code >= 0) items.push(...items.splice(code, 1));
+    for (const act of ['run-code', 'attach-file'] as const) {
+      const idx = items.findIndex(h => h.action === act);
+      if (idx >= 0) items.push(...items.splice(idx, 1));
+    }
   }
   if (ctx === 'chat' && hintsW < 100) {
     const attach = items.findIndex(h => h.action === 'attach-pane');
@@ -1004,6 +1017,19 @@ function drawFooter(f: Frame, m: Model, L: Layout) {
   }
   const parts: Line = [];
   let w = 0;
+  if (ctx === 'input' || ctx === 'bots' || ctx === 'chat' || ctx === 'panel') {
+    const modeTag = ctx === 'input' ? '[COMPOSE]' : '[NAV]';
+    const modeW = width(modeTag);
+    if (modeW + 6 <= hintsW) {
+      parts.push({
+        text: modeTag,
+        style: ctx === 'input'
+          ? { fg: C(t.accent), bold: true, inverse: t.name === 'mono' ? true : undefined }
+          : { fg: C(t.dim), bold: true },
+      });
+      w += modeW;
+    }
+  }
   for (const h of items) {
     if ((h.action === 'chats' || h.action === 'close-chat-tab') && !m.features.multipleChats) continue;
     if (h.action === 'help' && !canHelp) continue;

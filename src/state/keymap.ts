@@ -5,7 +5,7 @@ export type Action =
   | 'quit-or-stop' | 'palette' | 'help' | 'approvals' | 'focus-next' | 'focus-prev' | 'attach-pane' | 'theme' | 'escape'
   | 'view-chat' | 'view-side-chats' | 'view-tasks' | 'view-routines' | 'view-memory' | 'view-skills' | 'view-files' | 'view-settings' | 'view-identity'
   | 'up' | 'down' | 'left' | 'right' | 'open' | 'filter' | 'top' | 'bottom' | 'new-agent' | 'rename-agent' | 'delete-agent' | 'pin' | 'primary' | 'section' | 'edit-agent'
-  | 'page-up' | 'page-down' | 'half-up' | 'half-down' | 'prev-block' | 'next-block' | 'toggle-block' | 'copy-block' | 'copy-last' | 'run-code' | 'pager' | 'focus-input' | 'retry' | 'clear-chat'
+  | 'page-up' | 'page-down' | 'half-up' | 'half-down' | 'prev-block' | 'next-block' | 'toggle-block' | 'copy-block' | 'copy-last' | 'run-code' | 'pager' | 'focus-input' | 'focus-slash' | 'retry' | 'clear-chat'
   | 'send' | 'newline' | 'editor' | 'attach-file' | 'run-settings'
   | 'peer-groups' | 'bot-connections' | 'bot-messaging' | 'messaging-limits' | 'run-setup'
   | 'inspect-approval' | 'focus-secret' | 'approve' | 'deny' | 'later' | 'chains' | 'cancel-message' | 'answer-question' | 'secret-answer' | 'secret-decline' | 'secret-later' | 'answer-secret' | 'rooms' | 'usage' | 'policy' | 'policy-bot' | 'policy-chat' | 'stored-secrets' | 'mcp' | 'installed-import' | 'checkins' | 'worker-defaults' | 'triggers' | 'export-bot' | 'import-bot' | 'prices' | 'panel-triggers' | 'pause-bot' | 'pause-all' | 'approve-bot' | 'approve-all-bots' | 'approve-like' | 'deny-like'
@@ -36,6 +36,7 @@ export const KEYMAP: Binding[] = [
   { ctx: 'bots', keys: ['left', 'h'], label: '←→ hl', desc: 'Move in the pinned grid', action: 'left' },
   { ctx: 'bots', keys: ['right', 'l'], label: '', desc: '', action: 'right' },
   { ctx: 'bots', keys: ['enter'], label: 'enter', desc: 'Open chat', action: 'open', hint: 1 },
+  { ctx: 'bots', keys: ['i'], label: 'i', desc: 'Type a message', action: 'focus-input' },
   { ctx: 'bots', keys: ['/'], label: '/', desc: 'Filter bots', action: 'filter', hint: 2 },
   { ctx: 'bots', keys: ['g', 'home'], label: 'g G', desc: 'First / last bot', action: 'top' },
   { ctx: 'bots', keys: ['G', 'end'], label: '', desc: '', action: 'bottom' },
@@ -72,6 +73,7 @@ export const KEYMAP: Binding[] = [
   { ctx: 'chat', keys: ['ctrl+r'], label: '^r', desc: 'Run selected code block via the bot (you review first)', action: 'run-code', hint: 2 },
   { ctx: 'chat', keys: ['ctrl+o'], label: '^o', desc: 'Open selected block in $PAGER', action: 'pager', hint: 6 },
   { ctx: 'chat', keys: ['i', 'a'], label: 'i', desc: 'Type a message', action: 'focus-input' },
+  { ctx: 'chat', keys: ['/'], label: '/', desc: 'Slash command (focus composer)', action: 'focus-slash' },
   { ctx: 'chat', keys: ['R'], label: 'R', desc: 'Retry last message', action: 'retry' },
   { ctx: 'chat', keys: ['m'], label: 'm', desc: 'Model, context window and effort for this bot', action: 'run-settings' },
   { ctx: 'chat', keys: ['c'], label: 'c', desc: 'Chats (switch, new, rename, archive, delete)', action: 'chats', hint: 7 },
@@ -118,6 +120,7 @@ export const KEYMAP: Binding[] = [
   { ctx: 'panel', keys: ['up', 'k'], label: '↑↓', desc: 'Move', action: 'up' },
   { ctx: 'panel', keys: ['down', 'j'], label: '', desc: '', action: 'down' },
   { ctx: 'panel', keys: ['enter'], label: 'enter', desc: 'Open / view', action: 'open', hint: 2 },
+  { ctx: 'panel', keys: ['/'], label: '/', desc: 'Slash command (focus composer)', action: 'focus-slash' },
   { ctx: 'panel', keys: ['n'], label: 'n', desc: 'New', action: 'panel-new', hint: 3, views: ['side-chats', 'tasks', 'routines', 'memory', 'skills', 'files'] },
   { ctx: 'panel', keys: ['e'], label: 'e', desc: 'Edit ($EDITOR for long text)', action: 'panel-edit', hint: 4, views: ['routines', 'memory', 'skills', 'files', 'identity'] },
   { ctx: 'panel', keys: ['x', 'delete'], label: 'x', desc: 'Delete / clear key', action: 'panel-delete', hint: 5, views: ['routines', 'memory', 'skills', 'files', 'identity', 'settings'] },

@@ -2119,7 +2119,7 @@ const DOUBLE_CLICK_MS = 400;
 const KEEP_PALETTE_OPEN = new Set(['run-settings', 'pick-model', 'pick-context', 'pick-effort', 'theme']);
 const NO_MOUSE_FOOTER_ACTIONS = new Set<Action>(['approve', 'panel-cancel']);
 
-function dispatchContextAction(m: Model, ctxName: ReturnType<typeof keyCtx>, a: Action, ctx: Ctx) {
+function dispatchContextAction(m: Model, ctxName: ReturnType<typeof keyCtx>, a: Action, ctx: Ctx, keyId?: string) {
   if (ctxName === 'input') {
     if (a === 'escape') { m.focus = 'bots'; return; }
     if (a === 'send') { send(m, ctx); return; }
@@ -2134,7 +2134,7 @@ function dispatchContextAction(m: Model, ctxName: ReturnType<typeof keyCtx>, a: 
     return cardAction(m, a, ctx);
   }
   if (ctxName === 'bots') return botsAction(m, a, ctx);
-  if (ctxName === 'chat') return chatAction(m, a, ctx);
+  if (ctxName === 'chat') return chatAction(m, a, ctx, keyId);
   if (ctxName === 'panel') {
     if (a === 'palette' || a === 'help' || a === 'approvals' || a === 'attach-pane' || a === 'theme' || a === 'focus-next' || a === 'focus-prev' || a === 'run-settings' || a === 'new-side-chat') return act(m, a, ctx);
     return panelAction(m, a, ctx);
@@ -2375,7 +2375,7 @@ function key(m: Model, k: Key, ctx: Ctx) {
   if (!typing) { const na = lookupNotTyping(k.id); if (na) return act(m, na, ctx); }
   const a = lookup(ctxName, k.id, m.view);
   if (ctxName === 'input') return inputKey(m, k, a, ctx);
-  if (a) dispatchContextAction(m, ctxName, a, ctx);
+  if (a) dispatchContextAction(m, ctxName, a, ctx, k.id);
 }
 
 function ctrlC(m: Model, ctx: Ctx) {
@@ -2411,10 +2411,28 @@ function ctrlC(m: Model, ctx: Ctx) {
   toast(m, 'Press ^c again to quit.', 'info');
 }
 
+function focusComposerSlash(m: Model, ctx: Ctx, initial = '/') {
+  const target = m.openId ?? m.botCursor;
+  if (!target) { toast(m, 'Open a bot first to run slash commands.', 'info'); return; }
+  if (!m.openId) openAgent(m, target, ctx, true);
+  else { m.view = 'chat'; m.focus = 'input'; m.requestFocus = null; }
+  if (!m.input.text) {
+    m.input = ed(initial);
+    m.histIdx = null;
+    m.composerPopup = { idx: 0, dismissed: null };
+  } else {
+    toast(m, 'Composer focused — clear or edit draft to run a /command.', 'info');
+  }
+}
+
 function botsAction(m: Model, a: Action, ctx: Ctx) {
   switch (a) {
     case 'up': case 'down': case 'left': case 'right': case 'top': case 'bottom': moveBot(m, a); return;
     case 'open': if (m.botCursor) openAgent(m, m.botCursor, ctx); return;
+    case 'focus-input':
+      if (m.openId) { m.view = 'chat'; m.focus = 'input'; m.requestFocus = null; }
+      else if (m.botCursor) openAgent(m, m.botCursor, ctx, true);
+      return;
     case 'filter': m.filter = { active: true, text: m.filter.text }; return;
     default: act(m, a, ctx);
   }
@@ -2424,11 +2442,24 @@ function filterKey(m: Model, k: Key, ctx: Ctx) {
   const visibleIds = () => botsLayout(m, botsListWidth(m)).entries.map((e) => e.id);
   if (k.id === 'escape') { m.filter = { active: false, text: ed() }; ensureBotVisible(m); return; }
   if (k.id === 'enter') {
+    const raw = m.filter.text.text.trim();
     m.filter.active = false;
     const ids = visibleIds();
     const id = ids.includes(m.botCursor ?? '') ? m.botCursor : ids[0];
     m.filter.text = ed();
-    if (id) openAgent(m, id, ctx);
+    if (id) { openAgent(m, id, ctx); return; }
+    if (raw) {
+      const firstToken = raw.split(/\s+/)[0].toLowerCase();
+      const cmd = firstToken.startsWith('/') ? firstToken : `/${firstToken}`;
+      if (KNOWN_SLASH_CMDS.has(cmd) && (m.openId || m.botCursor)) {
+        const full = raw.startsWith('/') ? raw : `/${raw}`;
+        const hadDraft = !!m.input.text;
+        focusComposerSlash(m, ctx, full);
+        if (!hadDraft) toast(m, `Composer focused with ${full} — press Enter to run.`, 'info');
+        return;
+      }
+      toast(m, `No bot matches "${raw}". Press Enter or i to focus composer for /commands.`, 'info');
+    }
     return;
   }
   if (k.id === 'up' || k.id === 'down' || k.id === 'ctrl+n' || k.id === 'ctrl+p') { moveBot(m, k.id === 'up' || k.id === 'ctrl+p' ? 'up' : 'down'); return; }
@@ -2436,7 +2467,7 @@ function filterKey(m: Model, k: Key, ctx: Ctx) {
   if (e) { m.filter.text = e; const ids = visibleIds(); if (!ids.includes(m.botCursor ?? '')) m.botCursor = ids[0] ?? m.botCursor; m.botScroll = 0; ensureBotVisible(m); }
 }
 
-function chatAction(m: Model, a: Action, ctx: Ctx) {
+function chatAction(m: Model, a: Action, ctx: Ctx, keyId?: string) {
   const g = currentChatGeom(m);
   const page = Math.max(1, (g?.body.h ?? 10) - 2);
   switch (a) {
@@ -2462,7 +2493,11 @@ function chatAction(m: Model, a: Action, ctx: Ctx) {
       });
     case 'toggle-block': {
       const b = selectedBlock(m);
-      if (!b || !m.openId) { selectBlock(m, -1); return; }
+      if (!b || !m.openId) {
+        if (keyId === 'enter' && m.openId) { m.focus = 'input'; return; }
+        selectBlock(m, -1);
+        return;
+      }
       if (b.kind === 'tool' || b.kind === 'agent' || b.hasRecalled) { const cs = chatOf(m, activeThread(m)!); cs.expanded = { ...cs.expanded, [b.msgId]: !cs.expanded[b.msgId] }; }
       else m.overlays.push({ kind: 'detail', title: b.kind === 'code' ? `Code (${b.code?.lang || 'text'})` : 'Message', text: b.kind === 'code' ? b.text : b.text, markdown: b.kind === 'message', scroll: 0 });
       return;
@@ -2475,6 +2510,7 @@ function chatAction(m: Model, a: Action, ctx: Ctx) {
     case 'pager': { const b = selectedBlock(m) ?? (() => { const r = lastReply(m); return r ? { text: r.content } : null; })(); if (b) run(ctx, ctx.page(b.text)); return; }
     case 'run-code': return runCode(m, ctx);
     case 'focus-input': m.focus = 'input'; return;
+    case 'focus-slash': focusComposerSlash(m, ctx); return;
     default: act(m, a, ctx);
   }
 }
@@ -2588,13 +2624,14 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
       else m.panels.idx = stepPanelIdx(items, curIdx, delta);
       return;
     }
+    case 'focus-slash':
+      focusComposerSlash(m, ctx); return;
     case 'panel-refresh':
       if (v === 'skills' && m.identityError) return loadAll(m, ctx);
       if (v === 'settings' && m.openId && m.runSettings[m.openId]?.loaded) loadRun(m, m.openId, ctx);
       loadPanel(m, ctx); return;
   }
-  if (v === 'settings' && sel?.key === ':local-drafts' && m.localDrafts) {
-    if (a !== 'open') return;
+  if (v === 'settings' && sel?.key === ':local-drafts' && m.localDrafts && a === 'open') {
     const drafts = m.localDrafts, enabled = drafts.enabled;
     return confirm(m, enabled ? 'Turn off and erase saved drafts?' : 'Recover text drafts on this terminal?',
       enabled ? 'Erase local copies for this server. Open editors keep their text.'
@@ -2838,6 +2875,10 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
       return;
     }
     case 'settings': {
+      const needProviderRowToast = () => {
+        if (a === 'panel-provider') toast(m, 'Select a provider row below to set default provider (p).', 'info');
+        else if (a === 'panel-model') toast(m, 'Select a provider row below to set default model (m).', 'info');
+      };
       if (sel?.key.startsWith(':bot-')) {
         const bot = openOrToast(m);
         if (!bot) return;
@@ -2853,44 +2894,56 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
           }
           return;
         }
+        needProviderRowToast();
         return;
       }
       if (sel?.key === ':mem-embeddings') {
-        if (!m.features.hybridMemory || !m.panels.memSettings?.embeddings) return toast(m, 'Memory embeddings unavailable on this server.');
-        if (a === 'open') pickMemoryEmbeddings(m, ctx, () => loadPanel(m, ctx));
+        if (a === 'open') {
+          if (!m.features.hybridMemory || !m.panels.memSettings?.embeddings) return toast(m, 'Memory embeddings unavailable on this server.');
+          pickMemoryEmbeddings(m, ctx, () => loadPanel(m, ctx));
+          return;
+        }
+        needProviderRowToast();
         return;
       }
       if (sel?.key === ':mem-helper') {
-        if (!m.features.hybridMemory || !m.panels.memSettings?.helperModel) return toast(m, 'Memory helper settings unavailable on this server.');
-        if (a === 'open') editUpkeepHelperModel(m, ctx, {
-          currentProvider: m.panels.memSettings?.helperModel?.provider ?? '',
-          currentModel: m.panels.memSettings?.helperModel?.model ?? '',
-          onSaved: () => loadPanel(m, ctx),
-        });
+        if (a === 'open') {
+          if (!m.features.hybridMemory || !m.panels.memSettings?.helperModel) return toast(m, 'Memory helper settings unavailable on this server.');
+          editUpkeepHelperModel(m, ctx, {
+            currentProvider: m.panels.memSettings?.helperModel?.provider ?? '',
+            currentModel: m.panels.memSettings?.helperModel?.model ?? '',
+            onSaved: () => loadPanel(m, ctx),
+          });
+          return;
+        }
+        needProviderRowToast();
         return;
       }
       if (sel?.key === ':upd-auto') {
         if (a === 'open') act(m, 'update-auto', ctx);
+        else needProviderRowToast();
         return;
       }
       if (sel?.key === ':upd-channel') {
         if (a === 'open') act(m, 'update-channel', ctx);
+        else needProviderRowToast();
         return;
       }
       if (sel?.key.startsWith(':open-')) {
         if (a === 'open') {
           const sc = SETTINGS_SCREENS.find((x) => x.key === sel.key);
           if (sc) act(m, sc.cmd, ctx);
-        }
+        } else needProviderRowToast();
         return;
       }
       const prov = m.panels.providers?.providers.find((x) => x.id === sel?.key);
-      if (!prov) return;
+      if (!prov) { needProviderRowToast(); return; }
       if (!writable(m)) return;
       const cli = m.panels.clis?.find((c) => c.id === prov.id);
       const saveDefault = (model?: string) => {
         if (!valid() || !writable(m)) return;
         m.panels.loading = true;
+        toast(m, model === undefined ? `Setting default provider: ${prov.label}…` : `Setting default model: ${model || 'provider default'}…`, 'info');
         const current = claim(m, 'global-default');
         const result = whileCurrent(ctx, current);
         run(result, ctx.api.putSettings({ provider: prov.id, ...(model !== undefined ? { model } : {}) }), (m, saved) => {

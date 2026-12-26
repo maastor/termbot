@@ -266,7 +266,7 @@ export function panelItems(m: Model, w = 60): PanelItem[] {
           header: !enabled,
           immediateClick: enabled,
           cols: [
-            { text: !enabled ? '  ' : a ? '> ' : '▸ ', style: { fg: C(t.accent) } },
+            { text: !enabled ? '  ' : a ? '- ' : '· ', style: { fg: C(t.accent) } },
             { text: sc.label.padEnd(11), style: { fg: C(t.strong), bold: true } },
             { text: enabled ? sc.desc : 'Unavailable on this server', style: dim },
             ...(enabled && sc.shortcut ? [{ text: `  (${sc.shortcut})`, style: { fg: C(t.faint) } }] : []),
@@ -509,8 +509,9 @@ export function drawPanel(f: Frame, m: Model, r: Rect, headerH: number) {
       continue;
     }
     const sel = itemIdx === idx;
-    const st: Style | undefined = sel ? (t.name === 'mono' ? { inverse: true } : { bg: C(t.selBg), fg: C(t.selFg) }) : undefined;
+    const st: Style | undefined = sel ? (t.name === 'mono' ? { inverse: true, bold: true } : { bg: C(t.selBg), fg: C(t.selFg) }) : undefined;
     if (st) f.fill({ x: x - 1, y, w: w + 2, h: 1 }, st);
+    if (sel) f.text(x - 1, y, '>', { ...(st ?? {}), bold: true });
     const line = clipLine(it.cols, w);
     f.line(x, y, st ? line.map(s => ({ ...s, style: { ...s.style, ...st } })) : line, w);
     f.hits.add({ x: x - 1, y, w: w + 2, h: 1 }, { kind: 'panel-row', idx: itemIdx, key: it.key, immediate: it.immediateClick }, HIT_Z.control);

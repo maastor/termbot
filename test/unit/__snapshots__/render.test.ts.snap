@@ -71,10 +71,10 @@ exports[`render snapshots > ascii + no colour keeps the layout and uses no box o
 |                                        |                                             Which is easiest to clean? 👋   |
 |                                        |                                                                             |
 |                                        |                                                                             |
-|                                        | +-------------------------------------------------------------------------+ |
+|                                        | +- > Compose -------------------------------------------------------------+ |
 |                                        | | Message Shopping                                                        | |
 |                                        | +---------------------------------------------- enter send · ^j new line -+ |
-| esc bots · F1 help · ^r run code · ^o editor · ^x image · ^g attach pane · ^k commands                               |
+| [COMPOSE] · esc bots · F1 help · ^r run code · ^o editor · ^x image · ^g attach pane · ^k commands                   |
 +----------------------------------------------------------------------------------------------------------------------+"
 `;
 
@@ -113,7 +113,7 @@ exports[`render snapshots > bot list only (nothing open) 1`] = `
 │                                        │                                                                             │
 │                                        │                                                                             │
 │                                        │                                                                             │
-│ enter open · / filter · n new · p pin · s section · ^k commands · ? help                                             │
+│ [NAV] · enter open · / filter · n new · p pin · s section · ^k commands · ? help                                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
@@ -149,10 +149,10 @@ exports[`render snapshots > bot-to-bot cards: outgoing, incoming and reply 1`] =
 │                                        │                                                                             │
 │                                        │                                                                             │
 │                                        │                                                                             │
-│                                        │ ╭─────────────────────────────────────────────────────────────────────────╮ │
+│                                        │ ╭─ ▸ Compose ─────────────────────────────────────────────────────────────╮ │
 │                                        │ │ Message Research                                                        │ │
 │                                        │ ╰────────────────────────────────────────────── enter send · ^j new line ─╯ │
-│ esc bots · F1 help · ^r run code · ^o editor · ^x image · ^g attach pane · ^k commands                               │
+│ [COMPOSE] · esc bots · F1 help · ^r run code · ^o editor · ^x image · ^g attach pane · ^k commands                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
@@ -236,7 +236,7 @@ exports[`render snapshots > command palette 1`] = `
 
 exports[`render snapshots > help overlay 1`] = `
 "╭────────────────────────────────────────┬─────────────────────────────────────────────────────────────────────────────╮
-│              ╭─ Keyboard shortcuts ────────────────────────────────────────────────────────── 28% ────╮              │
+│              ╭─ Keyboard shortcuts ────────────────────────────────────────────────────────── 27% ────╮              │
 │              │                                                                                        │              │
 │              │ Main screen                                                                            │              │
 │              │   ^c          Stop the reply / clear input / quit (twice)                              │              │
@@ -256,6 +256,7 @@ exports[`render snapshots > help overlay 1`] = `
 │              │   ↑↓ jk       Move                                                                     │              │
 │              │   ←→ hl       Move in the pinned grid                                                  │              │
 │              │   enter       Open chat                                                                │              │
+│              │   i           Type a message                                                           │              │
 │              │   /           Filter bots                                                              │              │
 │              │   g G         First / last bot                                                         │              │
 │              │   n           New bot                                                                  │              │
@@ -267,7 +268,6 @@ exports[`render snapshots > help overlay 1`] = `
 │              │   s           Move to section                                                          │              │
 │              │                                                                                        │              │
 │              │ Chat transcript                                                                        │              │
-│              │   esc         Back to bots                                                             │              │
 │              ╰──────────────────────────────────────────────────── ↑↓ scroll · pgup/pgdn · esc close ─╯              │
 │ esc close                                                                                                            │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
@@ -305,10 +305,10 @@ exports[`render snapshots > main view with grid, sections, unread and an open ch
 │                                        │                                             Which is easiest to clean? 👋   │
 │                                        │                                                                             │
 │                                        │                                                                             │
-│                                        │ ╭─────────────────────────────────────────────────────────────────────────╮ │
+│                                        │ ╭─ ▸ Compose ─────────────────────────────────────────────────────────────╮ │
 │                                        │ │ Message Shopping                                                        │ │
 │                                        │ ╰────────────────────────────────────────────── enter send · ^j new line ─╯ │
-│ esc bots · F1 help · ^r run code · ^o editor · ^x image · ^g attach pane · ^k commands                               │
+│ [COMPOSE] · esc bots · F1 help · ^r run code · ^o editor · ^x image · ^g attach pane · ^k commands                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 `;
 
@@ -332,9 +332,9 @@ exports[`render snapshots > narrow terminal shows one pane 1`] = `
 │                                                                    │
 │                                                     12:58 PM  You  │
 │                                    Which is easiest to clean? 👋   │
-│ ╭────────────────────────────────────────────────────────────────╮ │
+│ ╭─ ▸ Compose ────────────────────────────────────────────────────╮ │
 │ │ Message Shopping                                               │ │
 │ ╰───────────────────────────────────── enter send · ^j new line ─╯ │
-│ esc bots · F1 help · ^o editor · ^x image · ^k commands            │
+│ [COMPOSE] · esc bots · F1 help · ^o editor · ^k commands           │
 ╰────────────────────────────────────────────────────────────────────╯"
 `;

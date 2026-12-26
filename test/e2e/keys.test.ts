@@ -235,6 +235,7 @@ run('e2e: keymap and screens', () => {
     const settings = () => L.api('GET', `/api/agents/${shopping.id}/llm`);
     await p.keys(KEYS.down, KEYS.down, KEYS.down, KEYS.enter); // 32k
     await p.waitFor(perBot ? 'Saved for Shopping: context 32k' : '(all bots): context 32k tokens');
+    await p.waitFor(/Context\s+32k/);
     if (perBot) expect((await settings()).override.contextWindow).toBe(32_000);
     // Saving returns to the model menu with Context still selected.
     await p.keys(KEYS.enter);
