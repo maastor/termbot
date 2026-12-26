@@ -34,6 +34,8 @@ import { onCheckinEvent, openCheckins } from './checkins.js';
 import { openWorkerDefaults } from './worker-defaults.js';
 import { onServerUpdateEvent, openServerUpdates } from './server-update.js';
 import { openTraces } from './traces.js';
+import { openVaults } from './vaults.js';
+import { openEvals } from './evals.js';
 import { openTriggers } from './triggers.js';
 import { exportBot, importBot } from './portable.js';
 import { addMemory, editUpkeepHelperModel, exportMemoryMd, importMemoryMd, isMemoryBudget, openMemoryUpkeep, pickMemoryEmbeddings, toggleMemoryRecall } from './memory-ops.js';
@@ -1220,13 +1222,13 @@ function send(m: Model, ctx: Ctx, retry?: Draft, confirmed = false) {
 }
 
 const WORKSPACE_CMDS = ['/operator', '/search', '/repo', '/workspaces', '/btw'];
-const KNOWN_SLASH_CMDS = new Set(['/compact', '/clear', '/retry', '/copy', '/chat', '/chats', '/side', '/main', '/tasks', '/traces', '/runs', '/stop', '/cancel', '/steer', '/task', '/help', '/theme', '/attach', ...WORKSPACE_CMDS]);
+const KNOWN_SLASH_CMDS = new Set(['/compact', '/clear', '/retry', '/copy', '/chat', '/chats', '/side', '/main', '/tasks', '/traces', '/runs', '/vaults', '/vault', '/evals', '/eval', '/stop', '/cancel', '/steer', '/task', '/help', '/theme', '/attach', ...WORKSPACE_CMDS]);
 const SINGLE_SLASH_WORD_RE = /^\/[a-zA-Z][a-zA-Z0-9_-]*$/;
 
 function slash(m: Model, s: string, ctx: Ctx): boolean {
   const [name] = s.split(/\s+/, 1);
   const lower = name.toLowerCase();
-  const cmd = WORKSPACE_CMDS.includes(lower) || lower === '/side' || lower === '/main' || lower === '/compact' || lower === '/traces' || lower === '/runs' ? lower : name;
+  const cmd = WORKSPACE_CMDS.includes(lower) || lower === '/side' || lower === '/main' || lower === '/compact' || lower === '/traces' || lower === '/runs' || lower === '/vaults' || lower === '/vault' || lower === '/evals' || lower === '/eval' ? lower : name;
   const arg = s.slice(cmd.length).trim();
   const clear = () => {
     m.input = ed();
@@ -1238,6 +1240,8 @@ function slash(m: Model, s: string, ctx: Ctx): boolean {
   switch (cmd) {
     case '/compact': clear(); act(m, 'compact-context', ctx); return true;
     case '/traces': case '/runs': clear(); openTraces(m, ctx); return true;
+    case '/vaults': case '/vault': clear(); openVaults(m, ctx, arg ? { vault: arg } : {}); return true;
+    case '/evals': case '/eval': clear(); openEvals(m, ctx, arg.toLowerCase() === 'cases' ? { tab: 'cases' } : {}); return true;
     case '/operator': clear(); openOperator(m, ctx); return true;
     case '/search':
       if (operatorAvailable(m) && arg.length > 200) { toast(m, 'Use up to 200 characters.', 'error'); return true; }
@@ -1931,6 +1935,8 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'tables': openSharedTables(m, ctx); return;
     case 'usage': openUsage(m, ctx); return;
     case 'traces': openTraces(m, ctx); return;
+    case 'vaults': openVaults(m, ctx); return;
+    case 'evals': openEvals(m, ctx); return;
     case 'policy': openPolicy(m, ctx); return;
     case 'policy-bot': pickLevel(m, ctx, 'agent'); return;
     case 'policy-chat': pickLevel(m, ctx, 'chat'); return;

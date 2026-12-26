@@ -1,5 +1,5 @@
 import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemoryBudget, MemorySettings, MemorySettingsPatch, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, UpkeepJournalEntry, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, RepositoryOptions, RepositoryReview, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, CompactResult, SidebarInput, SidebarState, McpServerView, SharedTableColumn, SharedTableSummary, SharedTableRow, SharedTableRowsPage } from './types.js';
-import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups, RunTrace, RunsResponse, ServerUpdateStatus } from './types.js';
+import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups, RunTrace, RunsResponse, ServerUpdateStatus, VaultSummary, VaultCredentialView, VaultGrantView, VaultAuditEntry, VaultScopeKind, VaultAuditAction, EvalCaseView, EvalRunSummary, EvalRunDetail } from './types.js';
 import type { RepositoryDelivery } from './repository-delivery.js';
 
 /**
@@ -515,6 +515,96 @@ export class Api {
     }
     try {
       return unwrap(await this.get<RunsResponse>(`/api/runs${suffix}`));
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 404 || e.status === 405)) return null;
+      throw e;
+    }
+  }
+
+  // ---- credential vaults (null when endpoint is absent) ----
+  async vaultSummary(): Promise<VaultSummary | null> {
+    try {
+      return await this.get<VaultSummary>('/api/vault');
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 404 || e.status === 405)) return null;
+      throw e;
+    }
+  }
+
+  async vaultCredentials(o: { vault?: string } = {}): Promise<VaultCredentialView[] | null> {
+    const qs = new URLSearchParams();
+    if (o.vault) qs.set('vault', o.vault);
+    const suffix = qs.size ? `?${qs}` : '';
+    try {
+      const raw = await this.get<VaultCredentialView[] | { credentials?: VaultCredentialView[] }>(`/api/vault/credentials${suffix}`);
+      return Array.isArray(raw) ? raw : Array.isArray(raw?.credentials) ? raw.credentials : [];
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 404 || e.status === 405)) return null;
+      throw e;
+    }
+  }
+
+  async vaultGrants(o: { credentialId?: string; scopeKind?: VaultScopeKind; scopeId?: string; includeRevoked?: boolean } = {}): Promise<VaultGrantView[] | null> {
+    const qs = new URLSearchParams();
+    if (o.credentialId) qs.set('credentialId', o.credentialId);
+    if (o.scopeKind) qs.set('scopeKind', o.scopeKind);
+    if (o.scopeId) qs.set('scopeId', o.scopeId);
+    if (o.includeRevoked) qs.set('includeRevoked', '1');
+    const suffix = qs.size ? `?${qs}` : '';
+    try {
+      const raw = await this.get<VaultGrantView[] | { grants?: VaultGrantView[] }>(`/api/vault/grants${suffix}`);
+      return Array.isArray(raw) ? raw : Array.isArray(raw?.grants) ? raw.grants : [];
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 404 || e.status === 405)) return null;
+      throw e;
+    }
+  }
+
+  async vaultAudit(o: { credentialId?: string; action?: VaultAuditAction; limit?: number } = {}): Promise<VaultAuditEntry[] | null> {
+    const qs = new URLSearchParams();
+    if (o.credentialId) qs.set('credentialId', o.credentialId);
+    if (o.action) qs.set('action', o.action);
+    if (o.limit !== undefined) qs.set('limit', String(o.limit));
+    const suffix = qs.size ? `?${qs}` : '';
+    try {
+      const raw = await this.get<VaultAuditEntry[] | { entries?: VaultAuditEntry[]; audit?: VaultAuditEntry[] }>(`/api/vault/audit${suffix}`);
+      return Array.isArray(raw) ? raw : Array.isArray(raw?.entries) ? raw.entries : Array.isArray(raw?.audit) ? raw.audit : [];
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 404 || e.status === 405)) return null;
+      throw e;
+    }
+  }
+
+  // ---- usage evals (null when endpoint is absent) ----
+  async evalCases(o: { agentId?: string } = {}): Promise<EvalCaseView[] | null> {
+    const qs = new URLSearchParams();
+    if (o.agentId) qs.set('agentId', o.agentId);
+    const suffix = qs.size ? `?${qs}` : '';
+    try {
+      const raw = await this.get<EvalCaseView[] | { cases?: EvalCaseView[] }>(`/api/usage/evals/cases${suffix}`);
+      return Array.isArray(raw) ? raw : Array.isArray(raw?.cases) ? raw.cases : [];
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 404 || e.status === 405)) return null;
+      throw e;
+    }
+  }
+
+  async evalRuns(o: { limit?: number } = {}): Promise<EvalRunSummary[] | null> {
+    const qs = new URLSearchParams();
+    if (o.limit !== undefined) qs.set('limit', String(o.limit));
+    const suffix = qs.size ? `?${qs}` : '';
+    try {
+      const raw = await this.get<EvalRunSummary[] | { runs?: EvalRunSummary[] }>(`/api/usage/evals/runs${suffix}`);
+      return Array.isArray(raw) ? raw : Array.isArray(raw?.runs) ? raw.runs : [];
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 404 || e.status === 405)) return null;
+      throw e;
+    }
+  }
+
+  async evalRun(id: string): Promise<EvalRunDetail | null> {
+    try {
+      return await this.get<EvalRunDetail>(`/api/usage/evals/runs/${enc(id)}`);
     } catch (e) {
       if (e instanceof ApiError && (e.status === 404 || e.status === 405)) return null;
       throw e;

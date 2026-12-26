@@ -641,3 +641,147 @@ export interface RunTrace {
   via?: { kind: string; fromAgentName?: string; eventType?: string; source?: string } | null;
 }
 export type RunsResponse = RunTrace[] | { runs?: RunTrace[]; traces?: RunTrace[] };
+
+/** Credential vaults (GET /api/vault, /api/vault/credentials, /api/vault/grants, /api/vault/audit). */
+export type VaultScopeKind = 'bot' | 'routine';
+export type VaultCredentialStatus = 'active' | 'expired';
+export type VaultGrantStatus = 'active' | 'expired' | 'revoked';
+export type VaultAuditAction =
+  | 'credential_created'
+  | 'credential_updated'
+  | 'credential_deleted'
+  | 'grant_created'
+  | 'grant_revoked'
+  | 'access_allowed'
+  | 'access_denied';
+export type VaultActorKind = 'user' | 'bot' | 'routine' | 'system';
+
+export interface VaultSummary {
+  backend: string;
+  vaults: string[];
+}
+
+export interface VaultCredentialView {
+  id: string;
+  vault: string;
+  name: string;
+  label: string;
+  origin: string;
+  description: string;
+  expiresAt: number | null;
+  status: VaultCredentialStatus;
+  createdAt: number;
+  updatedAt: number;
+  grantCount: number;
+}
+
+export interface VaultGrantView {
+  id: string;
+  credentialId: string;
+  credentialName: string;
+  vault: string;
+  scopeKind: VaultScopeKind;
+  scopeId: string;
+  scopeName: string;
+  grantedBy: string;
+  createdAt: number;
+  expiresAt: number | null;
+  revokedAt: number | null;
+  status: VaultGrantStatus;
+}
+
+export interface VaultAuditEntry {
+  id: string;
+  ts: number;
+  action: VaultAuditAction;
+  credentialId: string | null;
+  credentialName: string;
+  vault: string;
+  grantId: string | null;
+  actorKind: VaultActorKind;
+  actorId: string | null;
+  targetOrigin: string | null;
+  reason: string | null;
+  meta: Record<string, unknown> | null;
+}
+
+/** Usage evals (GET /api/usage/evals/cases, /api/usage/evals/runs, /api/usage/evals/runs/:id). */
+export type RubricCriterionKind =
+  | 'status'
+  | 'mustInclude'
+  | 'mustNotInclude'
+  | 'expectedTools'
+  | 'maxLatencyMs'
+  | 'maxTokens';
+
+export interface EvalRubric {
+  expectedStatus: string;
+  mustInclude: string[];
+  mustNotInclude: string[];
+  expectedTools: string[];
+  maxLatencyMs: number | null;
+  maxTokens: number | null;
+  passThreshold: number;
+  weights: Partial<Record<RubricCriterionKind, number>>;
+}
+
+export interface EvalCriterionScore {
+  kind: RubricCriterionKind;
+  label: string;
+  weight: number;
+  passed: boolean;
+  score: number;
+  detail: string;
+}
+
+export interface EvalCaseView {
+  id: string;
+  name: string;
+  description: string;
+  sourceTraceId: string | null;
+  agentId: string;
+  agentName: string;
+  prompt: string;
+  rubric: EvalRubric;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface EvalRunResultView {
+  id: string;
+  runId: string;
+  caseId: string;
+  caseName: string;
+  agentId: string;
+  agentName: string;
+  traceId: string | null;
+  status: 'pass' | 'fail' | 'error';
+  score: number;
+  passThreshold: number;
+  passed: boolean;
+  outputPreview: string;
+  latencyMs: number;
+  totalTokens: number;
+  toolCalls: RunTraceToolCall[];
+  criteria: EvalCriterionScore[];
+  error: string | null;
+  createdAt: number;
+}
+
+export interface EvalRunSummary {
+  id: string;
+  provider: string;
+  model: string;
+  status: 'completed' | 'failed';
+  totalCases: number;
+  passedCases: number;
+  failedCases: number;
+  avgScore: number;
+  startedAt: number;
+  finishedAt: number;
+  durationMs: number;
+}
+
+export interface EvalRunDetail extends EvalRunSummary {
+  results: EvalRunResultView[];
+}
