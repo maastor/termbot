@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { filteredCommands, fuzzy } from '../../src/state/commands.js';
 import { buildComposerPopupItems, matchScore, termbotSlashCommands } from '../../src/state/composer.js';
-import { agent, onlineModel } from '../helpers/fixtures.js';
+import { act, update } from '../../src/state/update.js';
+import { key } from '../../src/term/input.js';
+import { agent, fakeCtx, onlineModel } from '../helpers/fixtures.js';
 
 describe('MT-76 palette fuzzy scoring and ranking', () => {
   it('strictly ranks exact > prefix > word-boundary substring > mid-word substring > subsequence > no-match', () => {
@@ -109,5 +111,35 @@ describe('MT-76 palette fuzzy scoring and ranking', () => {
       },
     );
     expect(mentions.map((x) => x.label)).toEqual(['@Res', '@Resetter', '@Arden-S']);
+  });
+
+  it('toasts instead of silently no-oping when bot-context commands run without a target or open bot', () => {
+    const botTargetCmds = ['edit-agent', 'rename-agent', 'delete-agent', 'pin', 'primary', 'section'];
+    for (const cmd of botTargetCmds) {
+      const m = onlineModel([], { open: null });
+      const ctx = fakeCtx(() => m);
+      act(m, cmd, ctx);
+      expect(m.toast?.text, `expected toast for ${cmd}`).toMatch(/bot/i);
+    }
+
+    const openBotCmds = ['clear-chat', 'new-task', 'new-routine', 'retry', 'editor'];
+    for (const cmd of openBotCmds) {
+      const m = onlineModel([], { open: null });
+      const ctx = fakeCtx(() => m);
+      act(m, cmd, ctx);
+      expect(m.toast?.text, `expected toast for ${cmd}`).toMatch(/bot/i);
+    }
+
+    // Palette opened while a bot is open, then botCursor cleared while in bots focus
+    const a = agent('Ava');
+    const m = onlineModel([a], { open: a.id });
+    m.focus = 'bots';
+    m.botCursor = null;
+    const ctx = fakeCtx(() => m);
+    act(m, 'palette', ctx);
+    for (const ch of 'Rename bot') update(m, { type: 'key', key: key(ch, {}, ch) }, ctx);
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    expect(m.overlays).toEqual([]);
+    expect(m.toast?.text).toMatch(/select a bot first/i);
   });
 });
