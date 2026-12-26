@@ -207,10 +207,10 @@ exports[`render snapshots > command palette 1`] = `
 │                       │  Backups & restore (schedule, download, restore)                     │                       │
 │                       │  Run traces (provider, model, tokens, latency, failures)    /traces  │                       │
 │                       │  Repository tasks for the selected bot                               │                       │
-│                       │  Remember something                                                  │                       │
-│                       │  Run setup again (Maestro server)                                    │                       │
 │                       │  Go to Routines                                                   4  │                       │
+│                       │  Remember something                                                  │                       │
 │                       │  MCP servers (add, edit, test, tool modes)                           │                       │
+│                       │  Run setup again (Maestro server)                                    │                       │
 │                       │  Computers (sandboxed machines)                                      │                       │
 │                       │                                                                      │                       │
 │                       ╰───────────────────────────────────────── ↑↓ · enter run · esc close ─╯                       │
