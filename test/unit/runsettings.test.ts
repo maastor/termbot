@@ -50,7 +50,8 @@ describe('run settings menu', () => {
     const { loadRun } = await import('../../src/state/update.js');
     loadRun(t.m, A.id, t.ctx);
     await settle(t.ctx);
-    expect(view(t.m).toText()).toContain('mock · 32k ctx');
+    expect(view(t.m).toText()).toContain('mock · ctx unknown');
+    expect(view(t.m).toText()).not.toContain('32k ctx');
     t.press('m');
     const o = t.m.overlays.at(-1)!;
     expect(o.kind).toBe('picker');
@@ -118,7 +119,7 @@ describe('layered run settings (chat → agent → global, CLI providers)', () =
     const r = emptyRun();
     readLayered(r, { override: { effort: 'high' }, agentOverride: { provider: 'codex' }, effective: eff({ effort: 'high', sources: { provider: 'agent', model: 'agent', effort: 'chat', contextWindow: 'default' } }) });
     expect(r).toMatchObject({ layered: true, provider: 'codex', effortSupported: true, effort: 'high', chatOverride: { effort: 'high' }, agentOverride: { provider: 'codex' }, contextPerBot: true, agentic: true });
-    expect(runLabel(r)).toBe('codex · gpt-5-codex (bot) · 32k ctx · effort high (chat)');
+    expect(runLabel(r)).toBe('codex · gpt-5-codex (bot) · ctx unknown · effort high (chat)');
     const cli = emptyRun();
     readLayered(cli, { override: {}, agentOverride: {}, effective: eff({ providerId: 'claude-code', model: 'opus', effort: null, cliConfigSource: '~/.claude/settings.json', sources: { provider: 'agent', model: 'cli-config', effort: 'default', contextWindow: 'table' }, window: { tokens: 200000, source: 'table' } }) });
     expect(cli.cliConfigSource).toBe('~/.claude/settings.json');
@@ -126,6 +127,53 @@ describe('layered run settings (chat → agent → global, CLI providers)', () =
     const none = emptyRun();
     readLayered(none, { override: {}, agentOverride: {}, effective: eff({ providerId: 'mock', model: 'mock', effortLevels: null }) });
     expect(none).toMatchObject({ effortSupported: false, effortNote: 'mock has no effort setting' });
+  });
+  it('shows resolved model name instead of CLI default and ctx unknown instead of invented 32k', async () => {
+    const cli = emptyRun();
+    readLayered(cli, {
+      override: {},
+      agentOverride: { provider: 'claude-code' },
+      effective: {
+        providerId: 'claude-code',
+        model: 'CLI default',
+        resolvedModel: 'claude-sonnet-4-5',
+        effortLevels: ['low', 'high'],
+        effort: null,
+        sources: { provider: 'agent', model: 'cli-default', effort: 'default', contextWindow: 'unknown' },
+        window: { tokens: null, source: 'unknown' },
+        agentic: true,
+      },
+    });
+    expect(runLabel(cli)).toBe('claude-code · claude-sonnet-4-5 · ctx unknown · effort default');
+    expect(runLabel(cli)).not.toContain('CLI default');
+    expect(runLabel(cli)).not.toContain('32k');
+
+    const t = setup({
+      override: {},
+      agentOverride: { provider: 'claude-code' },
+      effective: {
+        providerId: 'claude-code',
+        model: '',
+        resolvedModel: 'claude-sonnet-4-5',
+        effortLevels: ['low', 'high'],
+        effort: null,
+        sources: { provider: 'agent', model: 'cli-default', effort: 'default', contextWindow: 'fallback' },
+        window: { tokens: 32000, source: 'fallback' },
+        agentic: true,
+      },
+    });
+    t.press('alt+m'); await settle(t.ctx);
+    const header = view(t.m()).toText();
+    expect(header).toContain('claude-code · claude-sonnet-4-5');
+    expect(header).toContain('ctx unknown');
+    expect(header).not.toContain('32k ctx');
+    expect(header).not.toContain('CLI default');
+
+    t.press('alt+m'); await settle(t.ctx);
+    const menuText = view(t.m()).toText();
+    expect(menuText).toContain('claude-sonnet-4-5');
+    expect(menuText).toContain('(resolved)');
+    expect(menuText).not.toContain('CLI default');
   });
   it('model picker lists CLI providers after API ones and disables ones not installed', async () => {
     const t = setup({ override: {}, agentOverride: {}, effective: eff() });

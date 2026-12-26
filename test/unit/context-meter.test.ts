@@ -150,6 +150,39 @@ describe('context-meter property invariants (fast-check)', () => {
     expect(clampPercent(-50)).toBe(0);
     expect(clampPercent(180)).toBe(100);
   });
+
+  it('shows ctx unknown instead of invented 0% when context usage is unreported', () => {
+    const base: ContextUsageSnapshot = {
+      threadId: 'agent:a1',
+      agentId: 'a1',
+      usedTokens: 0,
+      maxTokens: 0,
+      budgetTokens: 0,
+      percent: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      compacting: false,
+      compactionCount: 0,
+      lastCompactedAt: null,
+      toolLevel: 0,
+      overBudget: false,
+      updatedAt: NOW,
+    };
+    const zeroMax = formatContextMeter(base, 18);
+    expect(zeroMax).toMatchObject({ text: 'ctx unknown', unknown: true, tone: 'normal' });
+
+    const unreported = formatContextMeter({ ...base, maxTokens: 32_000, reported: false }, 18);
+    expect(unreported).toMatchObject({ text: 'ctx unknown', unknown: true, tone: 'normal' });
+
+    const fallbackWin = formatContextMeter({ ...base, maxTokens: 32_000, windowSource: 'fallback' }, 18);
+    expect(fallbackWin).toMatchObject({ text: 'ctx unknown', unknown: true, tone: 'normal' });
+
+    const narrow = formatContextMeter(base, 6);
+    expect(narrow).toMatchObject({ text: 'ctx ?', unknown: true });
+
+    const realZero = formatContextMeter({ ...base, maxTokens: 128_000, percent: 0 }, 18);
+    expect(realZero).toMatchObject({ text: 'ctx 0%', unknown: false, percent: 0 });
+  });
 });
 
 describe('SSE context.usage and compaction.status state & header render', () => {
@@ -215,6 +248,33 @@ describe('SSE context.usage and compaction.status state & header render', () => 
     for (const line of frameWarn120.split('\n')) {
       expect(lineWidth([{ text: line }])).toBeLessThanOrEqual(120);
     }
+
+    // Unreported context.usage with resolvedModel renders ctx unknown and updates header model
+    onEvent(m, {
+      type: 'context.usage',
+      usage: {
+        threadId: thId,
+        agentId: bot.id,
+        usedTokens: 0,
+        maxTokens: 0,
+        budgetTokens: 0,
+        percent: null,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        compacting: false,
+        compactionCount: 0,
+        lastCompactedAt: null,
+        toolLevel: 0,
+        overBudget: false,
+        updatedAt: NOW,
+        reported: false,
+        resolvedModel: 'claude-sonnet-4-5',
+      },
+    }, ctx);
+    const frameUnknown = view(m).toText();
+    expect(frameUnknown).toContain('ctx unknown');
+    expect(frameUnknown).toContain('claude-sonnet-4-5');
+    expect(frameUnknown).not.toContain('ctx 0%');
   });
 
   it('property: deleteChat and deleteAgent remove matching thread keys from m.contextUsage without touching other bots', async () => {

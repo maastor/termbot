@@ -15,7 +15,7 @@ import { screenAvailable } from './panels.js';
 import { kindsText, policyLine, digestOf } from '../state/approvals.js';
 import { adminFooter } from '../state/admin.js';
 import type { AdminState } from '../state/model.js';
-import { botRows, capsLine, chartLines, sparkline, fmtTokens, fmtUsd } from '../state/usage.js';
+import { botRows, capsLine, chartLines, sparkline, fmtTokens, fmtUsd, usageOverheadNote } from '../state/usage.js';
 import { creatureFor } from './avatar.js';
 import { buildTree } from '../state/botmsg.js';
 import { statusGlyph, badges, viaLabel } from './badges.js';
@@ -561,10 +561,11 @@ function usageView(f: Frame, m: Model, o: Extract<Overlay, { kind: 'usage' }>, i
   f.text(r.x + 3, r.y + 1, truncate(tot('Today', d.today), inner), { fg: C(t.strong), bg, bold: true });
   f.text(r.x + 3, r.y + 2, truncate(tot('Month', d.month), inner), { fg: C(t.strong), bg });
   f.text(r.x + 3, r.y + 3, truncate(`Cap for all bots: ${capsLine(d.caps?.global)}`, inner), { fg: C(t.dim), bg });
+  f.text(r.x + 3, r.y + 4, truncate(`Note: ${usageOverheadNote(d)}`, inner), { fg: C(t.faint), bg });
   const rows = botRows(m, d);
   const metric = o.metric ?? 'usd';
   const chartH = r.h >= 21 && (d.byDay?.length ?? 0) > 0 ? 5 : 0;
-  let top = 5;
+  let top = 6;
   if (chartH) {
     const lines = chartLines(d.byDay, metric, inner, chartH, ascii(m));
     f.text(r.x + 3, r.y + top, truncate(`Last ${o.days ?? 30} days by ${metric === 'usd' ? 'cost' : 'tokens'}`, inner), { fg: C(t.dim), bg });

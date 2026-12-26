@@ -44,6 +44,8 @@ export interface RunInfo {
   error?: string;
   provider: string;
   model: string;
+  /** Resolved concrete model observed from the provider/CLI, when known. */
+  resolvedModel?: string;
   /** Override set for this bot (empty = server default). */
   overrideModel: string;
   overrideProvider: string;
@@ -62,6 +64,47 @@ export const emptyRun = (): RunInfo => ({ loaded: false, layered: false, scope: 
 
 const notFound = (e: unknown) => e instanceof ApiError && (e.status === 404 || e.status === 405);
 
+const PLACEHOLDER_MODELS = new Set(['', 'default', 'cli-default', 'cli default', 'auto']);
+
+export const isPlaceholderModel = (model: string | null | undefined): boolean =>
+  !model || PLACEHOLDER_MODELS.has(model.trim().toLowerCase());
+
+export function isUnreportedWindow(window: number | null | undefined, source: string | null | undefined): boolean {
+  if (source === 'fallback' || source === 'unknown' || source === 'unreported') return true;
+  return !(typeof window === 'number' && Number.isFinite(window) && window > 0);
+}
+
+function readResolvedModel(...candidates: unknown[]): string | undefined {
+  for (const c of candidates) {
+    if (typeof c === 'string') {
+      const s = c.trim();
+      if (s && !isPlaceholderModel(s)) return s;
+    }
+  }
+  return undefined;
+}
+
+export function displayModel(r: RunInfo | undefined, fallbackModel?: string): string {
+  const resolved = r?.resolvedModel && !isPlaceholderModel(r.resolvedModel) ? r.resolvedModel.trim() : '';
+  const configured = r?.model && !isPlaceholderModel(r.model) ? r.model.trim() : '';
+  if (resolved && (!configured || r?.sources.model === 'cli-default')) return resolved;
+  if (configured) return configured;
+  if (resolved) return resolved;
+  if (fallbackModel && !isPlaceholderModel(fallbackModel)) return fallbackModel.trim();
+  return r?.model || fallbackModel || '';
+}
+
+export function modelSourceLabel(r: RunInfo): string {
+  const resolved = r.resolvedModel && !isPlaceholderModel(r.resolvedModel);
+  if (r.layered) {
+    const src = r.sources.model || r.sources.provider;
+    if (resolved && (src === 'cli-default' || isPlaceholderModel(r.model))) return 'resolved';
+    return sourceLabel(src, r.cliConfigSource);
+  }
+  if (resolved && isPlaceholderModel(r.model)) return 'resolved';
+  return r.overrideModel ? 'this bot' : 'server default';
+}
+
 /** Interpret GET/PUT /api/agents/:id/llm (current and forward-compatible shapes). */
 export function readLlm(r: RunInfo, body: any) {
   const o = body?.override ?? {};
@@ -72,6 +115,8 @@ export function readLlm(r: RunInfo, body: any) {
   r.overrideProvider = typeof o.provider === 'string' ? o.provider : '';
   r.provider = String(eff.providerId ?? eff.provider ?? r.provider ?? '');
   r.model = String(eff.model ?? r.model ?? '');
+  const resolved = readResolvedModel(eff.resolvedModel, body?.resolvedModel, eff.lastResolvedModel, eff.observedModel);
+  if (resolved) r.resolvedModel = resolved;
   if (typeof eff.cliConfigSource === 'string' && eff.cliConfigSource) r.cliConfigSource = eff.cliConfigSource;
   const effortList = Array.isArray(sup.effort) ? sup.effort : Array.isArray(body?.efforts) ? body.efforts : null;
   r.effortSupported = !!(effortList || sup.effort === true || 'effort' in o || 'effort' in eff);
@@ -100,6 +145,8 @@ export function readLayered(r: RunInfo, body: any) {
   const eff = body?.effective ?? {};
   r.provider = String(eff.providerId ?? '');
   r.model = String(eff.model ?? '');
+  const resolved = readResolvedModel(eff.resolvedModel, body?.resolvedModel, eff.lastResolvedModel, eff.observedModel);
+  if (resolved) r.resolvedModel = resolved;
   r.sources = eff.sources && typeof eff.sources === 'object' ? { ...eff.sources } : {};
   r.cliConfigSource = typeof eff.cliConfigSource === 'string' && eff.cliConfigSource ? eff.cliConfigSource : undefined;
   r.overrideProvider = r.agentOverride.provider ?? '';
@@ -114,7 +161,7 @@ export function readLayered(r: RunInfo, body: any) {
   r.contextSupported = true;
   r.contextPerBot = true;
   const w = eff.window ?? {};
-  r.window = typeof w.tokens === 'number' ? w.tokens : null;
+  r.window = typeof w.tokens === 'number' && w.tokens > 0 ? w.tokens : null;
   r.windowSource = typeof w.source === 'string' ? w.source : null;
   r.contextOverride = typeof eff.contextWindow === 'number' ? eff.contextWindow : null;
   r.agentic = !!eff.agentic;
@@ -125,11 +172,14 @@ export const layerOf = (r: RunInfo): LlmOverride => (r.scope === 'chat' ? r.chat
 
 export function readContext(r: RunInfo, body: any) {
   r.contextSupported = true;
-  if (typeof body?.window === 'number') r.window = body.window;
+  if (typeof body?.window === 'number' && body.window > 0) r.window = body.window;
+  else if (body?.window === null || body?.window === 0) r.window = null;
   r.windowSource = typeof body?.source === 'string' ? body.source : null;
   if (!r.contextPerBot) r.contextOverride = typeof body?.overrides?.model === 'number' ? body.overrides.model : null;
   if (!r.provider && body?.provider) r.provider = String(body.provider);
   if (!r.model && body?.model) r.model = String(body.model);
+  const resolved = readResolvedModel(body?.resolvedModel, body?.usage?.resolvedModel);
+  if (resolved) r.resolvedModel = resolved;
 }
 
 /** Human-readable source label for Model settings & 8 Settings rows. */
@@ -145,6 +195,8 @@ export function sourceLabel(src: string | null | undefined, cliConfigSource?: st
     case 'known': return 'provider';
     case 'provider': return 'provider';
     case 'fallback': return 'default est.';
+    case 'unknown':
+    case 'unreported': return 'unknown';
     case 'override': return 'override';
     case 'default': return 'default';
     default: return src;
@@ -162,17 +214,23 @@ function compactSource(src: string | undefined): string {
 /** Header text, e.g. "claude-code · opus (cli) · 200k ctx est · effort default". */
 export function runLabel(r: RunInfo | undefined, fallback?: { provider: string; model: string }): string {
   const provider = r?.provider || fallback?.provider || '';
-  const model = r?.model || fallback?.model || '';
+  const model = displayModel(r, fallback?.model);
   const modelText = [provider, model && model !== provider ? model : ''].filter(Boolean).join(' · ');
   const parts: string[] = [];
   if (modelText) {
-    const modelSrc = r?.layered ? compactSource(r.sources.model || r.sources.provider) : '';
+    const src = r?.sources.model || r?.sources.provider;
+    const isResolvedCli = src === 'cli-default' && !!r?.resolvedModel && !isPlaceholderModel(r.resolvedModel);
+    const modelSrc = r?.layered && !isResolvedCli ? compactSource(src) : '';
     parts.push(`${modelText}${modelSrc}`);
   }
-  if (r?.window) {
-    const est = r.windowSource === 'table' ? ' est' : '';
-    const ctxSrc = r.layered && (r.sources.contextWindow === 'chat' || r.windowSource === 'chat') ? ' (chat)' : '';
-    parts.push(`${tokens(r.window)} ctx${est}${ctxSrc}`);
+  if (r) {
+    if (!isUnreportedWindow(r.window, r.windowSource)) {
+      const est = r.windowSource === 'table' ? ' est' : '';
+      const ctxSrc = r.layered && (r.sources.contextWindow === 'chat' || r.windowSource === 'chat') ? ' (chat)' : '';
+      parts.push(`${tokens(r.window!)} ctx${est}${ctxSrc}`);
+    } else if (r.windowSource === 'fallback' || r.windowSource === 'unknown' || r.windowSource === 'unreported' || (r.loaded && (r.contextSupported || r.contextPerBot))) {
+      parts.push('ctx unknown');
+    }
   }
   if (r?.effortSupported) {
     const effSrc = r.layered ? compactSource(r.sources.effort) : '';
