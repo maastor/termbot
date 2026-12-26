@@ -200,6 +200,26 @@ run('e2e: keymap and screens', () => {
     await p.keys(KEYS.esc);
   });
 
+  it('^k palette "res" ranks prefix and substring ahead of scattered subsequences and runs top match', async () => {
+    await p.keys(KEYS.esc, KEYS.esc, KEYS.ctrl('k'));
+    await p.waitFor('Commands');
+    await p.type('res');
+    const s = await p.waitFor('Backups & restore');
+    const lines = s.split('\n');
+    const lineOf = (needle: string) => lines.findIndex((l) => l.includes(needle));
+    const researchRow = lineOf('Research');
+    const backupsRow = lineOf('Backups & restore');
+    const tracesRow = lineOf('Run traces');
+    const scatteredRow = lineOf('Remember something');
+    expect(researchRow).toBeGreaterThan(-1);
+    expect(backupsRow).toBeGreaterThan(researchRow);
+    expect(tracesRow).toBeGreaterThan(backupsRow);
+    if (scatteredRow !== -1) expect(scatteredRow).toBeGreaterThan(tracesRow);
+    await p.keys(KEYS.enter);
+    await p.waitFor('Message Research');
+    await p.keys(KEYS.esc);
+  });
+
   it('1–9 switch views: chat, side chats, tasks, routines, memory (add), skills, files, settings, identity', async () => {
     await p.keys(KEYS.esc);
     await p.keys('2'); await p.waitFor(/Side chats/);

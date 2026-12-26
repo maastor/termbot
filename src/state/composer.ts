@@ -311,17 +311,89 @@ export function applyComposerCompletion(
   return { text: text.slice(0, start) + insertText + text.slice(end), cursor: start + insertText.length };
 }
 
-function matchScore(query: string, primary: string, secondary = ''): number {
+const WORD_BOUNDARY_RE = /[\s/_.:-]/;
+
+function isWordBoundary(text: string, idx: number): boolean {
+  return idx === 0 || WORD_BOUNDARY_RE.test(text[idx - 1]);
+}
+
+function findWordBoundaryIndex(text: string, needle: string): number {
+  let from = 0;
+  while (from <= text.length - needle.length) {
+    const idx = text.indexOf(needle, from);
+    if (idx === -1) return -1;
+    if (isWordBoundary(text, idx)) return idx;
+    from = idx + 1;
+  }
+  return -1;
+}
+
+function subsequenceScore(query: string, target: string): number {
+  let qi = 0;
+  let endIdx = -1;
+  for (let i = 0; i < target.length && qi < query.length; i++) {
+    if (target[i] === query[qi]) {
+      qi++;
+      if (qi === query.length) endIdx = i;
+    }
+  }
+  if (endIdx === -1) return 0;
+
+  const positions = new Array<number>(query.length);
+  let qj = query.length - 1;
+  for (let i = endIdx; i >= 0 && qj >= 0; i--) {
+    if (target[i] === query[qj]) {
+      positions[qj] = i;
+      qj--;
+    }
+  }
+
+  const startIdx = positions[0];
+  const span = endIdx - startIdx + 1;
+  const gaps = span - query.length;
+  let consecutive = 0;
+  let boundaryHits = 0;
+  for (let k = 0; k < positions.length; k++) {
+    if (k > 0 && positions[k] === positions[k - 1] + 1) consecutive++;
+    if (isWordBoundary(target, positions[k])) boundaryHits++;
+  }
+
+  const raw =
+    60 +
+    boundaryHits * 10 +
+    consecutive * 8 -
+    gaps * 6 -
+    Math.min(20, startIdx) -
+    Math.min(15, target.length - query.length);
+  return Math.max(1, Math.min(120, raw));
+}
+
+export function matchScore(query: string, primary: string, secondary = ''): number {
   const q = query.trim().toLowerCase();
   if (!q) return 1;
   const p = primary.toLowerCase();
-  if (p === q) return 100;
-  if (p.startsWith(q)) return 80;
-  if (p.includes(q)) return 55;
-  if (secondary.toLowerCase().includes(q)) return 30;
-  let qi = 0;
-  for (let i = 0; i < p.length && qi < q.length; i++) if (p[i] === q[qi]) qi++;
-  return qi === q.length ? 15 : 0;
+  if (p === q) return 1000;
+  if (p.startsWith(q)) return 800 - Math.min(150, p.length - q.length);
+
+  const boundaryIdx = findWordBoundaryIndex(p, q);
+  if (boundaryIdx > 0) {
+    return 600 - Math.min(80, boundaryIdx) - Math.min(60, p.length - q.length);
+  }
+
+  const subIdx = p.indexOf(q);
+  if (subIdx !== -1) {
+    return 400 - Math.min(80, subIdx) - Math.min(60, p.length - q.length);
+  }
+
+  const s = secondary.toLowerCase();
+  if (s) {
+    const secBoundaryIdx = findWordBoundaryIndex(s, q);
+    if (secBoundaryIdx !== -1) return 220 - Math.min(40, secBoundaryIdx);
+    const secIdx = s.indexOf(q);
+    if (secIdx !== -1) return 170 - Math.min(30, secIdx);
+  }
+
+  return subsequenceScore(q, p);
 }
 
 export function buildComposerPopupItems(
@@ -337,6 +409,7 @@ export function buildComposerPopupItems(
 ): ComposerPopupItem[] {
   const maxItems = ctx.maxItems ?? 50;
   const q = trigger.query;
+  const hasQuery = q.trim().length > 0;
   const out: Array<{ item: ComposerPopupItem; rank: number; groupOrder: number }> = [];
 
   if (trigger.kind === 'mention') {
@@ -349,8 +422,8 @@ export function buildComposerPopupItems(
       const s = matchScore(q, 'all', 'everyone room members');
       if (s > 0) {
         out.push({
-          rank: s + 5,
-          groupOrder: 0,
+          rank: hasQuery ? s : 2,
+          groupOrder: -1,
           item: {
             id: 'mention:all',
             kind: 'mention',
@@ -372,7 +445,7 @@ export function buildComposerPopupItems(
       if (s <= 0) continue;
       const inRoom = memberSet ? memberSet.has(a.id) : true;
       out.push({
-        rank: s + (inRoom ? 2 : 0),
+        rank: s,
         groupOrder: inRoom ? 0 : 1,
         item: {
           id: `mention:${a.id}`,
@@ -397,7 +470,7 @@ export function buildComposerPopupItems(
         const s = matchScore(q, c.name, c.description);
         if (s <= 0) continue;
         out.push({
-          rank: s + 10,
+          rank: s,
           groupOrder: 0,
           item: {
             id: `cmd:${c.name}`,
@@ -461,6 +534,11 @@ export function buildComposerPopupItems(
   }
 
   out.sort((a, b) => {
+    if (hasQuery) {
+      if (b.rank !== a.rank) return b.rank - a.rank;
+      if (a.groupOrder !== b.groupOrder) return a.groupOrder - b.groupOrder;
+      return a.item.label.localeCompare(b.item.label);
+    }
     if (a.groupOrder !== b.groupOrder) return a.groupOrder - b.groupOrder;
     if (b.rank !== a.rank) return b.rank - a.rank;
     return a.item.label.localeCompare(b.item.label);
@@ -475,6 +553,7 @@ function pushMcpItems(
   servers: readonly McpServerView[],
   baseGroupOrder: number,
 ): void {
+  const hasQuery = query.trim().length > 0;
   for (const srv of servers) {
     if (srv.enabled === false) continue;
     const state = sanitizeInline(srv.status?.state ?? 'stopped');
@@ -483,7 +562,7 @@ function pushMcpItems(
     const sScore = matchScore(query, srv.name, srv.status?.state ?? '');
     if (sScore > 0) {
       out.push({
-        rank: sScore,
+        rank: hasQuery ? sScore : 2,
         groupOrder: baseGroupOrder,
         item: {
           id: `mcp-srv:${srv.id}`,
@@ -505,7 +584,7 @@ function pushMcpItems(
       if (tScore <= 0) continue;
       const policy = sanitizeInline(tool.effectivePolicy ?? 'ask');
       out.push({
-        rank: tScore - 1,
+        rank: hasQuery ? tScore : 1,
         groupOrder: baseGroupOrder,
         item: {
           id: `mcp-tool:${srv.id}:${tool.name}`,

@@ -95,15 +95,67 @@ export function commands(m: Model): Command[] {
   return out;
 }
 
-/** Subsequence fuzzy match score (higher is better), or -1. */
+const isWordBoundary = (s: string, idx: number) => idx === 0 || !/[a-z0-9]/.test(s[idx - 1]);
+const isWordEnd = (s: string, idx: number) => idx === s.length || !/[a-z0-9]/.test(s[idx]);
+
+function findWordBoundaryIndex(text: string, needle: string): number {
+  let from = 0;
+  while (from <= text.length - needle.length) {
+    const idx = text.indexOf(needle, from);
+    if (idx < 0) return -1;
+    if (isWordBoundary(text, idx)) return idx;
+    from = idx + 1;
+  }
+  return -1;
+}
+
+/** Subsequence fuzzy match score (higher is better), or -1.
+ *  Strict non-overlapping tiers: exact (5000) > prefix (4000+) > word-boundary substring (3000+)
+ *  > mid-word substring (2000+) > ordered subsequence (1..999). */
 export function fuzzy(q: string, s: string): number {
-  if (!q) return 0;
-  const a = q.toLowerCase(), b = s.toLowerCase();
-  const i = b.indexOf(a);
-  if (i >= 0) return 1000 - i - (b.length - a.length) * 0.01;
-  let j = 0, score = 0, last = -1;
-  for (let k = 0; k < b.length && j < a.length; k++) if (b[k] === a[j]) { score += last === k - 1 ? 3 : 1; last = k; j++; }
-  return j === a.length ? score : -1;
+  const a = q.trim().toLowerCase();
+  if (!a) return 0;
+  const b = s.toLowerCase();
+  if (b === a) return 5000;
+  if (b.startsWith(a)) return 4000 + 1 / (1 + (b.length - a.length));
+
+  const boundaryIdx = findWordBoundaryIndex(b, a);
+  if (boundaryIdx > 0) {
+    const wholeWord = isWordEnd(b, boundaryIdx + a.length) ? 100 : 0;
+    return 3000 + wholeWord + 10 / (1 + boundaryIdx) + 1 / (1 + b.length);
+  }
+
+  const subIdx = b.indexOf(a);
+  if (subIdx > 0) return 2000 + 10 / (1 + subIdx) + 1 / (1 + b.length);
+
+  let qi = 0, endIdx = -1;
+  for (let k = 0; k < b.length && qi < a.length; k++) {
+    if (b[k] === a[qi]) {
+      qi++;
+      if (qi === a.length) endIdx = k;
+    }
+  }
+  if (endIdx < 0) return -1;
+
+  // Walk backward from earliest endIdx to get the tightest span ending there.
+  const pos = new Array<number>(a.length);
+  let qj = a.length - 1;
+  for (let k = endIdx; k >= 0 && qj >= 0; k--) {
+    if (b[k] === a[qj]) {
+      pos[qj] = k;
+      qj--;
+    }
+  }
+
+  const startIdx = pos[0];
+  const gaps = (endIdx - startIdx + 1) - a.length;
+  let consecutive = 0, boundaryHits = 0;
+  for (let k = 0; k < pos.length; k++) {
+    if (k > 0 && pos[k] === pos[k - 1] + 1) consecutive++;
+    if (isWordBoundary(b, pos[k])) boundaryHits++;
+  }
+  const raw = boundaryHits * 12 + consecutive * 8 - gaps * 4 - startIdx * 0.5 - (b.length - a.length) * 0.1;
+  return 500 + (499 * raw) / (Math.abs(raw) + 50);
 }
 
 export function filteredCommands(m: Model, q: string): Command[] {
