@@ -76,6 +76,7 @@ export function termbotSlashCommands(opts: { multipleChats?: boolean; parallelTa
       { name: 'main', description: 'Return to Main chat', usage: 'Use: /main', insertText: '/main' },
     ] : []),
     { name: 'compact', description: 'Compact context', usage: 'Use: /compact', insertText: '/compact' },
+    { name: 'traces', description: 'Inspect per-run traces (model, tokens, latency, tools, failures)', usage: 'Use: /traces', insertText: '/traces' },
     { name: 'clear', description: 'Clear chat history', usage: 'Use: /clear', insertText: '/clear' },
     { name: 'retry', description: 'Retry last message', usage: 'Use: /retry', insertText: '/retry' },
     { name: 'copy', description: 'Copy last reply (OSC 52)', usage: 'Use: /copy', insertText: '/copy' },
