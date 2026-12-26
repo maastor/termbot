@@ -214,9 +214,9 @@ exports[`render snapshots > command palette 1`] = `
 │                       │  Goals (durable goals and activity)                          /goals  │                       │
 │                       │  Run setup again (Maestro server)                                    │                       │
 │                       │  Computers (sandboxed machines)                                      │                       │
+│                       │  Channels (Telegram fleet, pairing, chats, routes)        /channels  │                       │
 │                       │                                                                      │                       │
 │                       ╰───────────────────────────────────────── ↑↓ · enter run · esc close ─╯                       │
-│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
