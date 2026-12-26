@@ -44,6 +44,8 @@ export function commands(m: Model): Command[] {
   add('tables', 'Shared tables (inspect, filter, delete)', 'T', m.features.sharedTables);
   add('usage', 'Usage and caps', 'U', m.features.usage);
   add('traces', 'Run traces (provider, model, tokens, latency, failures)', '/traces');
+  add('vaults', 'Vaults (keys, grants, audit)', '/vaults');
+  add('evals', 'Usage evals (cases and suite runs)', '/evals');
   add('pause-bot', m.pause.bots.includes(target ?? '') ? 'Resume this bot' : 'Pause this bot', 'P', m.features.usage && !!target && !m.pause.all);
   add('pause-all', m.pause.all ? 'Resume all except individually paused bots' : 'Pause every bot', 'U then P', m.features.usage);
   add('policy', 'Approval policy and rules (all bots)', undefined, m.features.approvalPolicy);
