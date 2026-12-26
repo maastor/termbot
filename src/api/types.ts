@@ -857,3 +857,38 @@ export interface CreateGoalActivityInput {
   kind?: GoalActivityKind;
   actor?: string;
 }
+
+/** Curated MCP connector preset catalog (GET /api/connectors/catalog, GET /api/connectors/catalog/:id). */
+export type ConnectorTransport = 'stdio' | 'http';
+export type ConnectorAuthMode = 'none' | 'bearer' | 'oauth';
+export type ConnectorRisk = 'read' | 'read-write';
+export type ConnectorDefaultPolicy = 'ask' | 'auto' | 'auto_readonly';
+
+export interface ConnectorPreset {
+  id: string;
+  name: string;
+  defaultServerName: string;
+  description: string;
+  transport: ConnectorTransport;
+  command?: string;
+  args?: string[];
+  url?: string;
+  auth: ConnectorAuthMode;
+  requiredEnvKeys: string[];
+  scopes: string[];
+  risk: ConnectorRisk;
+  riskSummary: string;
+  defaultPolicy: ConnectorDefaultPolicy;
+  docsUrl: string;
+  scopeNote: string;
+}
+
+export interface ConnectorCatalogResponse {
+  version: number;
+  scopeNote: string;
+  presets: ConnectorPreset[];
+}
+
+export interface ConnectorPresetResponse {
+  preset: ConnectorPreset;
+}
