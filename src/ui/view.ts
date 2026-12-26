@@ -424,7 +424,8 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
   {
     const h = m.conn.health;
     const level = policyLine(m, agent.id);
-    const label = [runLabel(m.runSettings[agent.id], h ? { provider: h.provider, model: h.model } : undefined), level ? `approvals: ${level.replace(/\s*\(.*\)$/, '')}` : ''].filter(Boolean).join('  ·  ');
+    const fallbackModel = m.contextUsage[thId]?.resolvedModel || h?.model || '';
+    const label = [runLabel(m.runSettings[agent.id], h || fallbackModel ? { provider: h?.provider ?? '', model: fallbackModel } : undefined), level ? `approvals: ${level.replace(/\s*\(.*\)$/, '')}` : ''].filter(Boolean).join('  ·  ');
     const w = r.w - (tx - r.x) - 2;
     const meterMaxW = Math.max(0, Math.min(18, Math.floor(w * 0.45)));
     const queued = m.compaction[thId]?.phase === 'queued';

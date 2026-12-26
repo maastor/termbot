@@ -161,6 +161,12 @@ export function usageKey(m: Model, o: UsageOverlay, k: Key, ctx: Ctx, close: () 
   if (k.id === 'e') return openPrices(m, ctx);
 }
 
+export const CLI_TOKEN_OVERHEAD_NOTE = 'CLI totals include CLI system prompts, tools, and cached context.';
+export function usageOverheadNote(d: Usage | null | undefined): string {
+  const custom = d?.cliTokenNote?.trim() || d?.note?.trim();
+  return custom || CLI_TOKEN_OVERHEAD_NOTE;
+}
+
 const BLOCKS = ' ▁▂▃▄▅▆▇█';
 /** A bar chart of per-day usage: `height` rows of bars (one column per day, newest right), an axis line and a date line. */
 export function chartLines(byDay: { date: string; tokens: number; usd: number }[] | undefined, metric: 'usd' | 'tokens', width: number, height: number, ascii = false): string[] {
@@ -169,6 +175,7 @@ export function chartLines(byDay: { date: string; tokens: number; usd: number }[
   const val = (d: { tokens: number; usd: number }) => (metric === 'usd' ? d.usd : d.tokens);
   const max = Math.max(...days.map(val), 0);
   const label = metric === 'usd' ? fmtUsd(max) : fmtTokens(max);
+  const zeroLabel = metric === 'usd' ? '$0.00' : '0';
   const rows: string[] = [];
   const levels = height * 8;
   for (let r = height - 1; r >= 0; r--) {
@@ -178,10 +185,17 @@ export function chartLines(byDay: { date: string; tokens: number; usd: number }[
       const cell = Math.max(0, Math.min(8, lv - r * 8));
       line += ascii ? (cell >= 4 ? '#' : cell > 0 ? '.' : ' ') : BLOCKS[cell];
     }
-    rows.push(`${(r === height - 1 ? label : r === 0 ? '0' : '').padStart(7)} ${line}`);
+    const axis = max === 0
+      ? (r === 0 ? zeroLabel : '')
+      : (r === height - 1 ? label : r === 0 ? '0' : '');
+    rows.push(`${axis.padStart(7)} ${line}`);
   }
-  const first = days[0].date.slice(5); const last = days[days.length - 1].date.slice(5);
-  rows.push(`${' '.repeat(8)}${first}${' '.repeat(Math.max(1, days.length - first.length - last.length))}${last}`);
+  const first = days[0].date.slice(5);
+  const last = days[days.length - 1].date.slice(5);
+  const dateRow = days.length === 1 || first === last
+    ? `${' '.repeat(8)}${first}`
+    : `${' '.repeat(8)}${first}${' '.repeat(Math.max(1, days.length - first.length - last.length))}${last}`;
+  rows.push(dateRow);
   return rows;
 }
 export const sparkline = (byDay: { tokens: number; usd: number }[] | undefined, metric: 'usd' | 'tokens', width: number, ascii = false) => {

@@ -6,7 +6,7 @@ import type { Model } from '../state/model.js';
 import type { Theme } from './theme.js';
 import { isChatRunning, routineChatLabel, sideChatsForAgent } from '../state/chats.js';
 import { cliStatusText, isCliSignedOut, SETTINGS_SCREENS } from '../state/apikeys.js';
-import { sourceLabel, tokens } from '../state/runsettings.js';
+import { displayModel, modelSourceLabel, sourceLabel, tokens } from '../state/runsettings.js';
 import { updateSettings } from '../update/policy.js';
 import { ago, bytes, shortWhen } from './format.js';
 import { HIT_Z } from './hits.js';
@@ -163,10 +163,9 @@ export function panelItems(m: Model, w = 60): PanelItem[] {
           rows.push({ key: ':bot-context', immediateClick: true, cols: [{ text: '  Context    ', style: dim }, { text: 'Loading…', style: { fg: C(t.faint) } }], detail: '' });
           rows.push({ key: ':bot-effort', immediateClick: true, cols: [{ text: '  Effort     ', style: dim }, { text: 'Loading…', style: { fg: C(t.faint) } }], detail: '' });
         } else {
-          const modSrc = r.layered
-            ? sourceLabel(r.sources.model || r.sources.provider, r.cliConfigSource)
-            : (r.overrideModel ? 'this bot' : 'server default');
-          const modVal = [r.provider && r.provider !== r.model ? r.provider : '', r.model || (r.provider ? '' : '—')].filter(Boolean).join(' · ') || '—';
+          const modSrc = modelSourceLabel(r);
+          const shownModel = displayModel(r);
+          const modVal = [r.provider && r.provider !== shownModel ? r.provider : '', shownModel || (r.provider ? '' : '—')].filter(Boolean).join(' · ') || '—';
           rows.push({
             key: ':bot-model',
             immediateClick: true,
@@ -178,7 +177,7 @@ export function panelItems(m: Model, w = 60): PanelItem[] {
             detail: '',
           });
           const ctxSrc = sourceLabel(r.windowSource);
-          const ctxVal = r.window ? tokens(r.window) : '—';
+          const ctxVal = r.window ? tokens(r.window) : (r.windowSource === 'unknown' || r.windowSource === 'unreported' ? 'unknown' : '—');
           rows.push({
             key: ':bot-context',
             immediateClick: true,

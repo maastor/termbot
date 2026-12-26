@@ -1,6 +1,6 @@
 import type { Api } from '../api/client.js';
 import type { ClientMsg } from '../browser/protocol.js';
-import { CONTEXT_CHOICES, emptyRun, fetchRun, layerOf, sourceLabel, threadLlmPath, tokens, type RunInfo } from './runsettings.js';
+import { CONTEXT_CHOICES, displayModel, emptyRun, fetchRun, layerOf, modelSourceLabel, sourceLabel, threadLlmPath, tokens, type RunInfo } from './runsettings.js';
 import { formatCompactedHeadline } from './compaction.js';
 import { ApiError } from '../api/client.js';
 import { negotiateCapabilities } from '../api/capabilities.js';
@@ -783,6 +783,10 @@ export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
       if (u && typeof u.threadId === 'string') {
         invalidate(m.contextUsage, u.threadId);
         m.contextUsage[u.threadId] = u;
+        if (typeof u.resolvedModel === 'string' && u.resolvedModel.trim() && u.agentId && m.runSettings[u.agentId]) {
+          m.runSettings[u.agentId].resolvedModel = u.resolvedModel.trim();
+          refreshRunOverlays(m);
+        }
       }
       break;
     }
@@ -1375,6 +1379,11 @@ export function loadContextUsage(m: Model, id: string, thId: string, ctx: Ctx) {
     if (view?.usage?.threadId === thId) {
       m.contextUsage[view.usage.threadId] = view.usage;
     }
+    const resolved = view?.resolvedModel || view?.usage?.resolvedModel;
+    if (typeof resolved === 'string' && resolved.trim() && m.runSettings[id]) {
+      m.runSettings[id].resolvedModel = resolved.trim();
+      refreshRunOverlays(m);
+    }
   }, () => { /* optional on older Maestro servers */ });
 }
 
@@ -1555,14 +1564,13 @@ const unsupported = 'needs a newer Maestro';
 
 function runMenuContent(m: Model, a: Agent) {
   const r = m.runSettings[a.id];
-  const modSrc = r.layered
-    ? sourceLabel(r.sources.model || r.sources.provider, r.cliConfigSource)
-    : (r.overrideModel ? 'this bot' : 'server default');
+  const modSrc = modelSourceLabel(r);
+  const shownModel = displayModel(r);
   const ctxSrc = sourceLabel(r.windowSource);
   const effSrc = r.layered ? sourceLabel(r.sources.effort, r.cliConfigSource) : '';
   const items = [
-    { label: `Model      ${r.provider && r.layered && r.provider !== r.model ? `${r.provider} · ` : ''}${r.model || '—'}${modSrc ? `  (${modSrc})` : ''}`, value: 'model', disabled: r.modelSupported ? undefined : unsupported },
-    { label: `Context    ${r.window ? tokens(r.window) : '—'}${ctxSrc ? `  (${ctxSrc})` : ''}`, value: 'context', disabled: r.contextSupported || r.contextPerBot ? undefined : unsupported },
+    { label: `Model      ${r.provider && r.layered && r.provider !== shownModel ? `${r.provider} · ` : ''}${shownModel || '—'}${modSrc ? `  (${modSrc})` : ''}`, value: 'model', disabled: r.modelSupported ? undefined : unsupported },
+    { label: `Context    ${r.window ? tokens(r.window) : (r.windowSource === 'unknown' || r.windowSource === 'unreported' ? 'unknown' : '—')}${ctxSrc ? `  (${ctxSrc})` : ''}`, value: 'context', disabled: r.contextSupported || r.contextPerBot ? undefined : unsupported },
     { label: `Effort     ${r.effortSupported ? `${r.effort ?? 'default'}${effSrc ? `  (${effSrc})` : ''}` : '—'}`, value: 'effort', disabled: r.effortSupported ? undefined : r.layered ? r.effortNote ?? 'not supported by this model' : unsupported },
   ];
   if (r.layered) items.push({ label: `Applies to ${r.scope === 'chat' ? 'this chat only' : `${a.name} (all its chats)`}`, value: 'scope', disabled: undefined });

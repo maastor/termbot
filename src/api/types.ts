@@ -253,7 +253,7 @@ export interface ContextUsageSnapshot {
   usedTokens: number;
   maxTokens: number;
   budgetTokens: number;
-  percent: number;
+  percent: number | null;
   cacheReadTokens: number;
   cacheWriteTokens: number;
   compacting: boolean;
@@ -262,12 +262,18 @@ export interface ContextUsageSnapshot {
   toolLevel: number;
   overBudget: boolean;
   updatedAt: number;
+  reported?: boolean;
+  unknown?: boolean;
+  source?: string;
+  windowSource?: string;
+  resolvedModel?: string;
 }
 
 export interface ContextView {
   provider?: string;
   model?: string;
-  window?: number;
+  resolvedModel?: string;
+  window?: number | null;
   source?: string;
   budget?: number;
   usage?: ContextUsageSnapshot | null;
@@ -446,7 +452,7 @@ export interface UsageTotals { tokens: number; usd: number; calls: number }
 export type BotTotals = Omit<UsageTotals, 'calls'> & { calls?: number };
 type BotUsage = { agentId: string; name?: string } & (BotTotals | { today: BotTotals; month: BotTotals });
 export interface CapSet { dailyTokens?: number | null; monthlyTokens?: number | null; dailyUsd?: number | null; monthlyUsd?: number | null }
-export interface Usage { today: UsageTotals; month: UsageTotals; byBot: Record<string, UsageTotals & { name?: string }> | BotUsage[]; byDay?: { date: string; tokens: number; usd: number; calls?: number }[]; caps: { global?: CapSet | null; bots?: Record<string, CapSet | null> }; prices?: Record<string, [number, number]>; pause?: { all: boolean; bots: string[] }; timezone?: string }
+export interface Usage { today: UsageTotals; month: UsageTotals; byBot: Record<string, UsageTotals & { name?: string }> | BotUsage[]; byDay?: { date: string; tokens: number; usd: number; calls?: number }[]; caps: { global?: CapSet | null; bots?: Record<string, CapSet | null> }; prices?: Record<string, [number, number]>; pause?: { all: boolean; bots: string[] }; timezone?: string; cliTokenNote?: string; note?: string }
 export interface Pause { all: boolean; bots: string[]; stopped?: number }
 
 /** First-run setup (docs/ONBOARDING.md). */

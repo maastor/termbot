@@ -203,8 +203,21 @@ describe('usage chart and prices', () => {
     expect(sparkline(days, 'usd', 5)).toHaveLength(5);
     expect(chartLines(days.map((d) => ({ ...d, usd: 0 })), 'usd', 40, 3).join('')).toContain('0');
   });
-  it('the overlay draws the chart, m switches the metric, d the range', async () => {
+  it('chartLines avoids duplicate labels for single-day and zero-cost periods', () => {
+    const singleZero = chartLines([{ date: '2026-12-26', tokens: 42_000, usd: 0 }], 'usd', 40, 4);
+    expect(singleZero).toHaveLength(5);
+    const dateLine = singleZero[4];
+    expect(dateLine.match(/12-26/g)).toHaveLength(1);
+    const axisLabels = singleZero.slice(0, 4).map((l) => l.slice(0, 7).trim()).filter(Boolean);
+    expect(axisLabels).toEqual(['$0.00']);
+
+    const singleZeroTokens = chartLines([{ date: '2026-12-26', tokens: 0, usd: 0 }], 'tokens', 40, 3);
+    expect(singleZeroTokens.slice(0, 3).map((l) => l.slice(0, 7).trim()).filter(Boolean)).toEqual(['0']);
+    expect(singleZeroTokens[3].match(/12-26/g)).toHaveLength(1);
+  });
+  it('the overlay explains CLI token overhead, draws the chart, m switches the metric, d the range', async () => {
     const s = setup({ usage: USAGE }); act(s.m, 'usage', s.ctx); await settle(s.ctx);
+    expect(s.screen()).toContain('CLI totals include CLI system prompts, tools, and cached context.');
     expect(s.screen()).toContain('by cost'); expect(s.screen()).toMatch(/[▁-█]{5}/);
     s.press('m'); expect(s.screen()).toContain('by tokens');
     s.press('d'); await settle(s.ctx); expect(s.call('usage').at(-1)!.args).toEqual([90]);
