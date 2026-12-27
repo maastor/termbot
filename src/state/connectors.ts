@@ -30,6 +30,14 @@ const UNAVAILABLE_EMPTY = 'Endpoint unavailable (GET /api/connectors/catalog).';
 const UNAVAILABLE_TOAST = 'Connector catalog is not available on this Maestro server yet. Update Maestro.';
 
 export const WRITE_APPROVAL_NOTE = 'Write actions (create/update/post) ask for your approval before they run; the default policy is ask.';
+export const READ_APPROVAL_NOTE = 'Read-only preset; tool calls ask for approval according to the approval policy (any write asks).';
+
+export function approvalNoteFor(preset: Pick<ConnectorPreset, 'risk' | 'defaultPolicy'>): string {
+  if (preset.risk === 'read-write') return WRITE_APPROVAL_NOTE;
+  return preset.defaultPolicy === 'ask'
+    ? 'Read-only preset; tool calls still ask for your approval by default (policy: ask).'
+    : READ_APPROVAL_NOTE;
+}
 const CONNECT_NO_SECRETS = 'This preset needs no token. Press i to install.';
 
 const prefixSlug = (s: string) =>
@@ -193,7 +201,7 @@ export function formatConnectorDetail(
 
   lines.push('', 'Description', `  ${preset.description}`);
   lines.push('', 'Risk summary', `  ${preset.riskSummary}`);
-  if (preset.risk === 'read-write') lines.push(`  ${WRITE_APPROVAL_NOTE}`);
+  lines.push(`  ${approvalNoteFor(preset)}`);
 
   if (preset.scopes.length) {
     lines.push('', 'Scopes', `  ${preset.scopes.join(', ')}`);
@@ -353,7 +361,7 @@ export function openConnectors(
             `Server name: ${targetName} (${scopeLabel})`,
             `Transport: ${preset.transport} · default policy: ${preset.defaultPolicy}`,
           ];
-          if (preset.risk === 'read-write') bodyLines.push(WRITE_APPROVAL_NOTE);
+          bodyLines.push(approvalNoteFor(preset));
           if (preset.requiredEnvKeys.length) {
             bodyLines.push(
               `Created disabled with empty secret placeholder slots: ${preset.requiredEnvKeys.join(', ')}.`,
@@ -445,7 +453,7 @@ export function openConnectors(
                 mask: true,
                 hint:
                   idx === 0
-                    ? `write-only · stored on the server, never shown again · ${WRITE_APPROVAL_NOTE}`
+                    ? `write-only · stored on the server, never shown again · ${approvalNoteFor(preset)}`
                     : 'write-only · stored on the server, never shown again',
                 placeholder: idx === 0 ? 'Paste token' : `Enter ${spec.label}`,
               }),
@@ -520,7 +528,7 @@ export function openConnectors(
             `Install ${preset.name} and connect?`,
             [
               `Server name: ${targetName} (${agentId ? `bot: ${agentById(m, agentId)?.name ?? agentId}` : 'all bots'})`,
-              WRITE_APPROVAL_NOTE,
+              approvalNoteFor(preset),
               single
                 ? 'You will be asked for the token next (masked, never logged).'
                 : `You will be asked for ${envKeys.join(' and ')} next (masked, never logged).`,

@@ -5,7 +5,9 @@ import { adminOverlay } from '../../src/state/admin.js';
 import { commands } from '../../src/state/commands.js';
 import { termbotSlashCommands } from '../../src/state/composer.js';
 import {
+  READ_APPROVAL_NOTE,
   WRITE_APPROVAL_NOTE,
+  approvalNoteFor,
   buildPresetServerPayload,
   connectionStatus,
   redactSecret,
@@ -67,10 +69,27 @@ const vercelPreset: ConnectorPreset = {
   requiredEnvKeys: [],
   scopes: ['deployments:read', 'projects:read', 'logs:read'],
   risk: 'read',
-  riskSummary: 'Read-only access to projects, deployments, and logs in this preset.',
+  riskSummary: 'Read-only access to projects, deployments, and logs in this preset. Calls still ask for approval by default.',
   defaultPolicy: 'ask',
   docsUrl: 'https://vercel.com/docs/mcp/vercel-mcp',
   scopeNote: 'Available to all bots by default, or scope to a deployment/review bot.',
+};
+
+const sentryPreset: ConnectorPreset = {
+  id: 'sentry',
+  name: 'Sentry',
+  defaultServerName: 'sentry',
+  description: 'Inspect organizations, projects, error events, and update Sentry issues over Streamable HTTP with OAuth.',
+  transport: 'http',
+  url: 'https://mcp.sentry.dev/mcp',
+  auth: 'oauth',
+  requiredEnvKeys: [],
+  scopes: ['org:read', 'project:read', 'event:read', 'issue:write'],
+  risk: 'read-write',
+  riskSummary: 'Can inspect error events and update issue status or assignments. Calls ask for approval by default.',
+  defaultPolicy: 'ask',
+  docsUrl: 'https://docs.sentry.io/product/sentry-mcp/',
+  scopeNote: 'Scope to an ops or debugging bot if other bots do not need error-tracking access.',
 };
 
 const slackPreset: ConnectorPreset = {
@@ -1275,6 +1294,772 @@ describe('Notion connector slice 1 (catalog entry, connect, status, redaction)',
     const oldPatch404 = fakeCtx(() => mPatch404, {
       connectorCatalog: { presets: [notionPreset] },
       mcpServers: [makeServer('notion')],
+      patchMcp: () => new ApiError(404, 'http_404', `route missing ${TOKEN}`),
+    });
+    openConnectors(mPatch404, oldPatch404);
+    await settle(oldPatch404);
+    update(mPatch404, { type: 'key', key: printable('c') }, oldPatch404);
+    type(mPatch404, oldPatch404, TOKEN);
+    update(mPatch404, { type: 'key', key: key('enter') }, oldPatch404);
+    await settle(oldPatch404);
+    const errOut = view(mPatch404).toText();
+    expect(errOut).toContain('not available on this Maestro server');
+    expect(errOut).not.toContain(TOKEN);
+  });
+});
+
+describe('Sentry connector slice 1 (catalog entry, connect, status, redaction)', () => {
+  const TOKEN = 'sentry-test-token-not-real';
+  const sentryAuthNote = 'Sentry supports OAuth sign-in or a scoped access token stored in encrypted secrets.json or a bot-scoped Credential vault entry.';
+  const sentryBearerPreset: ConnectorPreset = {
+    ...sentryPreset,
+    auth: 'bearer',
+    requiredEnvKeys: [],
+    defaultPolicy: 'auto_readonly',
+    authNote: sentryAuthNote,
+  };
+  const sentryBearerKeyPreset: ConnectorPreset = {
+    ...sentryPreset,
+    auth: 'bearer',
+    requiredEnvKeys: ['SENTRY_ACCESS_TOKEN'],
+    defaultPolicy: 'auto_readonly',
+  };
+  const sentryStdioPreset: ConnectorPreset = {
+    id: 'sentry',
+    name: 'Sentry',
+    defaultServerName: 'sentry',
+    description: sentryPreset.description,
+    transport: 'stdio',
+    command: 'npx',
+    args: ['-y', '@sentry/mcp-server'],
+    auth: 'none',
+    requiredEnvKeys: ['SENTRY_AUTH_TOKEN'],
+    scopes: ['org:read', 'project:read', 'event:read', 'issue:write'],
+    risk: 'read-write',
+    riskSummary: sentryPreset.riskSummary,
+    defaultPolicy: 'auto_readonly',
+    docsUrl: 'https://docs.sentry.io/product/sentry-mcp/',
+    scopeNote: sentryPreset.scopeNote,
+  };
+  const type = (m: ReturnType<typeof onlineModel>, ctx: ReturnType<typeof fakeCtx>, text: string) => {
+    for (const ch of text) update(m, { type: 'key', key: printable(ch) }, ctx);
+  };
+
+  it('matches the Maestro sentry preset, builds payloads without plaintext secrets, and formats row/detail notes', () => {
+    expect(sentryPreset).toMatchObject({
+      id: 'sentry',
+      name: 'Sentry',
+      defaultServerName: 'sentry',
+      transport: 'http',
+      url: 'https://mcp.sentry.dev/mcp',
+      auth: 'oauth',
+      requiredEnvKeys: [],
+      scopes: ['org:read', 'project:read', 'event:read', 'issue:write'],
+      risk: 'read-write',
+      riskSummary: 'Can inspect error events and update issue status or assignments. Calls ask for approval by default.',
+      defaultPolicy: 'ask',
+      docsUrl: 'https://docs.sentry.io/product/sentry-mcp/',
+      scopeNote: 'Scope to an ops or debugging bot if other bots do not need error-tracking access.',
+    });
+
+    const oauthRow = formatConnectorRow(sentryPreset);
+    expect(oauthRow.id).toBe('sentry');
+    expect(oauthRow.label).toBe('Sentry');
+    expect(oauthRow.tone).toBe('warn');
+    expect(oauthRow.detail).toContain('http');
+    expect(oauthRow.detail).toContain('oauth');
+    expect(oauthRow.detail).toContain('read-write');
+    expect(oauthRow.detail).toContain('policy: ask');
+
+    const oauthDetail = formatConnectorDetail(sentryPreset, { status: 'connected' });
+    expect(oauthDetail).toContain('org:read, project:read, event:read, issue:write');
+    expect(oauthDetail).toContain('URL:             https://mcp.sentry.dev/mcp');
+    expect(oauthDetail).toContain(WRITE_APPROVAL_NOTE);
+    expect(oauthDetail).toContain('OAuth sign-in');
+    expect(oauthDetail).toContain('Status:          connected');
+    expect(oauthDetail).toContain(sentryPreset.scopeNote);
+    expect(oauthDetail).not.toContain(TOKEN);
+
+    const bearerDetail = formatConnectorDetail(sentryBearerPreset, { status: 'needs token (disabled)' });
+    expect(bearerDetail).toContain('Bearer token');
+    expect(bearerDetail).toContain('Auth note');
+    expect(bearerDetail).toContain(sentryAuthNote);
+    expect(bearerDetail).toContain(WRITE_APPROVAL_NOTE);
+    expect(bearerDetail).toContain('Default policy:  auto_readonly');
+
+    const oauthPayload = buildPresetServerPayload(sentryPreset, { agentId: grok.id, existingNames: [] });
+    expect(oauthPayload).toEqual({
+      name: 'sentry',
+      agentId: grok.id,
+      enabled: true,
+      defaultPolicy: 'ask',
+      transport: 'http',
+      url: 'https://mcp.sentry.dev/mcp',
+      auth: 'oauth',
+      headers: [],
+    });
+
+    const bearerPayload = buildPresetServerPayload(sentryBearerPreset, { agentId: grok.id, existingNames: [] });
+    expect(bearerPayload).toEqual({
+      name: 'sentry',
+      agentId: grok.id,
+      enabled: false,
+      defaultPolicy: 'auto_readonly',
+      transport: 'http',
+      url: 'https://mcp.sentry.dev/mcp',
+      auth: 'bearer',
+      headers: [],
+    });
+
+    const bearerKeyPayload = buildPresetServerPayload(sentryBearerKeyPreset, { agentId: grok.id, existingNames: [] });
+    expect(bearerKeyPayload).toEqual({
+      name: 'sentry',
+      agentId: grok.id,
+      enabled: false,
+      defaultPolicy: 'auto_readonly',
+      transport: 'http',
+      url: 'https://mcp.sentry.dev/mcp',
+      auth: 'bearer',
+      headers: [],
+      env: [{ name: 'SENTRY_ACCESS_TOKEN', secret: true }],
+    });
+    expect('value' in (bearerKeyPayload.env as Record<string, unknown>[])[0]).toBe(false);
+
+    const stdioPayload = buildPresetServerPayload(sentryStdioPreset, { agentId: grok.id, existingNames: [] });
+    expect(stdioPayload).toEqual({
+      name: 'sentry',
+      agentId: grok.id,
+      enabled: false,
+      defaultPolicy: 'auto_readonly',
+      transport: 'stdio',
+      command: 'npx',
+      args: ['-y', '@sentry/mcp-server'],
+      env: [{ name: 'SENTRY_AUTH_TOKEN', secret: true }],
+      auth: 'none',
+    });
+    expect('value' in (stdioPayload.env as Record<string, unknown>[])[0]).toBe(false);
+  });
+
+  it('derives connection status for OAuth, bearer, and stdio Sentry presets and refreshes on scope cycle', async () => {
+    expect(connectionStatus(sentryPreset, [])).toBeUndefined();
+    expect(connectionStatus(sentryPreset, [makeServer('sentry')])).toBe('disabled');
+    expect(connectionStatus(sentryPreset, [{ ...makeServer('sentry'), enabled: true, status: { state: 'ready' } }])).toBe('connected');
+    expect(connectionStatus(sentryPreset, [{ ...makeServer('sentry'), enabled: true, status: { state: 'connected' } }])).toBe('connected');
+    expect(connectionStatus(sentryPreset, [{ ...makeServer('sentry'), enabled: true, status: { state: 'needs_auth' } }])).toBe('needs_auth');
+    expect(connectionStatus(sentryPreset, [{ ...makeServer('sentry'), enabled: true, status: { state: 'error' } }])).toBe('error');
+
+    expect(connectionStatus(sentryBearerPreset, [makeServer('sentry')])).toBe('needs token (disabled)');
+    expect(connectionStatus(sentryStdioPreset, [makeServer('sentry')])).toBe('needs token (disabled)');
+
+    const row = formatConnectorRow(sentryPreset, { installedCount: 1, status: 'connected' });
+    expect(row.detail).toContain('installed');
+    expect(row.detail).toContain('connected');
+
+    const m = onlineModel([grok], { open: grok.id, cols: 120, rows: 24 });
+    const ctx = fakeCtx(() => m, {
+      connectorCatalog: { presets: [sentryBearerPreset] },
+      mcpServers: [
+        { ...makeServer('sentry'), agentId: null, enabled: false },
+        { ...makeServer('sentry-2'), agentId: grok.id, enabled: true, status: { state: 'ready' } },
+      ],
+    });
+    openConnectors(m, ctx);
+    await settle(ctx);
+    expect(adminOverlay(m, 'connectors')?.rows[0]?.detail).toContain('needs token (disabled)');
+    expect(view(m).toText()).toContain('needs token');
+
+    update(m, { type: 'key', key: printable('s') }, ctx);
+    expect(adminOverlay(m, 'connectors')?.rows[0]?.detail).toContain('connected');
+    const scopedScreen = view(m).toText();
+    expect(scopedScreen).toContain('scope: Grok');
+    expect(scopedScreen).toContain('connected');
+  });
+
+  it('connects Sentry via generic c flow (OAuth toast, bearer validation + install-then-connect, bearer+env, stdio)', async () => {
+    // OAuth preset redirects to MCP servers sign-in
+    const mOauth = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctxOauth = fakeCtx(() => mOauth, {
+      connectorCatalog: { presets: [sentryPreset] },
+      mcpServers: [{ ...makeServer('sentry'), enabled: true, status: { state: 'needs_auth' } }],
+    });
+    openConnectors(mOauth, ctxOauth);
+    await settle(ctxOauth);
+    update(mOauth, { type: 'key', key: printable('c') }, ctxOauth);
+    expect(mOauth.toast?.text).toBe('Sign in via MCP servers (m → o).');
+    expect(ctxOauth.calls.some((c) => c.name === 'createMcp' || c.name === 'patchMcp')).toBe(false);
+
+    // HTTP bearer existing server: empty validation, masked input, approval note, write-only toast
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctx = fakeCtx(() => m, {
+      connectorCatalog: { presets: [sentryBearerPreset] },
+      mcpServers: [makeServer('sentry')],
+      patchMcp: () => ({ id: 'srv-sentry' }),
+    });
+    openConnectors(m, ctx);
+    await settle(ctx);
+    update(m, { type: 'key', key: printable('c') }, ctx);
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    expect(view(m).toText()).toContain('Paste the token');
+    expect(ctx.calls.some((c) => c.name === 'patchMcp')).toBe(false);
+
+    type(m, ctx, TOKEN);
+    const screen = view(m).toText();
+    expect(screen).toContain('Bearer token / API key');
+    expect(screen).toContain('approval');
+    expect(screen).not.toContain(TOKEN);
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+    expect(ctx.calls.find((c) => c.name === 'patchMcp')?.args).toEqual([
+      'srv-sentry',
+      { bearerToken: TOKEN, enabled: true },
+    ]);
+    expect(m.toast?.text).toContain('Token saved for sentry (write-only).');
+    expect(JSON.stringify({ toasts: m.toast, screen: view(m).toText(), copied: ctx.copied })).not.toContain(TOKEN);
+
+    // Install-then-connect for bearer preset
+    const mNew = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctxNew = fakeCtx(() => mNew, {
+      connectorCatalog: { presets: [sentryBearerPreset] },
+      createMcp: () => ({ id: 'srv-sentry-new', name: 'sentry' }),
+      patchMcp: () => ({ id: 'srv-sentry-new' }),
+    });
+    openConnectors(mNew, ctxNew);
+    await settle(ctxNew);
+    update(mNew, { type: 'key', key: printable('c') }, ctxNew);
+    const confirmText = view(mNew).toText();
+    expect(confirmText).toContain('Install Sentry and connect?');
+    expect(confirmText).toContain('approval');
+    update(mNew, { type: 'key', key: printable('y') }, ctxNew);
+    await settle(ctxNew);
+    expect(ctxNew.calls.find((c) => c.name === 'createMcp')?.args[0]).toMatchObject({
+      name: 'sentry',
+      enabled: false,
+      auth: 'bearer',
+    });
+    type(mNew, ctxNew, TOKEN);
+    expect(view(mNew).toText()).not.toContain(TOKEN);
+    update(mNew, { type: 'key', key: key('enter') }, ctxNew);
+    await settle(ctxNew);
+    expect(ctxNew.calls.find((c) => c.name === 'patchMcp')?.args).toEqual([
+      'srv-sentry-new',
+      { bearerToken: TOKEN, enabled: true },
+    ]);
+    expect(mNew.toast?.text).toContain('Token saved for sentry (write-only).');
+    expect(JSON.stringify({ toasts: mNew.toast, screen: view(mNew).toText(), copied: ctxNew.copied })).not.toContain(TOKEN);
+
+    // Bearer + env key (SENTRY_ACCESS_TOKEN)
+    const mHttpKey = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctxHttpKey = fakeCtx(() => mHttpKey, {
+      connectorCatalog: { presets: [sentryBearerKeyPreset] },
+      mcpServers: [makeServer('sentry')],
+      patchMcp: () => ({ id: 'srv-sentry' }),
+    });
+    openConnectors(mHttpKey, ctxHttpKey);
+    await settle(ctxHttpKey);
+    update(mHttpKey, { type: 'key', key: printable('c') }, ctxHttpKey);
+    type(mHttpKey, ctxHttpKey, TOKEN);
+    const keyScreen = view(mHttpKey).toText();
+    expect(keyScreen).toContain('SENTRY_ACCESS_TOKEN');
+    expect(keyScreen).toContain('approval');
+    expect(keyScreen).not.toContain(TOKEN);
+    update(mHttpKey, { type: 'key', key: key('enter') }, ctxHttpKey);
+    await settle(ctxHttpKey);
+    expect(ctxHttpKey.calls.find((c) => c.name === 'patchMcp')?.args).toEqual([
+      'srv-sentry',
+      {
+        bearerToken: TOKEN,
+        env: [{ name: 'SENTRY_ACCESS_TOKEN', value: TOKEN, secret: true }],
+        enabled: true,
+      },
+    ]);
+    expect(JSON.stringify({ toasts: mHttpKey.toast, screen: view(mHttpKey).toText(), copied: ctxHttpKey.copied })).not.toContain(TOKEN);
+
+    // Stdio (SENTRY_AUTH_TOKEN)
+    const mStdio = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctxStdio = fakeCtx(() => mStdio, {
+      connectorCatalog: { presets: [sentryStdioPreset] },
+      mcpServers: [makeServer('sentry')],
+      patchMcp: () => ({ id: 'srv-sentry' }),
+    });
+    openConnectors(mStdio, ctxStdio);
+    await settle(ctxStdio);
+    update(mStdio, { type: 'key', key: printable('c') }, ctxStdio);
+    type(mStdio, ctxStdio, TOKEN);
+    const stdioScreen = view(mStdio).toText();
+    expect(stdioScreen).toContain('SENTRY_AUTH_TOKEN');
+    expect(stdioScreen).not.toContain(TOKEN);
+    update(mStdio, { type: 'key', key: key('enter') }, ctxStdio);
+    await settle(ctxStdio);
+    expect(ctxStdio.calls.find((c) => c.name === 'patchMcp')?.args).toEqual([
+      'srv-sentry',
+      {
+        env: [{ name: 'SENTRY_AUTH_TOKEN', value: TOKEN, secret: true }],
+        enabled: true,
+      },
+    ]);
+    expect(JSON.stringify({ toasts: mStdio.toast, screen: view(mStdio).toText(), copied: ctxStdio.copied })).not.toContain(TOKEN);
+  });
+
+  it('redacts the Sentry token when echoed in server errors across bearer, bearer+env, and stdio flows', async () => {
+    expect(redactSecret(`bad ${TOKEN} and ${TOKEN}`, TOKEN)).toBe('bad [redacted] and [redacted]');
+    for (const preset of [sentryBearerPreset, sentryBearerKeyPreset, sentryStdioPreset]) {
+      const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+      const ctx = fakeCtx(() => m, {
+        connectorCatalog: { presets: [preset] },
+        mcpServers: [makeServer('sentry')],
+        patchMcp: () => new ApiError(400, 'validation', `invalid sentry token ${TOKEN}`),
+      });
+      openConnectors(m, ctx);
+      await settle(ctx);
+      update(m, { type: 'key', key: printable('c') }, ctx);
+      type(m, ctx, TOKEN);
+      update(m, { type: 'key', key: key('enter') }, ctx);
+      await settle(ctx);
+      const out = view(m).toText();
+      expect(out).toContain('[redacted]');
+      expect(out).not.toContain(TOKEN);
+      expect(JSON.stringify(m.toast)).not.toContain(TOKEN);
+    }
+  });
+
+  it('carries approval note on install/connect confirms and degrades gracefully on old servers (null/404)', async () => {
+    const mOauth = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctxOauth = fakeCtx(() => mOauth, { connectorCatalog: { presets: [sentryPreset] } });
+    openConnectors(mOauth, ctxOauth);
+    await settle(ctxOauth);
+    update(mOauth, { type: 'key', key: printable('i') }, ctxOauth);
+    expect(view(mOauth).toText()).toContain('approval');
+    update(mOauth, { type: 'key', key: key('escape') }, ctxOauth);
+
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctx = fakeCtx(() => m, { connectorCatalog: { presets: [sentryBearerPreset] } });
+    openConnectors(m, ctx);
+    await settle(ctx);
+    update(m, { type: 'key', key: printable('i') }, ctx);
+    expect(view(m).toText()).toContain('approval');
+    update(m, { type: 'key', key: key('escape') }, ctx);
+
+    update(m, { type: 'key', key: printable('c') }, ctx);
+    const connectConfirm = view(m).toText();
+    expect(connectConfirm).toContain('Install Sentry and connect?');
+    expect(connectConfirm).toContain('approval');
+    update(m, { type: 'key', key: key('escape') }, ctx);
+
+    const oldNull = fakeCtx(() => m);
+    const base = oldNull.api;
+    oldNull.api = new Proxy(base, { get: (t, prop) => (prop === 'connectorCatalog' ? () => Promise.resolve(null) : (t as any)[prop]) });
+    update(m, { type: 'key', key: key('escape') }, oldNull);
+    openConnectors(m, oldNull);
+    await settle(oldNull);
+    update(m, { type: 'key', key: printable('c') }, oldNull);
+    expect(view(m).toText()).toContain('not available on this Maestro server');
+    update(m, { type: 'key', key: printable('i') }, oldNull);
+    expect(view(m).toText()).toContain('not available on this Maestro server');
+    expect(oldNull.calls.some((c) => c.name === 'patchMcp' || c.name === 'createMcp')).toBe(false);
+
+    const m404 = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const old404 = fakeCtx(() => m404, { connectorCatalog: () => new ApiError(404, 'http_404', 'Not Found') });
+    openConnectors(m404, old404);
+    await settle(old404);
+    update(m404, { type: 'key', key: printable('c') }, old404);
+    expect(view(m404).toText()).toContain('not available on this Maestro server');
+    update(m404, { type: 'key', key: printable('i') }, old404);
+    expect(view(m404).toText()).toContain('not available on this Maestro server');
+    expect(old404.calls.some((c) => c.name === 'patchMcp' || c.name === 'createMcp')).toBe(false);
+
+    const mPatch404 = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const oldPatch404 = fakeCtx(() => mPatch404, {
+      connectorCatalog: { presets: [sentryBearerPreset] },
+      mcpServers: [makeServer('sentry')],
+      patchMcp: () => new ApiError(404, 'http_404', `route missing ${TOKEN}`),
+    });
+    openConnectors(mPatch404, oldPatch404);
+    await settle(oldPatch404);
+    update(mPatch404, { type: 'key', key: printable('c') }, oldPatch404);
+    type(mPatch404, oldPatch404, TOKEN);
+    update(mPatch404, { type: 'key', key: key('enter') }, oldPatch404);
+    await settle(oldPatch404);
+    const errOut = view(mPatch404).toText();
+    expect(errOut).toContain('not available on this Maestro server');
+    expect(errOut).not.toContain(TOKEN);
+  });
+});
+
+describe('Vercel connector slice 1 (catalog entry, connect, status, redaction)', () => {
+  const TOKEN = 'vercel-test-token-not-real';
+  const vercelAuthNote = 'Vercel supports OAuth sign-in or a scoped access token stored in encrypted secrets.json or a bot-scoped Credential vault entry.';
+  const vercelBearerPreset: ConnectorPreset = {
+    ...vercelPreset,
+    auth: 'bearer',
+    requiredEnvKeys: [],
+    defaultPolicy: 'auto_readonly',
+    authNote: vercelAuthNote,
+  };
+  const vercelBearerKeyPreset: ConnectorPreset = {
+    ...vercelPreset,
+    auth: 'bearer',
+    requiredEnvKeys: ['VERCEL_TOKEN'],
+    defaultPolicy: 'auto_readonly',
+  };
+  const vercelStdioPreset: ConnectorPreset = {
+    id: 'vercel',
+    name: 'Vercel',
+    defaultServerName: 'vercel',
+    description: vercelPreset.description,
+    transport: 'stdio',
+    command: 'npx',
+    args: ['-y', '@vercel/mcp-server'],
+    auth: 'none',
+    requiredEnvKeys: ['VERCEL_TOKEN'],
+    scopes: ['deployments:read', 'projects:read', 'logs:read'],
+    risk: 'read',
+    riskSummary: vercelPreset.riskSummary,
+    defaultPolicy: 'auto_readonly',
+    docsUrl: 'https://vercel.com/docs/mcp/vercel-mcp',
+    scopeNote: vercelPreset.scopeNote,
+  };
+  const type = (m: ReturnType<typeof onlineModel>, ctx: ReturnType<typeof fakeCtx>, text: string) => {
+    for (const ch of text) update(m, { type: 'key', key: printable(ch) }, ctx);
+  };
+
+  it('matches the Maestro vercel preset, builds payloads without plaintext secrets, and formats row/detail approval notes', () => {
+    expect(vercelPreset).toMatchObject({
+      id: 'vercel',
+      name: 'Vercel',
+      defaultServerName: 'vercel',
+      transport: 'http',
+      url: 'https://mcp.vercel.com',
+      auth: 'oauth',
+      requiredEnvKeys: [],
+      scopes: ['deployments:read', 'projects:read', 'logs:read'],
+      risk: 'read',
+      riskSummary: 'Read-only access to projects, deployments, and logs in this preset. Calls still ask for approval by default.',
+      defaultPolicy: 'ask',
+      docsUrl: 'https://vercel.com/docs/mcp/vercel-mcp',
+      scopeNote: 'Available to all bots by default, or scope to a deployment/review bot.',
+    });
+
+    const oauthRow = formatConnectorRow(vercelPreset);
+    expect(oauthRow.id).toBe('vercel');
+    expect(oauthRow.label).toBe('Vercel');
+    expect(oauthRow.tone).toBe('ok');
+    expect(oauthRow.detail).toContain('http');
+    expect(oauthRow.detail).toContain('oauth');
+    expect(oauthRow.detail).toContain('read-only');
+    expect(oauthRow.detail).toContain('policy: ask');
+
+    const askNote = approvalNoteFor(vercelPreset);
+    expect(askNote).toContain('Read-only preset');
+    expect(askNote).toContain('approval');
+    expect(approvalNoteFor(vercelBearerPreset)).toBe(READ_APPROVAL_NOTE);
+
+    const oauthDetail = formatConnectorDetail(vercelPreset, { status: 'connected' });
+    expect(oauthDetail).toContain('deployments:read, projects:read, logs:read');
+    expect(oauthDetail).toContain('URL:             https://mcp.vercel.com');
+    expect(oauthDetail).toContain(askNote);
+    expect(oauthDetail).toContain('OAuth sign-in');
+    expect(oauthDetail).toContain('Status:          connected');
+    expect(oauthDetail).toContain(vercelPreset.scopeNote);
+    expect(oauthDetail).not.toContain(TOKEN);
+
+    const bearerDetail = formatConnectorDetail(vercelBearerPreset, { status: 'needs token (disabled)' });
+    expect(bearerDetail).toContain('Bearer token');
+    expect(bearerDetail).toContain('Auth note');
+    expect(bearerDetail).toContain(vercelAuthNote);
+    expect(bearerDetail).toContain(READ_APPROVAL_NOTE);
+    expect(bearerDetail).toContain('Default policy:  auto_readonly');
+
+    const oauthPayload = buildPresetServerPayload(vercelPreset, { agentId: grok.id, existingNames: [] });
+    expect(oauthPayload).toEqual({
+      name: 'vercel',
+      agentId: grok.id,
+      enabled: true,
+      defaultPolicy: 'ask',
+      transport: 'http',
+      url: 'https://mcp.vercel.com',
+      auth: 'oauth',
+      headers: [],
+    });
+
+    const bearerPayload = buildPresetServerPayload(vercelBearerPreset, { agentId: grok.id, existingNames: [] });
+    expect(bearerPayload).toEqual({
+      name: 'vercel',
+      agentId: grok.id,
+      enabled: false,
+      defaultPolicy: 'auto_readonly',
+      transport: 'http',
+      url: 'https://mcp.vercel.com',
+      auth: 'bearer',
+      headers: [],
+    });
+
+    const bearerKeyPayload = buildPresetServerPayload(vercelBearerKeyPreset, { agentId: grok.id, existingNames: [] });
+    expect(bearerKeyPayload).toEqual({
+      name: 'vercel',
+      agentId: grok.id,
+      enabled: false,
+      defaultPolicy: 'auto_readonly',
+      transport: 'http',
+      url: 'https://mcp.vercel.com',
+      auth: 'bearer',
+      headers: [],
+      env: [{ name: 'VERCEL_TOKEN', secret: true }],
+    });
+    expect('value' in (bearerKeyPayload.env as Record<string, unknown>[])[0]).toBe(false);
+
+    const stdioPayload = buildPresetServerPayload(vercelStdioPreset, { agentId: grok.id, existingNames: [] });
+    expect(stdioPayload).toEqual({
+      name: 'vercel',
+      agentId: grok.id,
+      enabled: false,
+      defaultPolicy: 'auto_readonly',
+      transport: 'stdio',
+      command: 'npx',
+      args: ['-y', '@vercel/mcp-server'],
+      env: [{ name: 'VERCEL_TOKEN', secret: true }],
+      auth: 'none',
+    });
+    expect('value' in (stdioPayload.env as Record<string, unknown>[])[0]).toBe(false);
+  });
+
+  it('derives connection status for OAuth, bearer, and stdio Vercel presets and refreshes on scope cycle', async () => {
+    expect(connectionStatus(vercelPreset, [])).toBeUndefined();
+    expect(connectionStatus(vercelPreset, [makeServer('vercel')])).toBe('disabled');
+    expect(connectionStatus(vercelPreset, [{ ...makeServer('vercel'), enabled: true, status: { state: 'ready' } }])).toBe('connected');
+    expect(connectionStatus(vercelPreset, [{ ...makeServer('vercel'), enabled: true, status: { state: 'connected' } }])).toBe('connected');
+    expect(connectionStatus(vercelPreset, [{ ...makeServer('vercel'), enabled: true, status: { state: 'needs_auth' } }])).toBe('needs_auth');
+    expect(connectionStatus(vercelPreset, [{ ...makeServer('vercel'), enabled: true, status: { state: 'error' } }])).toBe('error');
+
+    expect(connectionStatus(vercelBearerPreset, [makeServer('vercel')])).toBe('needs token (disabled)');
+    expect(connectionStatus(vercelStdioPreset, [makeServer('vercel')])).toBe('needs token (disabled)');
+
+    const row = formatConnectorRow(vercelPreset, { installedCount: 1, status: 'connected' });
+    expect(row.detail).toContain('installed');
+    expect(row.detail).toContain('connected');
+
+    const m = onlineModel([grok], { open: grok.id, cols: 120, rows: 24 });
+    const ctx = fakeCtx(() => m, {
+      connectorCatalog: { presets: [vercelBearerPreset] },
+      mcpServers: [
+        { ...makeServer('vercel'), agentId: null, enabled: false },
+        { ...makeServer('vercel-2'), agentId: grok.id, enabled: true, status: { state: 'ready' } },
+      ],
+    });
+    openConnectors(m, ctx);
+    await settle(ctx);
+    expect(adminOverlay(m, 'connectors')?.rows[0]?.detail).toContain('needs token (disabled)');
+    expect(view(m).toText()).toContain('needs token');
+
+    update(m, { type: 'key', key: printable('s') }, ctx);
+    expect(adminOverlay(m, 'connectors')?.rows[0]?.detail).toContain('connected');
+    const scopedScreen = view(m).toText();
+    expect(scopedScreen).toContain('scope: Grok');
+    expect(scopedScreen).toContain('connected');
+  });
+
+  it('connects Vercel via generic c flow (OAuth toast, bearer validation + install-then-connect, bearer+env, stdio)', async () => {
+    // OAuth preset redirects to MCP servers sign-in
+    const mOauth = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctxOauth = fakeCtx(() => mOauth, {
+      connectorCatalog: { presets: [vercelPreset] },
+      mcpServers: [{ ...makeServer('vercel'), enabled: true, status: { state: 'needs_auth' } }],
+    });
+    openConnectors(mOauth, ctxOauth);
+    await settle(ctxOauth);
+    update(mOauth, { type: 'key', key: printable('c') }, ctxOauth);
+    expect(mOauth.toast?.text).toBe('Sign in via MCP servers (m → o).');
+    expect(ctxOauth.calls.some((c) => c.name === 'createMcp' || c.name === 'patchMcp')).toBe(false);
+
+    // HTTP bearer existing server: empty validation, masked input, read approval note, write-only toast
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctx = fakeCtx(() => m, {
+      connectorCatalog: { presets: [vercelBearerPreset] },
+      mcpServers: [makeServer('vercel')],
+      patchMcp: () => ({ id: 'srv-vercel' }),
+    });
+    openConnectors(m, ctx);
+    await settle(ctx);
+    update(m, { type: 'key', key: printable('c') }, ctx);
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    expect(view(m).toText()).toContain('Paste the token');
+    expect(ctx.calls.some((c) => c.name === 'patchMcp')).toBe(false);
+
+    type(m, ctx, TOKEN);
+    const screen = view(m).toText();
+    expect(screen).toContain('Bearer token / API key');
+    expect(screen).toContain('Read-only preset');
+    expect(screen).toContain('approval');
+    expect(screen).not.toContain(TOKEN);
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+    expect(ctx.calls.find((c) => c.name === 'patchMcp')?.args).toEqual([
+      'srv-vercel',
+      { bearerToken: TOKEN, enabled: true },
+    ]);
+    expect(m.toast?.text).toContain('Token saved for vercel (write-only).');
+    expect(JSON.stringify({ toasts: m.toast, screen: view(m).toText(), copied: ctx.copied })).not.toContain(TOKEN);
+
+    // Install-then-connect for bearer preset
+    const mNew = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctxNew = fakeCtx(() => mNew, {
+      connectorCatalog: { presets: [vercelBearerPreset] },
+      createMcp: () => ({ id: 'srv-vercel-new', name: 'vercel' }),
+      patchMcp: () => ({ id: 'srv-vercel-new' }),
+    });
+    openConnectors(mNew, ctxNew);
+    await settle(ctxNew);
+    update(mNew, { type: 'key', key: printable('c') }, ctxNew);
+    const confirmText = view(mNew).toText();
+    expect(confirmText).toContain('Install Vercel and connect?');
+    expect(confirmText).toContain('Read-only preset');
+    expect(confirmText).toContain('approval');
+    update(mNew, { type: 'key', key: printable('y') }, ctxNew);
+    await settle(ctxNew);
+    expect(ctxNew.calls.find((c) => c.name === 'createMcp')?.args[0]).toMatchObject({
+      name: 'vercel',
+      enabled: false,
+      auth: 'bearer',
+    });
+    type(mNew, ctxNew, TOKEN);
+    expect(view(mNew).toText()).not.toContain(TOKEN);
+    update(mNew, { type: 'key', key: key('enter') }, ctxNew);
+    await settle(ctxNew);
+    expect(ctxNew.calls.find((c) => c.name === 'patchMcp')?.args).toEqual([
+      'srv-vercel-new',
+      { bearerToken: TOKEN, enabled: true },
+    ]);
+    expect(mNew.toast?.text).toContain('Token saved for vercel (write-only).');
+    expect(JSON.stringify({ toasts: mNew.toast, screen: view(mNew).toText(), copied: ctxNew.copied })).not.toContain(TOKEN);
+
+    // Bearer + env key (VERCEL_TOKEN)
+    const mHttpKey = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctxHttpKey = fakeCtx(() => mHttpKey, {
+      connectorCatalog: { presets: [vercelBearerKeyPreset] },
+      mcpServers: [makeServer('vercel')],
+      patchMcp: () => ({ id: 'srv-vercel' }),
+    });
+    openConnectors(mHttpKey, ctxHttpKey);
+    await settle(ctxHttpKey);
+    update(mHttpKey, { type: 'key', key: printable('c') }, ctxHttpKey);
+    type(mHttpKey, ctxHttpKey, TOKEN);
+    const keyScreen = view(mHttpKey).toText();
+    expect(keyScreen).toContain('VERCEL_TOKEN');
+    expect(keyScreen).toContain('approval');
+    expect(keyScreen).not.toContain(TOKEN);
+    update(mHttpKey, { type: 'key', key: key('enter') }, ctxHttpKey);
+    await settle(ctxHttpKey);
+    expect(ctxHttpKey.calls.find((c) => c.name === 'patchMcp')?.args).toEqual([
+      'srv-vercel',
+      {
+        bearerToken: TOKEN,
+        env: [{ name: 'VERCEL_TOKEN', value: TOKEN, secret: true }],
+        enabled: true,
+      },
+    ]);
+    expect(JSON.stringify({ toasts: mHttpKey.toast, screen: view(mHttpKey).toText(), copied: ctxHttpKey.copied })).not.toContain(TOKEN);
+
+    // Stdio (VERCEL_TOKEN)
+    const mStdio = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctxStdio = fakeCtx(() => mStdio, {
+      connectorCatalog: { presets: [vercelStdioPreset] },
+      mcpServers: [makeServer('vercel')],
+      patchMcp: () => ({ id: 'srv-vercel' }),
+    });
+    openConnectors(mStdio, ctxStdio);
+    await settle(ctxStdio);
+    update(mStdio, { type: 'key', key: printable('c') }, ctxStdio);
+    type(mStdio, ctxStdio, TOKEN);
+    const stdioScreen = view(mStdio).toText();
+    expect(stdioScreen).toContain('VERCEL_TOKEN');
+    expect(stdioScreen).not.toContain(TOKEN);
+    update(mStdio, { type: 'key', key: key('enter') }, ctxStdio);
+    await settle(ctxStdio);
+    expect(ctxStdio.calls.find((c) => c.name === 'patchMcp')?.args).toEqual([
+      'srv-vercel',
+      {
+        env: [{ name: 'VERCEL_TOKEN', value: TOKEN, secret: true }],
+        enabled: true,
+      },
+    ]);
+    expect(JSON.stringify({ toasts: mStdio.toast, screen: view(mStdio).toText(), copied: ctxStdio.copied })).not.toContain(TOKEN);
+  });
+
+  it('redacts the Vercel token when echoed in server errors across bearer, bearer+env, and stdio flows', async () => {
+    expect(redactSecret(`bad ${TOKEN} and ${TOKEN}`, TOKEN)).toBe('bad [redacted] and [redacted]');
+    for (const preset of [vercelBearerPreset, vercelBearerKeyPreset, vercelStdioPreset]) {
+      const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+      const ctx = fakeCtx(() => m, {
+        connectorCatalog: { presets: [preset] },
+        mcpServers: [makeServer('vercel')],
+        patchMcp: () => new ApiError(400, 'validation', `invalid vercel token ${TOKEN}`),
+      });
+      openConnectors(m, ctx);
+      await settle(ctx);
+      update(m, { type: 'key', key: printable('c') }, ctx);
+      type(m, ctx, TOKEN);
+      update(m, { type: 'key', key: key('enter') }, ctx);
+      await settle(ctx);
+      const out = view(m).toText();
+      expect(out).toContain('[redacted]');
+      expect(out).not.toContain(TOKEN);
+      expect(JSON.stringify(m.toast)).not.toContain(TOKEN);
+    }
+  });
+
+  it('carries approval note on install/connect confirms and degrades gracefully on old servers (null/404)', async () => {
+    const mOauth = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctxOauth = fakeCtx(() => mOauth, { connectorCatalog: { presets: [vercelPreset] } });
+    openConnectors(mOauth, ctxOauth);
+    await settle(ctxOauth);
+    update(mOauth, { type: 'key', key: printable('i') }, ctxOauth);
+    const oauthConfirm = view(mOauth).toText();
+    expect(oauthConfirm).toContain('Read-only preset');
+    expect(oauthConfirm).toContain('approval');
+    update(mOauth, { type: 'key', key: key('escape') }, ctxOauth);
+
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctx = fakeCtx(() => m, { connectorCatalog: { presets: [vercelBearerPreset] } });
+    openConnectors(m, ctx);
+    await settle(ctx);
+    update(m, { type: 'key', key: printable('i') }, ctx);
+    const bearerConfirm = view(m).toText();
+    expect(bearerConfirm).toContain('Read-only preset');
+    expect(bearerConfirm).toContain('approval');
+    update(m, { type: 'key', key: key('escape') }, ctx);
+
+    update(m, { type: 'key', key: printable('c') }, ctx);
+    const connectConfirm = view(m).toText();
+    expect(connectConfirm).toContain('Install Vercel and connect?');
+    expect(connectConfirm).toContain('Read-only preset');
+    expect(connectConfirm).toContain('approval');
+    update(m, { type: 'key', key: key('escape') }, ctx);
+
+    const oldNull = fakeCtx(() => m);
+    const base = oldNull.api;
+    oldNull.api = new Proxy(base, { get: (t, prop) => (prop === 'connectorCatalog' ? () => Promise.resolve(null) : (t as any)[prop]) });
+    update(m, { type: 'key', key: key('escape') }, oldNull);
+    openConnectors(m, oldNull);
+    await settle(oldNull);
+    update(m, { type: 'key', key: printable('c') }, oldNull);
+    expect(view(m).toText()).toContain('not available on this Maestro server');
+    update(m, { type: 'key', key: printable('i') }, oldNull);
+    expect(view(m).toText()).toContain('not available on this Maestro server');
+    expect(oldNull.calls.some((c) => c.name === 'patchMcp' || c.name === 'createMcp')).toBe(false);
+
+    const m404 = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const old404 = fakeCtx(() => m404, { connectorCatalog: () => new ApiError(404, 'http_404', 'Not Found') });
+    openConnectors(m404, old404);
+    await settle(old404);
+    update(m404, { type: 'key', key: printable('c') }, old404);
+    expect(view(m404).toText()).toContain('not available on this Maestro server');
+    update(m404, { type: 'key', key: printable('i') }, old404);
+    expect(view(m404).toText()).toContain('not available on this Maestro server');
+    expect(old404.calls.some((c) => c.name === 'patchMcp' || c.name === 'createMcp')).toBe(false);
+
+    const mPatch404 = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const oldPatch404 = fakeCtx(() => mPatch404, {
+      connectorCatalog: { presets: [vercelBearerPreset] },
+      mcpServers: [makeServer('vercel')],
       patchMcp: () => new ApiError(404, 'http_404', `route missing ${TOKEN}`),
     });
     openConnectors(mPatch404, oldPatch404);
