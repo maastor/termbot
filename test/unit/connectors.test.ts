@@ -73,6 +73,24 @@ const vercelPreset: ConnectorPreset = {
   scopeNote: 'Available to all bots by default, or scope to a deployment/review bot.',
 };
 
+const slackPreset: ConnectorPreset = {
+  id: 'slack',
+  name: 'Slack',
+  defaultServerName: 'slack',
+  description: 'List channels, read message history, post replies, and add reactions in your Slack workspace.',
+  transport: 'stdio',
+  command: 'npx',
+  args: ['-y', '@modelcontextprotocol/server-slack'],
+  auth: 'none',
+  requiredEnvKeys: ['SLACK_BOT_TOKEN'],
+  scopes: ['chat:write', 'channels:read', 'channels:history', 'users:read'],
+  risk: 'read-write',
+  riskSummary: 'Can read channel messages and post visible messages or reactions. Calls ask for approval by default.',
+  defaultPolicy: 'ask',
+  docsUrl: 'https://github.com/modelcontextprotocol/servers',
+  scopeNote: 'Bot-scoped installs limit which bot can read or post to Slack channels.',
+};
+
 const sampleCatalog: ConnectorCatalogResponse = {
   version: 1,
   scopeNote: 'Install a preset for all bots (agentId: null) or scope it to one bot (agentId).',
@@ -554,6 +572,183 @@ describe('GitHub connector slice 1 (catalog entry, connect, status, redaction)',
     await settle(ctx);
     update(m, { type: 'key', key: printable('i') }, ctx);
     expect(view(m).toText()).toContain('approval');
+    update(m, { type: 'key', key: key('escape') }, ctx);
+
+    const old = fakeCtx(() => m);
+    const base = old.api;
+    old.api = new Proxy(base, { get: (t, prop) => (prop === 'connectorCatalog' ? () => Promise.resolve(null) : (t as any)[prop]) });
+    update(m, { type: 'key', key: key('escape') }, old);
+    openConnectors(m, old);
+    await settle(old);
+    update(m, { type: 'key', key: printable('c') }, old);
+    expect(view(m).toText()).toContain('not available on this Maestro server');
+    expect(old.calls.some((c) => c.name === 'patchMcp' || c.name === 'createMcp')).toBe(false);
+  });
+});
+
+describe('Slack connector slice 1 (catalog entry, connect, status, redaction)', () => {
+  const TOKEN = 'slack-test-token-not-real';
+  const TEAM_ID = 'T0123456789';
+  const slackMultiSecretPreset: ConnectorPreset = {
+    ...slackPreset,
+    requiredEnvKeys: ['SLACK_BOT_TOKEN', 'SLACK_TEAM_ID'],
+  };
+  const type = (m: ReturnType<typeof onlineModel>, ctx: ReturnType<typeof fakeCtx>, text: string) => {
+    for (const ch of text) update(m, { type: 'key', key: printable(ch) }, ctx);
+  };
+
+  it('matches the Maestro slack preset (id, label, scopes, env key, policy) and builds disabled payload', () => {
+    expect(slackPreset).toMatchObject({
+      id: 'slack',
+      name: 'Slack',
+      scopes: ['chat:write', 'channels:read', 'channels:history', 'users:read'],
+      requiredEnvKeys: ['SLACK_BOT_TOKEN'],
+      defaultPolicy: 'ask',
+      risk: 'read-write',
+    });
+    const row = formatConnectorRow(slackPreset);
+    expect(row.id).toBe('slack');
+    expect(row.label).toBe('Slack');
+    const detail = formatConnectorDetail(slackPreset, { status: 'needs token (disabled)' });
+    expect(detail).toContain('chat:write, channels:read, channels:history, users:read');
+    expect(detail).toContain(WRITE_APPROVAL_NOTE);
+    expect(detail).toContain('Status:          needs token (disabled)');
+    expect(detail).not.toContain(TOKEN);
+
+    const payload = buildPresetServerPayload(slackPreset, { agentId: grok.id, existingNames: [] });
+    expect(payload).toEqual({
+      name: 'slack',
+      agentId: grok.id,
+      enabled: false,
+      defaultPolicy: 'ask',
+      transport: 'stdio',
+      command: 'npx',
+      args: ['-y', '@modelcontextprotocol/server-slack'],
+      env: [{ name: 'SLACK_BOT_TOKEN', secret: true }],
+      auth: 'none',
+    });
+    expect('value' in (payload.env as Record<string, unknown>[])[0]).toBe(false);
+  });
+
+  it('derives connection status from installed servers', () => {
+    expect(connectionStatus(slackPreset, [])).toBeUndefined();
+    expect(connectionStatus(slackPreset, [makeServer('slack')])).toBe('needs token (disabled)');
+    expect(connectionStatus(slackPreset, [{ ...makeServer('slack'), enabled: true, status: { state: 'ready' } }])).toBe('connected');
+    expect(formatConnectorRow(slackPreset, { installedCount: 1, status: 'connected' }).detail).toContain('connected');
+  });
+
+  it('connect prompts a masked token, patches write-only env, and never echoes it', async () => {
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctx = fakeCtx(() => m, {
+      connectorCatalog: { presets: [slackPreset] },
+      mcpServers: [makeServer('slack')],
+      patchMcp: () => ({ id: 'srv-slack' }),
+    });
+    openConnectors(m, ctx);
+    await settle(ctx);
+    expect(view(m).toText()).toContain('c connect');
+    update(m, { type: 'key', key: printable('c') }, ctx);
+    type(m, ctx, TOKEN);
+    const screen = view(m).toText();
+    expect(screen).toContain('SLACK_BOT_TOKEN');
+    expect(screen).toContain('approval');
+    expect(screen).not.toContain(TOKEN);
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+    const patch = ctx.calls.find((c) => c.name === 'patchMcp');
+    expect(patch?.args[0]).toBe('srv-slack');
+    expect(patch?.args[1]).toEqual({ env: [{ name: 'SLACK_BOT_TOKEN', value: TOKEN, secret: true }], enabled: true });
+    expect(m.toast?.text).toContain('Token saved for slack');
+    const everything = JSON.stringify({ toasts: m.toast, screen: view(m).toText(), copied: ctx.copied });
+    expect(everything).not.toContain(TOKEN);
+  });
+
+  it('connects multi-secret Slack preset (SLACK_BOT_TOKEN + SLACK_TEAM_ID) masked and redacts both on error', async () => {
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctx = fakeCtx(() => m, {
+      connectorCatalog: { presets: [slackMultiSecretPreset] },
+      mcpServers: [makeServer('slack')],
+      patchMcp: () => ({ id: 'srv-slack' }),
+    });
+    openConnectors(m, ctx);
+    await settle(ctx);
+    update(m, { type: 'key', key: printable('c') }, ctx);
+    type(m, ctx, TOKEN);
+    update(m, { type: 'key', key: key('tab') }, ctx);
+    type(m, ctx, TEAM_ID);
+    const screen = view(m).toText();
+    expect(screen).toContain('SLACK_BOT_TOKEN');
+    expect(screen).toContain('SLACK_TEAM_ID');
+    expect(screen).toContain('approval');
+    expect(screen).not.toContain(TOKEN);
+    expect(screen).not.toContain(TEAM_ID);
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+    const patch = ctx.calls.find((c) => c.name === 'patchMcp');
+    expect(patch?.args[0]).toBe('srv-slack');
+    expect(patch?.args[1]).toEqual({
+      env: [
+        { name: 'SLACK_BOT_TOKEN', value: TOKEN, secret: true },
+        { name: 'SLACK_TEAM_ID', value: TEAM_ID, secret: true },
+      ],
+      enabled: true,
+    });
+    expect(m.toast?.text).toContain('Credentials saved for slack');
+
+    const mErr = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctxErr = fakeCtx(() => mErr, {
+      connectorCatalog: { presets: [slackMultiSecretPreset] },
+      mcpServers: [makeServer('slack')],
+      patchMcp: () => new ApiError(400, 'validation', `bad token ${TOKEN} for team ${TEAM_ID}`),
+    });
+    openConnectors(mErr, ctxErr);
+    await settle(ctxErr);
+    update(mErr, { type: 'key', key: printable('c') }, ctxErr);
+    type(mErr, ctxErr, TOKEN);
+    update(mErr, { type: 'key', key: key('tab') }, ctxErr);
+    type(mErr, ctxErr, TEAM_ID);
+    update(mErr, { type: 'key', key: key('enter') }, ctxErr);
+    await settle(ctxErr);
+    const out = view(mErr).toText();
+    expect(out).toContain('[redacted]');
+    expect(out).not.toContain(TOKEN);
+    expect(out).not.toContain(TEAM_ID);
+    expect(JSON.stringify(mErr.toast)).not.toContain(TOKEN);
+    expect(JSON.stringify(mErr.toast)).not.toContain(TEAM_ID);
+  });
+
+  it('redacts the token when the server echoes it in an error', async () => {
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctx = fakeCtx(() => m, {
+      connectorCatalog: { presets: [slackPreset] },
+      mcpServers: [makeServer('slack')],
+      patchMcp: () => new ApiError(400, 'validation', `invalid token ${TOKEN}`),
+    });
+    openConnectors(m, ctx);
+    await settle(ctx);
+    update(m, { type: 'key', key: printable('c') }, ctx);
+    type(m, ctx, TOKEN);
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+    const out = view(m).toText();
+    expect(out).toContain('[redacted]');
+    expect(out).not.toContain(TOKEN);
+    expect(JSON.stringify(m.toast)).not.toContain(TOKEN);
+  });
+
+  it('install confirm and connect confirm carry write-approval note; connect on old server (404/null) toasts gracefully', async () => {
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctx = fakeCtx(() => m, { connectorCatalog: { presets: [slackPreset] } });
+    openConnectors(m, ctx);
+    await settle(ctx);
+    update(m, { type: 'key', key: printable('i') }, ctx);
+    expect(view(m).toText()).toContain('approval');
+    update(m, { type: 'key', key: key('escape') }, ctx);
+
+    update(m, { type: 'key', key: printable('c') }, ctx);
+    const connectConfirm = view(m).toText();
+    expect(connectConfirm).toContain('Install Slack and connect?');
+    expect(connectConfirm).toContain('approval');
     update(m, { type: 'key', key: key('escape') }, ctx);
 
     const old = fakeCtx(() => m);
