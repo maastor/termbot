@@ -5,9 +5,12 @@
  * the old POST /api/approvals/:id.
  */
 import { ApiError } from '../api/client.js';
-import type { Approval } from '../api/types.js';
+import type { Approval, ApprovalAuditEntry, ApprovalProvenance } from '../api/types.js';
+import { sanitizeInline, truncate } from '../term/width.js';
+import { ago } from '../ui/format.js';
 import { layout } from '../ui/layout.js';
-import { activeThread, thread, type Model } from './model.js';
+import { loadRows, openAdmin } from './admin.js';
+import { activeThread, thread, type AdminRow, type Model } from './model.js';
 import { claim, LiveList } from './ownership.js';
 import { agentById, errText, run, toast, type Ctx } from './update.js';
 
@@ -120,10 +123,7 @@ export const kindsText = (a: Approval) => (a.kinds ?? []).map((k) => KIND_NAMES[
 export const originKeyOf = (a: Approval): string => a.provenance?.originKey || 'user';
 export const isUntrusted = (a: Approval): boolean => Boolean(a.provenance?.untrusted);
 
-/** Short human-readable provenance line for UI display. Empty when provenance is absent (older servers). */
-export function provenanceText(a: Approval): string {
-  const p = a.provenance;
-  if (!p) return '';
+function formatProvenance(p: ApprovalProvenance, untrustedOverride?: boolean): string {
   let who: string;
   switch (p.originKind) {
     case 'user':
@@ -149,7 +149,136 @@ export function provenanceText(a: Approval): string {
       break;
   }
   const hop = p.hop !== undefined && p.hop > 0 ? ` hop ${p.hop}` : '';
-  return p.untrusted ? `[untrusted] ${who}${hop}` : `origin: ${who}${hop}`;
+  const untrusted = Boolean(untrustedOverride || p.untrusted);
+  return untrusted ? `[untrusted] ${who}${hop}` : `origin: ${who}${hop}`;
+}
+
+/** Short human-readable provenance line for UI display. Empty when provenance is absent (older servers). */
+export function provenanceText(a: Approval): string {
+  return a.provenance ? formatProvenance(a.provenance) : '';
+}
+
+export const APPROVAL_AUDIT_LIMIT = 50;
+
+export function auditEntryUntrusted(e: ApprovalAuditEntry): boolean {
+  return Boolean(e.untrusted || e.provenance?.untrusted);
+}
+
+export function auditProvenanceText(e: ApprovalAuditEntry, m?: Model): string {
+  const untrusted = auditEntryUntrusted(e);
+  if (e.provenance) return formatProvenance(e.provenance, untrusted);
+  if (e.originKind) {
+    const fromName = e.fromAgentId && m ? agentById(m, e.fromAgentId)?.name : undefined;
+    return formatProvenance({
+      originKind: e.originKind,
+      originKey: e.originKey ?? '',
+      untrusted,
+      fromAgentId: e.fromAgentId,
+      fromAgentName: fromName,
+    }, untrusted);
+  }
+  if (e.originKey) {
+    const key = sanitizeInline(e.originKey);
+    return untrusted ? `[untrusted] ${key}` : `origin: ${key}`;
+  }
+  return untrusted ? '[untrusted]' : '';
+}
+
+function auditTone(e: ApprovalAuditEntry): AdminRow['tone'] {
+  if (e.event === 'denied' || e.event === 'remember_rejected' || e.event === 'bulk_rejected') return 'err';
+  if (auditEntryUntrusted(e) || e.event === 'expired' || e.event === 'interrupted') return 'warn';
+  if (e.event === 'approved') return 'ok';
+  return 'dim';
+}
+
+export function auditRow(m: Model, e: ApprovalAuditEntry): AdminRow {
+  const tool = truncate(sanitizeInline(e.tool || 'unknown'), 24);
+  const target = e.target ? truncate(sanitizeInline(e.target), 28) : '';
+  const event = sanitizeInline(e.event || 'event');
+  const label = `${event} · ${tool}${target ? ` ${target}` : ''}`;
+
+  const botName = truncate(sanitizeInline(agentById(m, e.agentId)?.name ?? e.agentId ?? 'bot'), 20);
+  const prov = truncate(sanitizeInline(auditProvenanceText(e, m)), 36);
+  const statusPart = e.status && e.status !== e.event ? sanitizeInline(e.status) : '';
+  const sourcePart = e.decisionSource ? sanitizeInline(e.decisionSource) : '';
+  const decision = [statusPart, sourcePart].filter(Boolean).join('/');
+  const reason = e.reason ? truncate(sanitizeInline(e.reason), 48) : '';
+  const detail = [botName, prov, decision, reason].filter(Boolean).join(' · ');
+
+  return {
+    id: e.id || `${e.approvalId}:${e.event}:${e.createdAt}`,
+    label,
+    detail,
+    right: Number.isFinite(e.createdAt) ? ago(e.createdAt, m.now) : '',
+    tone: auditTone(e),
+    data: e,
+  };
+}
+
+/** Explicit allowlist of ApprovalAuditEntry metadata fields (never renders raw args or secrets). */
+export function auditDetailText(m: Model, e: ApprovalAuditEntry): string {
+  const botName = sanitizeInline(agentById(m, e.agentId)?.name ?? e.agentId ?? 'unknown');
+  const when = Number.isFinite(e.createdAt)
+    ? `${new Date(e.createdAt).toISOString()} (${ago(e.createdAt, m.now)})`
+    : 'unknown';
+  const origin = auditProvenanceText(e, m) || 'unknown';
+  const originKey = e.originKey ?? e.provenance?.originKey;
+  const lines: string[] = [
+    `Time:            ${when}`,
+    `Event:           ${sanitizeInline(e.event || 'unknown')}`,
+    `Agent:           ${botName}${e.agentId && botName !== e.agentId ? ` (${sanitizeInline(e.agentId)})` : ''}`,
+    `Tool:            ${truncate(sanitizeInline(e.tool || 'unknown'), 120)}`,
+  ];
+  if (e.target) lines.push(`Target:          ${truncate(sanitizeInline(e.target), 200)}`);
+  if (e.risk) lines.push(`Risk:            ${sanitizeInline(e.risk)}`);
+  lines.push(`Origin:          ${truncate(sanitizeInline(origin), 120)}`);
+  if (originKey) lines.push(`Origin key:      ${truncate(sanitizeInline(originKey), 120)}`);
+  lines.push(`Untrusted:       ${auditEntryUntrusted(e) ? 'yes' : 'no'}`);
+  if (e.status) lines.push(`Status:          ${sanitizeInline(e.status)}`);
+  if (e.decisionSource) lines.push(`Decision source: ${sanitizeInline(e.decisionSource)}`);
+  if (e.reason) lines.push(`Reason:          ${truncate(sanitizeInline(e.reason), 240)}`);
+  if (e.ruleId) lines.push(`Rule ID:         ${truncate(sanitizeInline(e.ruleId), 80)}`);
+  if (e.bulkId) lines.push(`Bulk ID:         ${truncate(sanitizeInline(e.bulkId), 80)}`);
+  if (e.approvalId) lines.push(`Approval ID:     ${truncate(sanitizeInline(e.approvalId), 80)}`);
+  return lines.join('\n');
+}
+
+export function openApprovalAudit(m: Model, ctx: Ctx, limit = APPROVAL_AUDIT_LIMIT) {
+  openAdmin(m, ctx, {
+    screen: 'approval-audit',
+    title: 'Approval audit',
+    empty: 'No approval audit entries yet.',
+    on: ['approval_request', 'approval_resolved'],
+    keys: [
+      {
+        keys: ['enter', 'space'],
+        label: 'enter details',
+        needsRow: true,
+        run: (m, _ctx, row) => {
+          const entry = row?.data as ApprovalAuditEntry | undefined;
+          if (!entry) return;
+          m.overlays.push({
+            kind: 'detail',
+            title: `Audit · ${sanitizeInline(entry.event)} · ${truncate(sanitizeInline(entry.tool), 32)}`,
+            text: auditDetailText(m, entry),
+            scroll: 0,
+          });
+        },
+      },
+    ],
+    reload: (m, ctx, a) => loadRows(m, ctx, a, ctx.api.approvalAudit(limit), (res) => {
+      const entries: ApprovalAuditEntry[] = Array.isArray(res)
+        ? res
+        : Array.isArray((res as unknown as { entries?: ApprovalAuditEntry[] })?.entries)
+          ? (res as unknown as { entries: ApprovalAuditEntry[] }).entries
+          : [];
+      const rows = entries.map((e) => auditRow(m, e));
+      return {
+        rows,
+        head: rows.length ? [`${rows.length} recent approval event${rows.length === 1 ? '' : 's'} · enter inspects metadata.`] : [],
+      };
+    }),
+  });
 }
 
 /** Pending approvals of the same bot, tool, and origin as `a` (excludes untrusted and always-ask). */

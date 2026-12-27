@@ -38,7 +38,7 @@ export function loadRows<T>(m: Model, ctx: Ctx, a: AdminState, p: Promise<T>, ma
     a.head = undefined;
     a.idx = 0;
     const status = (e as { status?: number })?.status;
-    a.error = status === 404 || status === 405 ? 'This server does not have that yet. Update Maestro.' : errText(e);
+    a.error = status === 404 || status === 405 || status === 410 ? 'This server does not have that yet. Update Maestro.' : errText(e);
   });
 }
 

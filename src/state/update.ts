@@ -56,7 +56,7 @@ import { openSharedTables } from './tables.js';
 import { loadPause, onUsageEvent, openUsage, openPrices, usageKey, togglePauseBot, togglePauseAll } from './usage.js';
 import { checkOnboarding, runSetupAgain } from './onboarding.js';
 import { loadSecrets, onSecretEvent, answerFirstSecret, declineSecret, pendingSecretsForThread } from './secrets.js';
-import { detectApprovals, onApprovalEvent, loadApprovals, replaceApprovals, loadPolicy } from './approvals.js';
+import { detectApprovals, onApprovalEvent, loadApprovals, replaceApprovals, loadPolicy, openApprovalAudit } from './approvals.js';
 import { cardAction, focusedCard, focusSecret, openRequests, requestsKey, selectRequest, syncRequests } from './pending.js';
 import { claim, invalidate, LiveList, whileCurrent } from './ownership.js';
 import { attachmentsReading, beginSend, chooseFailed, deliveryUncertain, draftLabel, failedSend, recoverSend, sameDraft, switchDraft } from './drafts.js';
@@ -1227,13 +1227,13 @@ function send(m: Model, ctx: Ctx, retry?: Draft, confirmed = false) {
 }
 
 const WORKSPACE_CMDS = ['/operator', '/search', '/repo', '/workspaces', '/btw'];
-const KNOWN_SLASH_CMDS = new Set(['/compact', '/clear', '/retry', '/copy', '/chat', '/chats', '/side', '/main', '/tasks', '/traces', '/runs', '/vaults', '/vault', '/evals', '/eval', '/goals', '/goal', '/tracking', '/track', '/telemetry', '/connectors', '/connector', '/channels', '/channel', '/stop', '/cancel', '/steer', '/task', '/help', '/theme', '/attach', ...WORKSPACE_CMDS]);
+const KNOWN_SLASH_CMDS = new Set(['/compact', '/audit', '/approval-audit', '/clear', '/retry', '/copy', '/chat', '/chats', '/side', '/main', '/tasks', '/traces', '/runs', '/vaults', '/vault', '/evals', '/eval', '/goals', '/goal', '/tracking', '/track', '/telemetry', '/connectors', '/connector', '/channels', '/channel', '/stop', '/cancel', '/steer', '/task', '/help', '/theme', '/attach', ...WORKSPACE_CMDS]);
 const SINGLE_SLASH_WORD_RE = /^\/[a-zA-Z][a-zA-Z0-9_-]*$/;
 
 function slash(m: Model, s: string, ctx: Ctx): boolean {
   const [name] = s.split(/\s+/, 1);
   const lower = name.toLowerCase();
-  const cmd = WORKSPACE_CMDS.includes(lower) || lower === '/side' || lower === '/main' || lower === '/compact' || lower === '/traces' || lower === '/runs' || lower === '/vaults' || lower === '/vault' || lower === '/evals' || lower === '/eval' || lower === '/goals' || lower === '/goal' || lower === '/tracking' || lower === '/track' || lower === '/telemetry' || lower === '/connectors' || lower === '/connector' || lower === '/channels' || lower === '/channel' ? lower : name;
+  const cmd = WORKSPACE_CMDS.includes(lower) || lower === '/side' || lower === '/main' || lower === '/compact' || lower === '/audit' || lower === '/approval-audit' || lower === '/traces' || lower === '/runs' || lower === '/vaults' || lower === '/vault' || lower === '/evals' || lower === '/eval' || lower === '/goals' || lower === '/goal' || lower === '/tracking' || lower === '/track' || lower === '/telemetry' || lower === '/connectors' || lower === '/connector' || lower === '/channels' || lower === '/channel' ? lower : name;
   const arg = s.slice(cmd.length).trim();
   const clear = () => {
     m.input = ed();
@@ -1244,6 +1244,7 @@ function slash(m: Model, s: string, ctx: Ctx): boolean {
   };
   switch (cmd) {
     case '/compact': clear(); act(m, 'compact-context', ctx); return true;
+    case '/audit': case '/approval-audit': clear(); openApprovalAudit(m, ctx); return true;
     case '/traces': case '/runs': clear(); openTraces(m, ctx); return true;
     case '/vaults': case '/vault': clear(); openVaults(m, ctx, arg ? { vault: arg } : {}); return true;
     case '/evals': case '/eval': clear(); openEvals(m, ctx, arg.toLowerCase() === 'cases' ? { tab: 'cases' } : {}); return true;
@@ -1982,6 +1983,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'policy': openPolicy(m, ctx); return;
     case 'policy-bot': pickLevel(m, ctx, 'agent'); return;
     case 'policy-chat': pickLevel(m, ctx, 'chat'); return;
+    case 'approval-audit': openApprovalAudit(m, ctx); return;
     case 'stored-secrets': openSecretsList(m, ctx); return;
     case 'mcp': openMcp(m, ctx); return;
     case 'installed-import': openInstalledImport(m, ctx); return;

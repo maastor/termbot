@@ -229,6 +229,7 @@ export function helpLines(m: Model, w: number): Line[] {
       ['/stop #N  |  /stop all', 'Cancel task #N or all active tasks'] as [string, string],
     ] : []),
     ['/attach <path>', 'Attach an image'],
+    ['/audit', 'Open approval audit log'],
     ['/theme [navy|light|contrast]', 'Switch theme'],
     ['/help', 'This screen'],
   ];
