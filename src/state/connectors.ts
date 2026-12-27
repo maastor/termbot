@@ -11,7 +11,7 @@ import { openAdmin } from './admin.js';
 import { openMcp } from './manage.js';
 import type { AdminRow, AdminState, Model, Overlay } from './model.js';
 import { claim, whileCurrent } from './ownership.js';
-import { agentById, confirm, errText, run, toast, type Ctx } from './update.js';
+import { agentById, confirm, errText, field, form, run, submitForm, toast, type Ctx } from './update.js';
 
 export interface ConnectorsAdminState extends AdminState {
   filterTransport?: ConnectorTransport | null;
@@ -28,6 +28,9 @@ const RISK_CYCLE: (ConnectorRisk | null)[] = [null, 'read', 'read-write'];
 const UNAVAILABLE_HEAD = ['Connector catalog is not available on this Maestro server yet. Update Maestro to browse presets.'];
 const UNAVAILABLE_EMPTY = 'Endpoint unavailable (GET /api/connectors/catalog).';
 const UNAVAILABLE_TOAST = 'Connector catalog is not available on this Maestro server yet. Update Maestro.';
+
+export const WRITE_APPROVAL_NOTE = 'Write actions (create/update) ask for your approval before they run; the default policy is ask.';
+const CONNECT_NEEDS_ONE_SECRET = 'Connect supports one token per preset. Use MCP servers (m → e) for this one.';
 
 const prefixSlug = (s: string) =>
   (s.replace(/[^A-Za-z0-9_]+/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '') || 'x')
@@ -91,6 +94,33 @@ export function buildPresetServerPayload(
   };
 }
 
+function serversForPreset(preset: ConnectorPreset, servers: McpServerView[]): McpServerView[] {
+  const base = preset.defaultServerName.toLowerCase();
+  return servers.filter((s) => {
+    const name = s.name.toLowerCase();
+    return name === base || name.startsWith(`${base}-`);
+  });
+}
+
+/** Connection status of the installed server for a preset, or undefined when not installed. */
+export function connectionStatus(preset: ConnectorPreset, servers: McpServerView[], agentId?: string | null): string | undefined {
+  const matches = serversForPreset(preset, servers);
+  const srv = matches.find((s) => (s.agentId ?? null) === (agentId ?? null)) ?? matches[0];
+  if (!srv) return undefined;
+  if (srv.enabled === false) return preset.requiredEnvKeys.length ? 'needs token (disabled)' : 'disabled';
+  const st = srv.status?.state;
+  return st === 'ready' || st === 'connected' ? 'connected' : st ?? 'enabled';
+}
+
+function statusFor(state: ConnectorsAdminState, preset: ConnectorPreset): string {
+  return connectionStatus(preset, state.existingServers ?? [], state.scopeAgentId) ?? 'not installed';
+}
+
+/** Strip any occurrence of the secret from text before it reaches a toast, form error or log. */
+export function redactSecret(text: string, secret: string): string {
+  return secret ? text.split(secret).join('[redacted]') : text;
+}
+
 function installedCountForPreset(preset: ConnectorPreset, servers: McpServerView[]): number {
   const base = preset.defaultServerName.toLowerCase();
   return servers.filter((s) => {
@@ -99,7 +129,7 @@ function installedCountForPreset(preset: ConnectorPreset, servers: McpServerView
   }).length;
 }
 
-export function formatConnectorRow(preset: ConnectorPreset, opts: { installedCount?: number } = {}): AdminRow {
+export function formatConnectorRow(preset: ConnectorPreset, opts: { installedCount?: number; status?: string } = {}): AdminRow {
   const tone: AdminRow['tone'] = preset.risk === 'read' ? 'ok' : 'warn';
   const authSummary = preset.auth === 'oauth'
     ? 'oauth'
@@ -118,6 +148,7 @@ export function formatConnectorRow(preset: ConnectorPreset, opts: { installedCou
     preset.risk === 'read' ? 'read-only' : 'read-write',
     `policy: ${preset.defaultPolicy}`,
     installedBadge,
+    installedBadge && opts.status ? opts.status : '',
   ].filter(Boolean).join(' · ');
   return {
     id: preset.id,
@@ -135,6 +166,7 @@ export function formatConnectorDetail(
     scopeAgentName?: string;
     loading?: boolean;
     detailError?: string;
+    status?: string;
   } = {},
 ): string {
   const lines: string[] = [
@@ -150,10 +182,12 @@ export function formatConnectorDetail(
     `Default policy:  ${preset.defaultPolicy}`,
     `Install scope:   ${opts.scopeAgentName ? `bot: ${opts.scopeAgentName}` : 'all bots'}`,
     `Docs:            ${preset.docsUrl}`,
+    ...(opts.status ? [`Status:          ${opts.status}`] : []),
   ];
 
   lines.push('', 'Description', `  ${preset.description}`);
   lines.push('', 'Risk summary', `  ${preset.riskSummary}`);
+  if (preset.risk === 'read-write') lines.push(`  ${WRITE_APPROVAL_NOTE}`);
 
   if (preset.scopes.length) {
     lines.push('', 'Scopes', `  ${preset.scopes.join(', ')}`);
@@ -202,7 +236,7 @@ function buildHead(m: Model, state: ConnectorsAdminState): string[] {
   const riskLabel = state.filterRisk ?? 'all';
   return [
     `Showing ${count} ${count === 1 ? 'preset' : 'presets'} · scope: ${scopeName} · transport: ${transportLabel} · risk: ${riskLabel}`,
-    'enter inspect · i install · s scope · t transport · f risk · m mcp',
+    'enter inspect · i install · c connect · s scope · t transport · f risk · m mcp',
   ];
 }
 
@@ -246,7 +280,7 @@ export function openConnectors(
           const detailOverlay: Extract<Overlay, { kind: 'detail' }> = {
             kind: 'detail',
             title: `Connector · ${preset.name}`,
-            text: formatConnectorDetail(preset, { catalogScopeNote, scopeAgentName, loading: true }),
+            text: formatConnectorDetail(preset, { status: statusFor(state, preset), catalogScopeNote, scopeAgentName, loading: true }),
             scroll: 0,
           };
           m.overlays.push(detailOverlay);
@@ -258,18 +292,18 @@ export function openConnectors(
             (_m, detail) => {
               if (!current() || !m.overlays.includes(detailOverlay)) return;
               if (detail === null) {
-                detailOverlay.text = formatConnectorDetail(preset, {
+                detailOverlay.text = formatConnectorDetail(preset, { status: statusFor(state, preset),
                   catalogScopeNote,
                   scopeAgentName,
                   detailError: 'Preset detail endpoint unavailable on this Maestro server.',
                 });
                 return;
               }
-              detailOverlay.text = formatConnectorDetail(detail, { catalogScopeNote, scopeAgentName });
+              detailOverlay.text = formatConnectorDetail(detail, { status: statusFor(state, detail), catalogScopeNote, scopeAgentName });
             },
             (_m, e) => {
               if (!current() || !m.overlays.includes(detailOverlay)) return;
-              detailOverlay.text = formatConnectorDetail(preset, {
+              detailOverlay.text = formatConnectorDetail(preset, { status: statusFor(state, preset),
                 catalogScopeNote,
                 scopeAgentName,
                 detailError: isConnectorsUnavailableError(e)
@@ -301,6 +335,7 @@ export function openConnectors(
             `Server name: ${targetName} (${scopeLabel})`,
             `Transport: ${preset.transport} · default policy: ${preset.defaultPolicy}`,
           ];
+          if (preset.risk === 'read-write') bodyLines.push(WRITE_APPROVAL_NOTE);
           if (preset.requiredEnvKeys.length) {
             bodyLines.push(
               `Created disabled with empty secret placeholder slots: ${preset.requiredEnvKeys.join(', ')}.`,
@@ -342,6 +377,89 @@ export function openConnectors(
               },
             );
           });
+        },
+      },
+      {
+        keys: ['c'],
+        label: 'c connect',
+        needsRow: true,
+        run(m, ctx, row, admin) {
+          const state = admin as ConnectorsAdminState;
+          if (state.unavailable) {
+            toast(m, UNAVAILABLE_TOAST, 'info');
+            return;
+          }
+          const preset = row?.data as ConnectorPreset | undefined;
+          if (!preset) return;
+          if (preset.requiredEnvKeys.length !== 1 || preset.auth === 'oauth') {
+            toast(m, preset.auth === 'oauth' ? 'Sign in via MCP servers (m → o).' : CONNECT_NEEDS_ONE_SECRET, 'info');
+            return;
+          }
+          const envKey = preset.requiredEnvKeys[0];
+          const agentId = state.scopeAgentId ?? null;
+          const matches = serversForPreset(preset, state.existingServers ?? []);
+          const existing = matches.find((s) => (s.agentId ?? null) === agentId) ?? (agentId ? undefined : matches[0]);
+          const owned = whileCurrent(ctx, () => m.overlays.some((o) => o.kind === 'admin' && o.a === state));
+          const askToken = (serverId: string, serverName: string) => {
+            form(
+              m,
+              `Connect ${preset.name} (${serverName})`,
+              [field('token', envKey, '', { mask: true, hint: `write-only · stored on the server, never shown again · ${WRITE_APPROVAL_NOTE}`, placeholder: 'Paste token' })],
+              (vals) => {
+                const token = (vals.token ?? '').replace(/[\r\n]/g, '').trim();
+                const top = m.overlays[m.overlays.length - 1];
+                if (!token) {
+                  if (top?.kind === 'form') top.error = 'Paste the token, or press esc to cancel.';
+                  return;
+                }
+                submitForm(
+                  m,
+                  ctx,
+                  () => ctx.api.patchMcp(serverId, { env: [{ name: envKey, value: token, secret: true }], enabled: true }),
+                  (m) => {
+                    toast(m, `Token saved for ${serverName} (write-only). Connecting…`, 'ok');
+                    state.reload?.(m, ctx, state);
+                  },
+                  (m, e) => {
+                    const dialog = m.overlays.at(-1);
+                    const msg = isConnectorsUnavailableError(e) ? UNAVAILABLE_TOAST : redactSecret(errText(e), token);
+                    if (dialog?.kind === 'form') {
+                      dialog.error = msg;
+                      dialog.saving = false;
+                    }
+                  },
+                );
+              },
+              'connect',
+            );
+          };
+          if (existing) {
+            askToken(existing.id, existing.name);
+            return;
+          }
+          const payload = buildPresetServerPayload(preset, { agentId, existingNames: (state.existingServers ?? []).map((s) => s.name) });
+          const targetName = String(payload.name);
+          confirm(
+            m,
+            `Install ${preset.name} and connect?`,
+            [`Server name: ${targetName} (${agentId ? `bot: ${agentById(m, agentId)?.name ?? agentId}` : 'all bots'})`, WRITE_APPROVAL_NOTE, 'You will be asked for the token next (masked, never logged).'].join('\n'),
+            () => {
+              run(
+                owned,
+                ctx.api.createMcp(payload),
+                (m, created) => {
+                  const c = created as { id?: string; name?: string } | null;
+                  if (!c?.id) {
+                    toast(m, `Added ${targetName}. Fill ${envKey} in MCP servers (m → e).`, 'info');
+                    return;
+                  }
+                  state.reload?.(m, ctx, state);
+                  askToken(c.id, c.name ?? targetName);
+                },
+                (m, e) => toast(m, isConnectorsUnavailableError(e) ? UNAVAILABLE_TOAST : errText(e), 'error'),
+              );
+            },
+          );
         },
       },
       {
@@ -407,7 +525,7 @@ export function openConnectors(
           const scopeAgentName = state.scopeAgentId
             ? agentById(m, state.scopeAgentId)?.name ?? state.scopeAgentId
             : undefined;
-          ctx.copy(formatConnectorDetail(preset, { catalogScopeNote: state.catalog?.scopeNote, scopeAgentName }));
+          ctx.copy(formatConnectorDetail(preset, { status: statusFor(state, preset), catalogScopeNote: state.catalog?.scopeNote, scopeAgentName }));
           toast(m, 'Copied connector details.', 'ok');
         },
       },
@@ -456,7 +574,7 @@ export function openConnectors(
           state.presets = res.presets;
           state.existingServers = existingServers;
           state.rows = res.presets.map((preset) =>
-            formatConnectorRow(preset, { installedCount: installedCountForPreset(preset, existingServers) }),
+            formatConnectorRow(preset, { installedCount: installedCountForPreset(preset, existingServers), status: connectionStatus(preset, existingServers, state.scopeAgentId) }),
           );
           const at = keepId ? state.rows.findIndex((r) => r.id === keepId) : -1;
           state.idx = at >= 0 ? at : Math.min(state.idx, Math.max(0, state.rows.length - 1));
