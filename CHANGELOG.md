@@ -5,9 +5,13 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.6.1] - 2026-12-26
+## [0.6.1] - 2026-12-27
 
 ### Added
+- Goals, proactivity check-ins, tracked commitments (parity with Maestro/Web).
+- Connectors catalog, Telegram fleet routes, vaults/evals parity.
+- Telemetry settings (opt-in, default off); failover settings and notices.
+- Inline approval provenance and `/audit` approval-audit viewer.
 - Dedicated **2 Side chats** tab with a table of side chats (title, last activity, running state; `n` creates one, Enter or click opens it), plus openable, closable side-chat tabs beside Main (`+` opens another, `×` closes).
 - Workspace registration guidance and starting repository tasks directly from discovered repositories in `/workspaces` and `/repo`.
 - Manual context compaction controls (`/compact`, compaction action, and before/after token result).
