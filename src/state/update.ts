@@ -3089,7 +3089,10 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
           const settingsRef = m.panels.settings;
           let f!: Overlay;
           form(m, 'Rate-limit failover', [
-            field('failoverProvider', 'Failover provider', curProv, { placeholder: 'e.g. openai (blank = off)', hint: 'Used once if the active provider hits a rate limit' }),
+            field('failoverProvider', 'Failover provider', curProv, {
+              placeholder: 'e.g. openai, claude-code (blank = off)',
+              hint: 'API or CLI provider id; used once on rate limit. CLI primary only fails over before any output/tool activity.',
+            }),
             field('failoverModel', 'Failover model', curMod, { placeholder: 'e.g. gpt-4o (blank = provider default)', hint: 'Leave both blank to turn failover off' }),
           ], (v) => {
             const failoverProvider = v.failoverProvider.trim();
