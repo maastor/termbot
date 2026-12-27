@@ -29,8 +29,8 @@ const UNAVAILABLE_HEAD = ['Connector catalog is not available on this Maestro se
 const UNAVAILABLE_EMPTY = 'Endpoint unavailable (GET /api/connectors/catalog).';
 const UNAVAILABLE_TOAST = 'Connector catalog is not available on this Maestro server yet. Update Maestro.';
 
-export const WRITE_APPROVAL_NOTE = 'Write actions (create/update) ask for your approval before they run; the default policy is ask.';
-const CONNECT_NEEDS_ONE_SECRET = 'Connect supports one token per preset. Use MCP servers (m → e) for this one.';
+export const WRITE_APPROVAL_NOTE = 'Write actions (create/update/post) ask for your approval before they run; the default policy is ask.';
+const CONNECT_NO_SECRETS = 'This preset needs no token. Press i to install.';
 
 const prefixSlug = (s: string) =>
   (s.replace(/[^A-Za-z0-9_]+/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '') || 'x')
@@ -391,38 +391,69 @@ export function openConnectors(
           }
           const preset = row?.data as ConnectorPreset | undefined;
           if (!preset) return;
-          if (preset.requiredEnvKeys.length !== 1 || preset.auth === 'oauth') {
-            toast(m, preset.auth === 'oauth' ? 'Sign in via MCP servers (m → o).' : CONNECT_NEEDS_ONE_SECRET, 'info');
+          if (preset.auth === 'oauth') {
+            toast(m, 'Sign in via MCP servers (m → o).', 'info');
             return;
           }
-          const envKey = preset.requiredEnvKeys[0];
+          if (preset.requiredEnvKeys.length === 0) {
+            toast(m, CONNECT_NO_SECRETS, 'info');
+            return;
+          }
+          const envKeys = preset.requiredEnvKeys;
+          const single = envKeys.length === 1;
           const agentId = state.scopeAgentId ?? null;
           const matches = serversForPreset(preset, state.existingServers ?? []);
           const existing = matches.find((s) => (s.agentId ?? null) === agentId) ?? (agentId ? undefined : matches[0]);
           const owned = whileCurrent(ctx, () => m.overlays.some((o) => o.kind === 'admin' && o.a === state));
           const askToken = (serverId: string, serverName: string) => {
+            const fields = envKeys.map((envKey, idx) =>
+              field(envKey, envKey, '', {
+                mask: true,
+                hint:
+                  idx === 0
+                    ? `write-only · stored on the server, never shown again · ${WRITE_APPROVAL_NOTE}`
+                    : 'write-only · stored on the server, never shown again',
+                placeholder: idx === 0 ? 'Paste token' : `Enter ${envKey}`,
+              }),
+            );
             form(
               m,
               `Connect ${preset.name} (${serverName})`,
-              [field('token', envKey, '', { mask: true, hint: `write-only · stored on the server, never shown again · ${WRITE_APPROVAL_NOTE}`, placeholder: 'Paste token' })],
+              fields,
               (vals) => {
-                const token = (vals.token ?? '').replace(/[\r\n]/g, '').trim();
+                const entries = envKeys.map((name) => ({
+                  name,
+                  value: (vals[name] ?? '').replace(/[\r\n]/g, '').trim(),
+                  secret: true as const,
+                }));
+                const missing = entries.filter((e) => !e.value).map((e) => e.name);
                 const top = m.overlays[m.overlays.length - 1];
-                if (!token) {
-                  if (top?.kind === 'form') top.error = 'Paste the token, or press esc to cancel.';
+                if (missing.length) {
+                  if (top?.kind === 'form') {
+                    top.error = single
+                      ? 'Paste the token, or press esc to cancel.'
+                      : `Enter ${missing.join(', ')}, or press esc to cancel.`;
+                  }
                   return;
                 }
                 submitForm(
                   m,
                   ctx,
-                  () => ctx.api.patchMcp(serverId, { env: [{ name: envKey, value: token, secret: true }], enabled: true }),
+                  () => ctx.api.patchMcp(serverId, { env: entries, enabled: true }),
                   (m) => {
-                    toast(m, `Token saved for ${serverName} (write-only). Connecting…`, 'ok');
+                    toast(
+                      m,
+                      single
+                        ? `Token saved for ${serverName} (write-only). Connecting…`
+                        : `Credentials saved for ${serverName} (write-only). Connecting…`,
+                      'ok',
+                    );
                     state.reload?.(m, ctx, state);
                   },
                   (m, e) => {
                     const dialog = m.overlays.at(-1);
-                    const msg = isConnectorsUnavailableError(e) ? UNAVAILABLE_TOAST : redactSecret(errText(e), token);
+                    const rawMsg = isConnectorsUnavailableError(e) ? UNAVAILABLE_TOAST : errText(e);
+                    const msg = entries.reduce((acc, entry) => redactSecret(acc, entry.value), rawMsg);
                     if (dialog?.kind === 'form') {
                       dialog.error = msg;
                       dialog.saving = false;
@@ -442,7 +473,13 @@ export function openConnectors(
           confirm(
             m,
             `Install ${preset.name} and connect?`,
-            [`Server name: ${targetName} (${agentId ? `bot: ${agentById(m, agentId)?.name ?? agentId}` : 'all bots'})`, WRITE_APPROVAL_NOTE, 'You will be asked for the token next (masked, never logged).'].join('\n'),
+            [
+              `Server name: ${targetName} (${agentId ? `bot: ${agentById(m, agentId)?.name ?? agentId}` : 'all bots'})`,
+              WRITE_APPROVAL_NOTE,
+              single
+                ? 'You will be asked for the token next (masked, never logged).'
+                : `You will be asked for ${envKeys.join(' and ')} next (masked, never logged).`,
+            ].join('\n'),
             () => {
               run(
                 owned,
@@ -450,7 +487,7 @@ export function openConnectors(
                 (m, created) => {
                   const c = created as { id?: string; name?: string } | null;
                   if (!c?.id) {
-                    toast(m, `Added ${targetName}. Fill ${envKey} in MCP servers (m → e).`, 'info');
+                    toast(m, `Added ${targetName}. Fill ${envKeys.join(', ')} in MCP servers (m → e).`, 'info');
                     return;
                   }
                   state.reload?.(m, ctx, state);
