@@ -272,6 +272,7 @@ export type AppEvent =
   | { type: 'checkin'; agentId: string; text: string; at: number }
   | { type: 'checkins_changed'; checkins?: CheckinView }
   | { type: 'goals_changed'; goalId?: string }
+  | { type: 'tracking_changed'; itemId?: string }
   | { type: 'telemetry_changed'; status?: TelemetryStatus }
   | { type: 'update_status'; status: ServerUpdateStatus };
 
@@ -960,6 +961,87 @@ export interface GoalCheckinRunInput {
   slot?: GoalCheckinSlot;
   goalId?: string;
   force?: boolean;
+}
+
+/** Tracked commitments and activity log (GET/POST /api/tracking, /api/tracking/:id, /api/tracking/:id/activity). */
+export type TrackingKind = 'reservation' | 'delivery' | 'reminder' | 'project';
+export type TrackingStatus = 'open' | 'done' | 'cancelled';
+export type TrackingDueFilter = 'due' | 'upcoming' | 'none';
+export type TrackingActivityKind = 'note' | 'status' | 'reminder';
+
+export interface TrackedItem {
+  id: string;
+  kind: TrackingKind;
+  title: string;
+  status: TrackingStatus;
+  dueAt: number | null;
+  notes: string;
+  goalId: string | null;
+  remindedDueAt: number | null;
+  remindedAt: number | null;
+  isDue: boolean;
+  activityCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TrackedActivity {
+  id: string;
+  itemId: string;
+  kind: TrackingActivityKind;
+  summary: string;
+  actor: string;
+  createdAt: number;
+}
+
+export interface TrackingListResponse {
+  items: TrackedItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface TrackedItemDetailResponse extends TrackedItem {
+  activity: TrackedActivity[];
+}
+
+export interface TrackedActivityListResponse {
+  itemId: string;
+  activity: TrackedActivity[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface CreateTrackedItemInput {
+  kind: TrackingKind;
+  title: string;
+  status?: TrackingStatus;
+  dueAt?: number | null;
+  notes?: string;
+  goalId?: string | null;
+}
+
+export interface UpdateTrackedItemInput {
+  kind?: TrackingKind;
+  title?: string;
+  status?: TrackingStatus;
+  dueAt?: number | null;
+  notes?: string;
+  goalId?: string | null;
+}
+
+export interface CreateTrackedActivityInput {
+  summary: string;
+  kind?: TrackingActivityKind;
+  actor?: string;
+}
+
+export interface TrackingReminderCheckResult {
+  at: number;
+  createdCount: number;
+  entries: TrackedActivity[];
+  goalActivityIds: string[];
 }
 
 /** Opt-in anonymous telemetry (GET/PUT /api/telemetry*, docs/PRIVACY.md). */

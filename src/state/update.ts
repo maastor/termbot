@@ -37,6 +37,7 @@ import { openTraces } from './traces.js';
 import { openVaults } from './vaults.js';
 import { openEvals } from './evals.js';
 import { openGoalCheckins, openGoals } from './goals.js';
+import { openTracking, TRACKING_DUE_FILTERS, TRACKING_KINDS, TRACKING_STATUSES } from './tracking.js';
 import { onTelemetryEvent, openTelemetry } from './telemetry.js';
 import { openConnectors } from './connectors.js';
 import { openTriggers } from './triggers.js';
@@ -1226,13 +1227,13 @@ function send(m: Model, ctx: Ctx, retry?: Draft, confirmed = false) {
 }
 
 const WORKSPACE_CMDS = ['/operator', '/search', '/repo', '/workspaces', '/btw'];
-const KNOWN_SLASH_CMDS = new Set(['/compact', '/clear', '/retry', '/copy', '/chat', '/chats', '/side', '/main', '/tasks', '/traces', '/runs', '/vaults', '/vault', '/evals', '/eval', '/goals', '/goal', '/telemetry', '/connectors', '/connector', '/channels', '/channel', '/stop', '/cancel', '/steer', '/task', '/help', '/theme', '/attach', ...WORKSPACE_CMDS]);
+const KNOWN_SLASH_CMDS = new Set(['/compact', '/clear', '/retry', '/copy', '/chat', '/chats', '/side', '/main', '/tasks', '/traces', '/runs', '/vaults', '/vault', '/evals', '/eval', '/goals', '/goal', '/tracking', '/track', '/telemetry', '/connectors', '/connector', '/channels', '/channel', '/stop', '/cancel', '/steer', '/task', '/help', '/theme', '/attach', ...WORKSPACE_CMDS]);
 const SINGLE_SLASH_WORD_RE = /^\/[a-zA-Z][a-zA-Z0-9_-]*$/;
 
 function slash(m: Model, s: string, ctx: Ctx): boolean {
   const [name] = s.split(/\s+/, 1);
   const lower = name.toLowerCase();
-  const cmd = WORKSPACE_CMDS.includes(lower) || lower === '/side' || lower === '/main' || lower === '/compact' || lower === '/traces' || lower === '/runs' || lower === '/vaults' || lower === '/vault' || lower === '/evals' || lower === '/eval' || lower === '/goals' || lower === '/goal' || lower === '/telemetry' || lower === '/connectors' || lower === '/connector' || lower === '/channels' || lower === '/channel' ? lower : name;
+  const cmd = WORKSPACE_CMDS.includes(lower) || lower === '/side' || lower === '/main' || lower === '/compact' || lower === '/traces' || lower === '/runs' || lower === '/vaults' || lower === '/vault' || lower === '/evals' || lower === '/eval' || lower === '/goals' || lower === '/goal' || lower === '/tracking' || lower === '/track' || lower === '/telemetry' || lower === '/connectors' || lower === '/connector' || lower === '/channels' || lower === '/channel' ? lower : name;
   const arg = s.slice(cmd.length).trim();
   const clear = () => {
     m.input = ed();
@@ -1256,6 +1257,17 @@ function slash(m: Model, s: string, ctx: Ctx): boolean {
       }
       const status = a === 'active' || a === 'paused' || a === 'done' ? a : undefined;
       openGoals(m, ctx, status ? { status } : {});
+      return true;
+    }
+    case '/tracking': case '/track': {
+      clear();
+      const opts: Parameters<typeof openTracking>[2] = {};
+      for (const tok of arg.toLowerCase().split(/\s+/).filter(Boolean)) {
+        if ((TRACKING_STATUSES as readonly string[]).includes(tok)) opts.status = tok as (typeof TRACKING_STATUSES)[number];
+        else if ((TRACKING_KINDS as readonly string[]).includes(tok)) opts.kind = tok as (typeof TRACKING_KINDS)[number];
+        else if ((TRACKING_DUE_FILTERS as readonly string[]).includes(tok)) opts.due = tok as (typeof TRACKING_DUE_FILTERS)[number];
+      }
+      openTracking(m, ctx, opts);
       return true;
     }
     case '/telemetry': clear(); openTelemetry(m, ctx); return true;
@@ -1964,6 +1976,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'vaults': openVaults(m, ctx); return;
     case 'evals': openEvals(m, ctx); return;
     case 'goals': openGoals(m, ctx); return;
+    case 'tracking': openTracking(m, ctx); return;
     case 'telemetry': openTelemetry(m, ctx); return;
     case 'connectors': openConnectors(m, ctx); return;
     case 'policy': openPolicy(m, ctx); return;

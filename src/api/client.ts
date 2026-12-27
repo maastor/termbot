@@ -1,5 +1,5 @@
 import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalPolicy, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemoryBudget, MemorySettings, MemorySettingsPatch, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, UpkeepJournalEntry, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, ChannelRoute, ChannelRouteInput, ChannelRoutePatch, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, RepositoryOptions, RepositoryReview, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, CompactResult, SidebarInput, SidebarState, McpServerView, SharedTableColumn, SharedTableSummary, SharedTableRow, SharedTableRowsPage } from './types.js';
-import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups, RunTrace, RunsResponse, ServerUpdateStatus, VaultSummary, VaultCredentialView, VaultGrantView, VaultAuditEntry, VaultScopeKind, VaultAuditAction, EvalCaseView, EvalRunSummary, EvalRunDetail, Goal, GoalActivity, GoalStatus, GoalsListResponse, GoalDetailResponse, GoalActivityListResponse, CreateGoalInput, UpdateGoalInput, CreateGoalActivityInput, GoalCheckinSlot, GoalCheckinsView, UpdateGoalCheckinsInput, GoalCheckinPreviewInput, GoalCheckinRunInput, GoalCheckinRunResult, TelemetryStatus, TelemetryQueueSnapshot, TelemetryClearResult, TelemetrySnapshotResult, TelemetryFlushResult, ConnectorCatalogResponse, ConnectorPreset, ConnectorPresetResponse, ConnectorRisk, ConnectorTransport } from './types.js';
+import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups, RunTrace, RunsResponse, ServerUpdateStatus, VaultSummary, VaultCredentialView, VaultGrantView, VaultAuditEntry, VaultScopeKind, VaultAuditAction, EvalCaseView, EvalRunSummary, EvalRunDetail, Goal, GoalActivity, GoalStatus, GoalsListResponse, GoalDetailResponse, GoalActivityListResponse, CreateGoalInput, UpdateGoalInput, CreateGoalActivityInput, GoalCheckinSlot, GoalCheckinsView, UpdateGoalCheckinsInput, GoalCheckinPreviewInput, GoalCheckinRunInput, GoalCheckinRunResult, TrackingKind, TrackingStatus, TrackingDueFilter, TrackedItem, TrackedActivity, TrackingListResponse, TrackedItemDetailResponse, TrackedActivityListResponse, CreateTrackedItemInput, UpdateTrackedItemInput, CreateTrackedActivityInput, TrackingReminderCheckResult, TelemetryStatus, TelemetryQueueSnapshot, TelemetryClearResult, TelemetrySnapshotResult, TelemetryFlushResult, ConnectorCatalogResponse, ConnectorPreset, ConnectorPresetResponse, ConnectorRisk, ConnectorTransport } from './types.js';
 import type { RepositoryDelivery } from './repository-delivery.js';
 
 /**
@@ -768,6 +768,86 @@ export class Api {
     if (input.goalId !== undefined) body.goalId = input.goalId;
     if (input.force !== undefined) body.force = input.force;
     return this.req<GoalCheckinRunResult>('POST', '/api/goals/checkins/run', body, { timeoutMs: 60_000 });
+  }
+
+  // ---- tracking (null when endpoint is absent or unavailable) ----
+  async trackingItems(o: { kind?: TrackingKind; status?: TrackingStatus; goalId?: string; due?: TrackingDueFilter; q?: string; limit?: number; offset?: number } = {}): Promise<TrackingListResponse | null> {
+    const qs = new URLSearchParams();
+    if (o.kind !== undefined) qs.set('kind', o.kind);
+    if (o.status !== undefined) qs.set('status', o.status);
+    if (o.goalId !== undefined) qs.set('goalId', o.goalId);
+    if (o.due !== undefined) qs.set('due', o.due);
+    if (o.q !== undefined) qs.set('q', o.q);
+    if (o.limit !== undefined) qs.set('limit', String(o.limit));
+    if (o.offset !== undefined) qs.set('offset', String(o.offset));
+    const suffix = qs.size ? `?${qs}` : '';
+    try {
+      const raw = await this.get<TrackingListResponse | TrackedItem[]>(`/api/tracking${suffix}`);
+      if (Array.isArray(raw)) {
+        return { items: raw, total: raw.length, limit: o.limit ?? 50, offset: o.offset ?? 0 };
+      }
+      return raw;
+    } catch (e) {
+      if (isAbsentEndpoint(e, true)) return null;
+      throw e;
+    }
+  }
+
+  async trackingItem(id: string): Promise<TrackedItemDetailResponse | null> {
+    try {
+      return await this.get<TrackedItemDetailResponse>(`/api/tracking/${enc(id)}`);
+    } catch (e) {
+      if (isAbsentEndpoint(e, false)) return null;
+      throw e;
+    }
+  }
+
+  createTrackingItem(input: CreateTrackedItemInput): Promise<TrackedItem> {
+    const body: CreateTrackedItemInput = { kind: input.kind, title: input.title };
+    if (input.status !== undefined) body.status = input.status;
+    if (input.dueAt !== undefined) body.dueAt = input.dueAt;
+    if (input.notes !== undefined) body.notes = input.notes;
+    if (input.goalId !== undefined) body.goalId = input.goalId;
+    return this.post<TrackedItem>('/api/tracking', body);
+  }
+
+  updateTrackingItem(id: string, patch: UpdateTrackedItemInput): Promise<TrackedItem> {
+    const body: UpdateTrackedItemInput = {};
+    if (patch.kind !== undefined) body.kind = patch.kind;
+    if (patch.title !== undefined) body.title = patch.title;
+    if (patch.status !== undefined) body.status = patch.status;
+    if (patch.dueAt !== undefined) body.dueAt = patch.dueAt;
+    if (patch.notes !== undefined) body.notes = patch.notes;
+    if (patch.goalId !== undefined) body.goalId = patch.goalId;
+    return this.patch<TrackedItem>(`/api/tracking/${enc(id)}`, body);
+  }
+
+  deleteTrackingItem(id: string): Promise<{ ok: true; id: string }> {
+    return this.del<{ ok: true; id: string }>(`/api/tracking/${enc(id)}`);
+  }
+
+  async trackingActivity(id: string, o: { limit?: number; offset?: number } = {}): Promise<TrackedActivityListResponse | null> {
+    const qs = new URLSearchParams();
+    if (o.limit !== undefined) qs.set('limit', String(o.limit));
+    if (o.offset !== undefined) qs.set('offset', String(o.offset));
+    const suffix = qs.size ? `?${qs}` : '';
+    try {
+      return await this.get<TrackedActivityListResponse>(`/api/tracking/${enc(id)}/activity${suffix}`);
+    } catch (e) {
+      if (isAbsentEndpoint(e, false)) return null;
+      throw e;
+    }
+  }
+
+  addTrackingActivity(id: string, input: CreateTrackedActivityInput): Promise<TrackedActivity> {
+    const body: CreateTrackedActivityInput = { summary: input.summary };
+    if (input.kind !== undefined) body.kind = input.kind;
+    if (input.actor !== undefined) body.actor = input.actor;
+    return this.post<TrackedActivity>(`/api/tracking/${enc(id)}/activity`, body);
+  }
+
+  checkTrackingReminders(): Promise<TrackingReminderCheckResult> {
+    return this.post<TrackingReminderCheckResult>('/api/tracking/reminders/check', {});
   }
 
   // ---- opt-in telemetry (null when endpoint is absent or unavailable) ----
