@@ -38,6 +38,8 @@ Suites: **U** unit/snapshot (`test/unit`), **I** integration against a real serv
 | Server pin | `server.pin` = install.sh = install.ps1, CI and release read it | U pin |
 | Config | Flags, env (TERMBOT_* and old names), config migration and corruption, state.json, legacy dirs | U state |
 | Logging | JSON lines, rotation, redaction, mode 0600 | U state |
-| Doctor | Server down (exit 1), server up (exit 0) | E install |
+| Installer | Root/container tar extraction without ownership errors (`--no-same-owner`) | U installer-lifecycle, installer-tar; manual (root/container `install.sh --from`) |
+| Doctor | Server down / unreachable or missing bundled server (exit 1), server up or warnings-only (exit 0) | U installer-lifecycle; E install; manual (`doctor` no server vs warnings-only) |
+| Provider test | Single `POST /api/providers/test` probe (no retry); Maestro pong probe fast/cheap | U state; manual (provider test simple pong, fast/cheap) |
 | Packaging | `npm pack` contents, global install, `--help`, `--version`, non-TTY exit 2, bad flag exit 2 | E install |
 | Performance | 120 bots, 10,000 messages (p95 < 50 ms, open < 5 s) | E scale; U render (memo) |

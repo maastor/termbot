@@ -50,7 +50,8 @@ describe('install: npm pack + global install', () => {
   it('doctor fails without a server and passes with one', async () => {
     const down = spawnSync(bin, ['doctor', '--server', 'http://127.0.0.1:1'], { encoding: 'utf8', env: env() });
     expect(down.status).toBe(1);
-    expect(down.stdout).toMatch(/fail/i);
+    expect(down.stdout).toMatch(/✗\s+server/);
+    expect(down.stdout).toMatch(/\b1 problem\b/);
     if (!serverAvailable()) return;
     const srv = new TestServer();
     await srv.start();

@@ -182,6 +182,43 @@ describe('api client', () => {
   it('treats a missing agent-messaging API as unsupported, not an error', async () => {
     expect(await new Api({ baseUrl: 'http://h', fetchImpl: fake(404, { error: 'not found' }) }).agentMessages()).toBeNull();
   });
+  it('posts a single provider test request without retries and surfaces results or errors clearly', async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    const payload = { ok: true, reply: 'pong', latencyMs: 120, usage: { totalTokens: 12 } };
+    const api = new Api({
+      baseUrl: 'http://h',
+      fetchImpl: (async (u: string, i: RequestInit) => {
+        calls.push({ url: u, init: i });
+        return new Response(JSON.stringify(payload), { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+    expect(await api.testProvider('antigravity', 'fast')).toEqual(payload);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe('http://h/api/providers/test');
+    expect(calls[0]!.init.method).toBe('POST');
+    expect((calls[0]!.init.headers as Record<string, string>)['x-maestro']).toBe('1');
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ provider: 'antigravity', model: 'fast' });
+
+    await api.testProvider();
+    expect(calls).toHaveLength(2);
+    expect(JSON.parse(String(calls[1]!.init.body))).toEqual({});
+
+    let errCalls = 0;
+    const failApi = new Api({
+      baseUrl: 'http://h',
+      fetchImpl: (async () => { errCalls++; return new Response(JSON.stringify({ error: 'provider timeout' }), { status: 502 }); }) as unknown as typeof fetch,
+    });
+    await expect(failApi.testProvider('antigravity')).rejects.toMatchObject({ status: 502, message: 'provider timeout' });
+    expect(errCalls).toBe(1);
+
+    let netCalls = 0;
+    const netApi = new Api({
+      baseUrl: 'http://h',
+      fetchImpl: (async () => { netCalls++; throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }); }) as unknown as typeof fetch,
+    });
+    await expect(netApi.testProvider('antigravity')).rejects.toMatchObject({ status: 0, code: 'offline', message: "Can't reach http://h (connection refused)" });
+    expect(netCalls).toBe(1);
+  });
   it('compares versions and recognises a grokbot health payload', () => {
     expect(cmpVersion('0.10.0', '0.9.9')).toBeGreaterThan(0);
     expect(cmpVersion('1.0.0', '1.0.0')).toBe(0);
