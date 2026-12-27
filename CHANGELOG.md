@@ -10,6 +10,7 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - **MT-176 parity**: Interrupted tool cards render with warning styling and glyph (`⏸ interrupted` / `! interrupted`). Empty/interrupted assistant replies — including legacy server `_(no text reply)_` or blank completed messages — render with a distinct warning header, warning bar, and honest explanation naming any interrupted tools.
+- Pass `--no-same-owner` to `tar` extractions in `install.sh` and `install.ps1` so root and container installs do not fail on archive UID/GID ownership. (MT-173)
 
 ## [0.6.1] - 2026-12-27
 

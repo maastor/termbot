@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { doctor, parse } from '../../src/cli.js';
+import { HELP, doctor, parse } from '../../src/cli.js';
 import { serverPaths } from '../../src/server.js';
 import { readInstallRecord } from '../../src/update/service.js';
 import { acquireUpdateLock } from '../../src/update/state.js';
@@ -236,6 +236,106 @@ describe('client-only diagnostics', () => {
       expect(output).toContain('mock (offline demo: pick a coding-agent CLI or add an API key in 8 Settings)');
       expect(output).not.toContain('mock · mock');
     } finally { fetched.mockRestore(); }
+  });
+});
+
+describe('installer tar ownership flags', () => {
+  it('passes --no-same-owner to every tar extraction in install.sh and install.ps1', () => {
+    const extractRe = /\btar\b[^\n;|&]*\s-[A-Za-z]*x/g;
+    const sh = fs.readFileSync(path.join(repo, 'install.sh'), 'utf8');
+    const shMatches = sh.match(extractRe) ?? [];
+    expect(shMatches).toHaveLength(3);
+    for (const cmd of shMatches) expect(cmd).toContain('--no-same-owner');
+
+    const ps1 = fs.readFileSync(path.join(repo, 'install.ps1'), 'utf8');
+    const ps1Matches = ps1.match(extractRe) ?? [];
+    expect(ps1Matches).toHaveLength(1);
+    for (const cmd of ps1Matches) expect(cmd).toContain('--no-same-owner');
+  });
+});
+
+describe('doctor exit codes', () => {
+  it('returns 1 when explicit --server is unreachable', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-doctor-down-'));
+    dirs.push(root);
+    const env = { TERMBOT_ROOT: root, TERMBOT_HOME: root };
+    const fetched = vi.spyOn(globalThis, 'fetch').mockRejectedValue(
+      Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }),
+    );
+    try {
+      const lines: string[] = [];
+      const code = await doctor(parse(['doctor', '--server', 'http://127.0.0.1:1'], env), (line) => lines.push(line), env);
+      const output = lines.join('\n');
+      expect(code, output).toBe(1);
+      expect(output).toMatch(/✗\s+server/);
+      expect(output).toContain('connection refused');
+      expect(output).toMatch(/\b1 problem\b/);
+    } finally { fetched.mockRestore(); }
+  });
+
+  it('returns 1 on no-server discover path', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-doctor-discover-'));
+    dirs.push(root);
+    const env = { TERMBOT_ROOT: root, TERMBOT_HOME: root };
+    const fetched = vi.spyOn(globalThis, 'fetch').mockRejectedValue(
+      Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }),
+    );
+    try {
+      const lines: string[] = [];
+      const code = await doctor(parse(['doctor'], env), (line) => lines.push(line), env);
+      const output = lines.join('\n');
+      expect(code, output).toBe(1);
+      expect(output).toMatch(/✗\s+server/);
+      expect(output).toContain('no server on 127.0.0.1:7777–7787');
+      expect(output).toMatch(/\b1 problem\b/);
+    } finally { fetched.mockRestore(); }
+  });
+
+  it('returns 1 when bundled server is missing and server is unreachable', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-doctor-bundled-'));
+    dirs.push(root);
+    const env = { TERMBOT_ROOT: root, TERMBOT_HOME: root };
+    fs.writeFileSync(path.join(root, 'install.json'), JSON.stringify({ kind: 'binary', version: '0.6.1', noServer: false }));
+    const fetched = vi.spyOn(globalThis, 'fetch').mockRejectedValue(
+      Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }),
+    );
+    try {
+      const lines: string[] = [];
+      const code = await doctor(parse(['doctor'], env), (line) => lines.push(line), env);
+      const output = lines.join('\n');
+      expect(code, output).toBe(1);
+      expect(output).toMatch(/✗\s+bundled/);
+      expect(output).toMatch(/\b2 problems\b/);
+    } finally { fetched.mockRestore(); }
+  });
+
+  it('returns 0 when checks produce only warnings', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'termbot-doctor-warn-'));
+    dirs.push(root);
+    const env = { TERMBOT_ROOT: root, TERMBOT_HOME: root, NO_COLOR: '1' };
+    const fetched = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const route = new URL(String(input)).pathname;
+      if (route === '/api/health') {
+        return Response.json({
+          ok: true, version: '0.4.0', schemaVersion: 1, apiVersion: 1, uptimeSec: 5,
+          provider: 'mock', model: 'mock', checks: { provider: 'warn' },
+        });
+      }
+      if (route === '/api/events') return new Response('event: hello\n\n');
+      return Response.json([]);
+    });
+    try {
+      const lines: string[] = [];
+      const code = await doctor(parse(['doctor', '--server', 'http://example.test'], env), (line) => lines.push(line), env);
+      const output = lines.join('\n');
+      expect(code, output).toBe(0);
+      expect(output).toContain('All good');
+      expect(output).toContain('warning');
+    } finally { fetched.mockRestore(); }
+  });
+
+  it('documents exit 1 on problems in HELP', () => {
+    expect(HELP).toContain('exit 1 on problems');
   });
 });
 

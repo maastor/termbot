@@ -630,17 +630,17 @@ verify_binary_archive() { # archive_path asset_name meta_dir
 extract() {
   src="$1"; dest="$2"; rm -rf "$dest"; mkdir -p "$dest"
   if [ -d "$src" ]; then
-    (cd "$src" && tar -cf - --exclude=node_modules --exclude=./data --exclude=./dist --exclude=./release --exclude=./.tmp .) | (cd "$dest" && tar -xf -)
+    (cd "$src" && tar -cf - --exclude=node_modules --exclude=./data --exclude=./dist --exclude=./release --exclude=./.tmp .) | (cd "$dest" && tar --no-same-owner -xf -)
     return
   fi
   x="$TMP/x.$$"; rm -rf "$x"; mkdir -p "$x"
   case "$src" in
     *.zip) if have unzip; then unzip -q "$src" -d "$x"; elif have python3; then python3 -m zipfile -e "$src" "$x"; else die "unzip or python3 is needed for $src"; fi ;;
-    *) tar -xzf "$src" -C "$x" ;;
+    *) tar --no-same-owner -xzf "$src" -C "$x" ;;
   esac
   n=$(find "$x" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')
   if [ "$n" = 1 ] && [ -d "$(find "$x" -mindepth 1 -maxdepth 1)" ]; then top=$(find "$x" -mindepth 1 -maxdepth 1); else top="$x"; fi
-  (cd "$top" && tar -cf - .) | (cd "$dest" && tar -xf -)
+  (cd "$top" && tar -cf - .) | (cd "$dest" && tar --no-same-owner -xf -)
   rm -rf "$x"
 }
 

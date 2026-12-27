@@ -355,7 +355,7 @@ function Expand-Any($src, $dest) {
     return
   }
   $x = Join-Path $Tmp ('x' + [Guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path $x | Out-Null
-  if ($src -like '*.zip') { Expand-Archive -Path $src -DestinationPath $x -Force } else { tar -xzf $src -C $x; if ($LASTEXITCODE) { Die "Couldn't extract $src" } }
+  if ($src -like '*.zip') { Expand-Archive -Path $src -DestinationPath $x -Force } else { tar --no-same-owner -xzf $src -C $x; if ($LASTEXITCODE) { Die "Couldn't extract $src" } }
   $items = @(Get-ChildItem $x)
   $top = if ($items.Count -eq 1 -and $items[0].PSIsContainer) { $items[0].FullName } else { $x }
   Get-ChildItem $top -Force | Move-Item -Destination $dest
