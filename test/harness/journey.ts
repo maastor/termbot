@@ -84,7 +84,7 @@ interface Journey {
   terminal: Pty;
   web: Page;
   repo: ReturnType<typeof fixture>;
-  grok: string;
+  chief: string;
   nova: string;
   restart: () => Promise<void>;
   action: (name: string) => void;
@@ -160,11 +160,11 @@ export async function pairedJourney(drive: (journey: Journey) => Promise<void>) 
     const agents = await srv.api('GET', '/api/agents');
     assert.equal(agents.length, 1);
     assert.equal(agents[0].name, 'Chief');
-    const grok: string = agents[0].id;
-    assert.deepEqual(await srv.api('GET', `/api/agents/${grok}/messages`), []);
+    const chief: string = agents[0].id;
+    assert.deepEqual(await srv.api('GET', `/api/agents/${chief}/messages`), []);
     action('Seed Nova via POST /api/agents on the fresh mock server');
     const nova: string = (await srv.api('POST', '/api/agents', { name: 'Nova' })).id;
-    assert(nova && grok && nova !== grok);
+    assert(nova && chief && nova !== chief);
     const home = path.join(scratch, 'terminal');
     fs.mkdirSync(home);
     fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ version: 1, server: srv.url, updateCheck: false }));
@@ -178,7 +178,7 @@ export async function pairedJourney(drive: (journey: Journey) => Promise<void>) 
     web.setDefaultTimeout(12_000);
     web.on('pageerror', e => errors.push(e.message));
     web.on('response', r => { if (r.status() >= 400) errors.push(`${r.status()} ${new URL(r.url()).pathname}`); });
-    save('doctor.json', { cmd, terminal: pty.proc.pid, url: srv.url, grok, nova, chrome, provider: 'mock', source });
+    save('doctor.json', { cmd, terminal: pty.proc.pid, url: srv.url, chief, nova, chrome, provider: 'mock', source });
     await web.goto(srv.url);
     assert.equal(new URL(web.url()).origin, srv.url);
     const composer = web.getByRole('combobox', { name: 'Message Chief', exact: true });
@@ -200,7 +200,7 @@ export async function pairedJourney(drive: (journey: Journey) => Promise<void>) 
       await pty.waitFor('● connected', 20_000);
     }
     try {
-      await drive({ server: srv, terminal: pty, web, repo, grok, nova, restart, action, capture, save });
+      await drive({ server: srv, terminal: pty, web, repo, chief, nova, restart, action, capture, save });
     } finally {
       const end = { builds: builds(), source: repo.snapshot(repo.source) };
       save('end.json', end);
