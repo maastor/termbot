@@ -23,6 +23,7 @@ export function commands(m: Model): Command[] {
   add('pick-context', 'Context window…', undefined, open);
   add('pick-effort', 'Effort…', undefined, open);
   add('approvals', 'Pending approvals', '^p');
+  add('approval-audit', 'Approval audit log', '/audit');
   add('operator', 'Operator workspace', 'O', operator);
   add('operator-search', 'Search transcripts (Operator)', '/search', operator);
   add('repo-tasks', 'Repository tasks for the selected bot', target === m.openId ? '/repo' : undefined, !!target);

@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { Api, ApiError } from '../../src/api/client.js';
-import type { Approval, ApprovalProvenance } from '../../src/api/types.js';
+import type { Approval, ApprovalAuditEntry, ApprovalProvenance } from '../../src/api/types.js';
 import { key, printable } from '../../src/term/input.js';
-import { loadAll, onEvent, update } from '../../src/state/update.js';
-import { advertisesApprovals, approvalsOverride, decideApproval, isUntrusted, likeThis, originKeyOf, provenanceText } from '../../src/state/approvals.js';
+import { act, loadAll, onEvent, update } from '../../src/state/update.js';
+import { adminOverlay } from '../../src/state/admin.js';
+import { SETTINGS_SCREENS } from '../../src/state/apikeys.js';
+import { commands } from '../../src/state/commands.js';
+import { termbotSlashCommands } from '../../src/state/composer.js';
+import { advertisesApprovals, approvalsOverride, auditDetailText, decideApproval, isUntrusted, likeThis, openApprovalAudit, originKeyOf, provenanceText } from '../../src/state/approvals.js';
+import { helpLines } from '../../src/ui/overlays.js';
 import { keyCtx, pendingForOpen, view } from '../../src/ui/view.js';
 import { agent, fakeCtx, onlineModel, settle } from '../helpers/fixtures.js';
 
@@ -399,5 +404,235 @@ describe('provenance, trust guards, 410, bulk-deny & audit', () => {
       method: 'GET',
       body: undefined,
     });
+  });
+});
+
+describe('MT-150 inline approval bar provenance & audit viewer', () => {
+  const linesFit = (txt: string, maxCols: number) => txt.split('\n').every((l) => [...l].length <= maxCols);
+
+  it('renders inline approval bar provenance for trusted, untrusted (warn colour), none, and narrow 80x24', () => {
+    // Trusted provenance
+    const trusted = ap({
+      provenance: prov({ originKind: 'user', originKey: 'user', untrusted: false, threadKind: 'task' }),
+      reason: 'run build',
+    });
+    const sTrusted = setup({ approvals: [trusted] });
+    const frameTrusted = view(sTrusted.m);
+    const scrTrusted = frameTrusted.toText();
+    expect(scrTrusted).toContain('origin: user (task) · run build');
+
+    // Untrusted provenance with warn highlight
+    const untrusted = ap({
+      provenance: prov({ originKind: 'agent_message', originKey: 'agent_message:id-bo', untrusted: true, fromAgentId: B.id, fromAgentName: 'Bo', hop: 2 }),
+      reason: 'peer requested shell',
+    });
+    const sUntrusted = setup({ approvals: [untrusted] });
+    const frameUntrusted = view(sUntrusted.m);
+    const scrUntrusted = frameUntrusted.toText();
+    expect(scrUntrusted).toContain('[untrusted] bot Bo hop 2 · peer requested shell');
+    // Verify warn foreground color is applied on the why line containing [untrusted]
+    const whyRowIdx = scrUntrusted.split('\n').findIndex((l) => l.includes('[untrusted] bot Bo hop 2'));
+    expect(whyRowIdx).toBeGreaterThan(-1);
+    const colIdx = scrUntrusted.split('\n')[whyRowIdx].indexOf('[untrusted]');
+    const cell = frameUntrusted.get(colIdx, whyRowIdx);
+    expect(cell?.style.fg).toBe(sUntrusted.m.theme.warn);
+
+    // No provenance (older server) -> no origin prefix, reason still shown
+    const legacy = ap({ reason: 'plain legacy reason' });
+    const sLegacy = setup({ approvals: [legacy] });
+    const scrLegacy = sLegacy.screen();
+    expect(scrLegacy).toContain('plain legacy reason');
+    expect(scrLegacy).not.toContain('origin:');
+    expect(scrLegacy).not.toContain('[untrusted]');
+
+    // Narrow 80x24 safety with very long provenance + reason
+    const narrow = ap({
+      provenance: prov({
+        originKind: 'external_event',
+        originKey: 'external_event:wh',
+        untrusted: true,
+        fromAgentName: 'VeryLongWebhookSourceNameThatExceedsNarrowTerminalWidth',
+        hop: 3,
+      }),
+      reason: 'A very long reason string that must be truncated cleanly inside an 80-column terminal without breaking the box border',
+    });
+    const sNarrow = setup({ approvals: [narrow] });
+    sNarrow.m.cols = 80;
+    sNarrow.m.rows = 24;
+    const scrNarrow = sNarrow.screen();
+    expect(scrNarrow).toContain('[untrusted] external:');
+    expect(linesFit(scrNarrow, 80)).toBe(true);
+  });
+
+  it('audit viewer shows loading, entries with all metadata, detail inspection without leaking raw args/secrets, refresh, and esc close', async () => {
+    const now = Date.now();
+    let resolveAudit!: (v: ApprovalAuditEntry[]) => void;
+    const pendingPromise = new Promise<ApprovalAuditEntry[]>((r) => { resolveAudit = r; });
+
+    const entries: ApprovalAuditEntry[] = [
+      {
+        id: 'aud-1',
+        approvalId: 'ap-101',
+        event: 'denied',
+        agentId: A.id,
+        tool: 'run_shell',
+        target: 'rm -rf /tmp/demo',
+        risk: 'high',
+        untrusted: true,
+        status: 'denied',
+        decisionSource: 'user',
+        reason: 'blocked untrusted peer request',
+        provenance: prov({ originKind: 'agent_message', originKey: 'agent_message:bo', untrusted: true, fromAgentId: B.id, fromAgentName: 'Bo', hop: 1 }),
+        createdAt: now - 120_000,
+      },
+      {
+        id: 'aud-2',
+        approvalId: 'ap-102',
+        event: 'approved',
+        agentId: B.id,
+        tool: 'web_fetch',
+        target: 'https://example.com',
+        originKind: 'user',
+        originKey: 'user',
+        untrusted: false,
+        status: 'approved',
+        decisionSource: 'rule',
+        ruleId: 'ru-42',
+        createdAt: now - 30_000,
+      },
+    ];
+    // Simulate unexpected extra secret/args payload on the wire — must never be rendered.
+    (entries[0] as any).args = { token: 'SUPER_SECRET_TOKEN_999', cmd: 'echo secret' };
+    (entries[0] as any).secretValue = 'DO_NOT_LEAK_THIS';
+
+    let callCount = 0;
+    const s = setup({
+      responses: {
+        approvalAudit: () => {
+          callCount++;
+          return callCount === 1 ? pendingPromise : entries;
+        },
+      },
+    });
+    s.m.now = now;
+
+    // Open via action -> loading state
+    act(s.m, 'approval-audit', s.ctx);
+    expect(adminOverlay(s.m, 'approval-audit')).toBeTruthy();
+    expect(s.screen()).toContain('Approval audit');
+    expect(s.screen()).toContain('Loading…');
+
+    // Resolve entries
+    resolveAudit(entries);
+    await settle(s.ctx);
+    const scr = s.screen();
+    expect(scr).toContain('denied · run_shell rm -rf /tmp/demo');
+    expect(scr).toContain('Ana');
+    expect(scr).toContain('[untrusted] bot Bo hop 1');
+    expect(scr).toContain('user');
+    expect(scr).toContain('blocked');
+    expect(scr).toContain('2m ago');
+    expect(scr).toContain('approved · web_fetch https://example.com');
+    expect(scr).toContain('Bo');
+    expect(scr).toContain('origin: user');
+    expect(scr).toContain('rule');
+    expect(scr).not.toContain('SUPER_SECRET_TOKEN_999');
+    expect(scr).not.toContain('DO_NOT_LEAK_THIS');
+
+    // Enter opens detail overlay; full reason shown, raw args/secrets still excluded
+    s.press('enter');
+    expect(s.m.overlays.at(-1)?.kind).toBe('detail');
+    const detailScr = s.screen();
+    expect(detailScr).toContain('Decision source: user');
+    expect(detailScr).toContain('Reason:          blocked untrusted peer request');
+    expect(detailScr).toContain('Untrusted:       yes');
+    expect(detailScr).toContain('Approval ID:     ap-101');
+    expect(detailScr).not.toContain('SUPER_SECRET_TOKEN_999');
+    expect(detailScr).not.toContain('DO_NOT_LEAK_THIS');
+
+    // Esc closes detail, down moves selection, r refreshes, esc closes audit
+    s.press('escape');
+    expect(s.m.overlays.at(-1)?.kind).toBe('admin');
+    s.press('down');
+    expect(adminOverlay(s.m, 'approval-audit')?.idx).toBe(1);
+    s.press('r');
+    await settle(s.ctx);
+    expect(s.calls('approvalAudit').length).toBe(2);
+
+    // Live approval_resolved triggers reload
+    onEvent(s.m, { type: 'approval_resolved', id: 'ap-102', approved: true }, s.ctx);
+    await settle(s.ctx);
+    expect(s.calls('approvalAudit').length).toBe(3);
+
+    s.press('escape');
+    expect(adminOverlay(s.m, 'approval-audit')).toBeNull();
+  });
+
+  it('audit viewer handles empty, 404/410 older-server, generic error, truncation, and 80x24 layout', async () => {
+    // Empty state
+    const sEmpty = setup({ responses: { approvalAudit: [] } });
+    openApprovalAudit(sEmpty.m, sEmpty.ctx);
+    await settle(sEmpty.ctx);
+    expect(sEmpty.screen()).toContain('No approval audit entries yet.');
+
+    // Older server 404
+    const s404 = setup({ responses: { approvalAudit: new ApiError(404, 'not_found', 'Not found') } });
+    openApprovalAudit(s404.m, s404.ctx);
+    await settle(s404.ctx);
+    expect(s404.screen()).toContain('Update Maestro');
+
+    // Older server 410
+    const s410 = setup({ responses: { approvalAudit: new ApiError(410, 'gone', 'Gone') } });
+    openApprovalAudit(s410.m, s410.ctx);
+    await settle(s410.ctx);
+    expect(s410.screen()).toContain('Update Maestro');
+
+    // Generic 500 error
+    const s500 = setup({ responses: { approvalAudit: new ApiError(500, 'err', 'audit store offline') } });
+    openApprovalAudit(s500.m, s500.ctx);
+    await settle(s500.ctx);
+    expect(s500.screen()).toContain('audit store offline');
+
+    // Long strings truncated & 80x24 safe
+    const longEntry: ApprovalAuditEntry = {
+      id: 'aud-long',
+      approvalId: 'ap-long',
+      event: 'remember_rejected',
+      agentId: A.id,
+      tool: 'very_long_tool_name_exceeding_normal_limits_abcdefghijklmnopqrstuvwxyz',
+      target: 'x'.repeat(300),
+      originKind: 'external_event',
+      untrusted: true,
+      decisionSource: 'policy',
+      reason: 'r'.repeat(400),
+      createdAt: Date.now() - 5000,
+    };
+    const sNarrow = setup({ responses: { approvalAudit: [longEntry] } });
+    sNarrow.m.cols = 80;
+    sNarrow.m.rows = 24;
+    openApprovalAudit(sNarrow.m, sNarrow.ctx);
+    await settle(sNarrow.ctx);
+    const narrowScr = sNarrow.screen();
+    expect(narrowScr).toContain('Approval audit');
+    expect(linesFit(narrowScr, 80)).toBe(true);
+    const detail = auditDetailText(sNarrow.m, longEntry);
+    expect(detail.length).toBeLessThan(900);
+  });
+
+  it('audit viewer is discoverable via command palette, /audit slash command, composer autocomplete, Settings, and Help', async () => {
+    const s = setup({ responses: { approvalAudit: [] } });
+    expect(commands(s.m).some((c) => c.id === 'approval-audit' && c.key === '/audit')).toBe(true);
+    expect(termbotSlashCommands({ multipleChats: true, parallelTasks: true }).some((c) => c.name === 'audit')).toBe(true);
+    expect(SETTINGS_SCREENS.some((sc) => sc.cmd === 'approval-audit')).toBe(true);
+    const helpTxt = helpLines(s.m, 76).map((l) => l.map((x) => x.text).join('')).join('\n');
+    expect(helpTxt).toContain('/audit');
+    expect(helpTxt).toContain('Approval audit log');
+
+    // Dispatch via /audit slash command in composer
+    for (const ch of '/audit') s.press(ch);
+    s.press('enter');
+    await settle(s.ctx);
+    expect(adminOverlay(s.m, 'approval-audit')).toBeTruthy();
+    expect(s.calls('approvalAudit')).toHaveLength(1);
   });
 });

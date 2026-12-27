@@ -14,6 +14,7 @@ export interface SettingsScreenItem {
 
 export const SETTINGS_SCREENS: readonly SettingsScreenItem[] = [
   { key: ':open-policy', cmd: 'policy', label: 'Policy', desc: 'Approval levels & rules' },
+  { key: ':open-approval-audit', cmd: 'approval-audit', label: 'Audit', desc: 'Approval audit log', shortcut: '/audit' },
   { key: ':open-mcp', cmd: 'mcp', label: 'MCP', desc: 'MCP servers & tools' },
   { key: ':open-checkins', cmd: 'checkins', label: 'Check-ins', desc: 'Proactive check-ins' },
   { key: ':open-worker', cmd: 'worker-defaults', label: 'Worker', desc: 'Worker model and effort' },

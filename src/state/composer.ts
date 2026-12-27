@@ -76,6 +76,7 @@ export function termbotSlashCommands(opts: { multipleChats?: boolean; parallelTa
       { name: 'main', description: 'Return to Main chat', usage: 'Use: /main', insertText: '/main' },
     ] : []),
     { name: 'compact', description: 'Compact context', usage: 'Use: /compact', insertText: '/compact' },
+    { name: 'audit', description: 'Inspect recent approval audit log', usage: 'Use: /audit', insertText: '/audit' },
     { name: 'traces', description: 'Inspect per-run traces (model, tokens, latency, tools, failures)', usage: 'Use: /traces', insertText: '/traces' },
     { name: 'vaults', description: 'Inspect vault keys, grants, and audit log', usage: 'Use: /vaults', insertText: '/vaults' },
     { name: 'evals', description: 'Inspect eval cases and suite runs', usage: 'Use: /evals', insertText: '/evals' },

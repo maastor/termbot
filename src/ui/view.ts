@@ -19,7 +19,7 @@ import { drawPanel } from './panels.js';
 import { isPaused } from '../state/usage.js';
 import { displayedCard, focusedCard, previewCard } from '../state/pending.js';
 import { peerLabel } from '../state/botmsg.js';
-import { kindsText, policyLine } from '../state/approvals.js';
+import { isUntrusted, kindsText, policyLine, provenanceText } from '../state/approvals.js';
 import { CARD_H, drawTakeoverCard, drawViewer } from './browser.js';
 import { security } from '../browser/protocol.js';
 import { buildTranscript, messageRevision, prependTranscript, visible, type Transcript } from './transcript.js';
@@ -870,7 +870,7 @@ function drawInput(f: Frame, m: Model, g: ChatGeom, agent: Agent) {
     f.box(g.input, st, { ascii: ascii(m), title: [{ text: truncate(titleLabel, titleMax), style: { fg: C(t.warn), bold: true } }], ...(showRight && rightLvl ? { titleRight: [{ text: rightLvl, style: { fg: C(t.dim) } }] } : {}), footerRight: [{ text: keys, style: { fg: C(t.dim) } }] });
     const summary = `${pending.tool}: ${summaryOf(pending)}`;
     f.text(g.input.x + 2, g.input.y + 1, truncate(summary, g.input.w - 4), { fg: C(t.strong), bold: true });
-    const viaTxt = pending.via ? `via ${viaLabel(pending)} · ` : '';
+    const originTxt = pending.provenance ? provenanceText(pending) : pending.via ? `via ${viaLabel(pending)}` : '';
     const rawReason = pending.reason || '';
     const displayReason = showRight
       ? rawReason
@@ -878,8 +878,11 @@ function drawInput(f: Frame, m: Model, g: ChatGeom, agent: Agent) {
           .replace(/\s*[:;,\-–—]?\s*\((Balanced|Cautious|Autonomous|Ask for everything|Custom rules|Inherit[^)]*)\)\s*$/i, '')
           .trim()
       : rawReason;
-    const why = viaTxt + (pending.kinds?.length ? `always asks: ${kindsText(pending)}${displayReason ? ` · ${displayReason}` : ''}` : displayReason || 'The bot wants to run a tool that needs your OK.');
-    f.text(g.input.x + 2, g.input.y + 2, truncate(why, g.input.w - 4), { fg: pending.kinds?.length || isOutsideEvent(pending) ? C(t.warn) : C(t.dim) });
+    const reasonTxt = pending.kinds?.length
+      ? `always asks: ${kindsText(pending)}${displayReason ? ` · ${displayReason}` : ''}`
+      : displayReason || 'The bot wants to run a tool that needs your OK.';
+    const why = [originTxt, reasonTxt].filter(Boolean).join(' · ');
+    f.text(g.input.x + 2, g.input.y + 2, truncate(why, g.input.w - 4), { fg: isUntrusted(pending) || pending.kinds?.length || isOutsideEvent(pending) ? C(t.warn) : C(t.dim) });
     return;
   }
   if (card?.kind === 'secret') {
