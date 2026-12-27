@@ -63,12 +63,17 @@ const TOOL_ICON: Record<string, string> = {
   spawn_task: '⇉', load_skill: '◆', save_skill: '◆', create_routine: '⟳', send_to_agent: '✉', list_agents: '☰', read_agent_transcript: '☰',
 };
 
-/** Whether a message shows in the transcript (assistant tool-call stubs, hidden internal wakes and system rows don't). */
+/** Whether a message shows in the transcript (assistant tool-call stubs, hidden internal wakes and system rows don't, except failover notices). */
 export function visible(m: Message): boolean {
-  if (m.role === 'system') return false;
   if (isHiddenMessage(m)) return false;
+  if (isFailoverNotice(m)) return true;
+  if (m.role === 'system') return false;
   if (m.role === 'assistant' && !m.content && !m.meta?.streaming && m.toolCalls?.length) return false;
   return true;
+}
+
+export function isFailoverNotice(m: Message): boolean {
+  return m.meta?.kind === 'failover';
 }
 
 export function isAgentMessage(m: Message): boolean {
@@ -98,8 +103,8 @@ function renderVisible(vis: Message[], o: TranscriptOpts): { lines: Line[]; bloc
     }
     // An assistant header opens each reply: the first assistant message since the last user turn
     // (tool cards in between don't count), or after a long pause.
-    const header = isAgentMessage(m) ? false : m.role === 'user' || m.role === 'tool' ? m.role === 'user' : !sawAssistant || !prev || m.createdAt - prev.createdAt > 10 * 60_000 || newDay;
-    if (m.role === 'user' || isAgentMessage(m)) sawAssistant = false; else if (m.role === 'assistant' && (m.content || m.meta?.streaming)) sawAssistant = true;
+    const header = isAgentMessage(m) || isFailoverNotice(m) ? false : m.role === 'user' || m.role === 'tool' ? m.role === 'user' : !sawAssistant || !prev || m.createdAt - prev.createdAt > 10 * 60_000 || newDay;
+    if (m.role === 'user' || isAgentMessage(m)) sawAssistant = false; else if (!isFailoverNotice(m) && m.role === 'assistant' && (m.content || m.meta?.streaming)) sawAssistant = true;
     const rec = m.role === 'tool' && m.name === 'send_to_agent' ? o.sentBy?.get(m.id) : undefined;
     const live = (m.role === 'assistant' && !!m.meta?.streaming && o.running) || (m.role === 'tool' && toolStatus(m) === 'running' && !rec) || (!!rec && (rec.status === 'queued' || rec.status === 'running'));
     if (live) anyLive = true;
@@ -113,7 +118,7 @@ function renderVisible(vis: Message[], o: TranscriptOpts): { lines: Line[]; bloc
       if (m.attachments?.length || m.meta?.images) appendImages(piece, m, o);
       if (revision) cache.set(revision, { key, piece });
     }
-    if (prev && (m.role !== prev.role || header || isAgentMessage(m))) lines.push([]);
+    if (prev && (m.role !== prev.role || header || isAgentMessage(m) || isFailoverNotice(m) || isFailoverNotice(prev))) lines.push([]);
     const off = lines.length;
     const pl = piece.lines;
     for (let j = 0; j < pl.length; j++) lines.push(pl[j]);
@@ -131,7 +136,8 @@ function renderVisible(vis: Message[], o: TranscriptOpts): { lines: Line[]; bloc
 export function buildTranscript(messages: Message[], o: TranscriptOpts): Transcript {
   const vis = messages.filter(visible);
   const { lines, blocks, live } = renderVisible(vis, o);
-  if (o.running && (!vis.length || vis[vis.length - 1].role === 'user' || (vis[vis.length - 1].role === 'tool' && toolStatus(vis[vis.length - 1]) !== 'awaiting_approval'))) {
+  const lastVis = vis[vis.length - 1];
+  if (o.running && (!lastVis || lastVis.role === 'user' || isFailoverNotice(lastVis) || (lastVis.role === 'tool' && toolStatus(lastVis) !== 'awaiting_approval'))) {
     lines.push([]);
     lines.push(thinking(o));
   }
@@ -152,14 +158,14 @@ export function prependTranscript(older: Message[], prevTr: Transcript, firstPre
   const part = renderVisible(olderVis, o);
   const lastOlder = olderVis[olderVis.length - 1];
   const sameDayJoin = sameDay(lastOlder.createdAt, firstPrev.createdAt);
-  const firstPrevHeader = !isAgentMessage(firstPrev);
-  if (firstPrev.role === 'assistant' && !isAgentMessage(firstPrev)) {
+  const firstPrevHeader = !isAgentMessage(firstPrev) && !isFailoverNotice(firstPrev);
+  if (firstPrev.role === 'assistant' && !isAgentMessage(firstPrev) && !isFailoverNotice(firstPrev)) {
     const newHeader = !part.sawAssistant || firstPrev.createdAt - lastOlder.createdAt > 10 * 60_000 || !sameDayJoin;
     if (!newHeader) return null;
     if (!(firstPrev.content || firstPrev.meta?.streaming) && part.sawAssistant) return null;
   }
   const prefixLines = part.lines;
-  const needsSep = firstPrev.role !== lastOlder.role || firstPrevHeader || isAgentMessage(firstPrev);
+  const needsSep = firstPrev.role !== lastOlder.role || firstPrevHeader || isAgentMessage(firstPrev) || isFailoverNotice(firstPrev) || isFailoverNotice(lastOlder);
   if (sameDayJoin) {
     if (needsSep) prefixLines.push([]);
   } else {
@@ -200,10 +206,52 @@ function thinking(o: TranscriptOpts): Line {
 }
 
 function renderMessage(m: Message, header: boolean, o: TranscriptOpts): Piece {
+  if (isFailoverNotice(m)) return failoverNotice(m, o);
   if (isAgentMessage(m)) return agentCard(m, o);
   if (m.role === 'user') return userBubble(m, o);
   if (m.role === 'tool') return toolCard(m, o);
   return assistant(m, header, o);
+}
+
+function formatFailoverEndpoint(provider: unknown, model: unknown): string {
+  const p = typeof provider === 'string' ? sanitizeInline(provider).trim() : '';
+  const m = typeof model === 'string' ? sanitizeInline(model).trim() : '';
+  if (!p) return m;
+  return m && m !== p ? `${p}/${m}` : p;
+}
+
+function failoverNotice(m: Message, o: TranscriptOpts): Piece {
+  const t = o.theme;
+  const meta = (m.meta ?? {}) as Record<string, unknown>;
+  const sep = o.ascii ? ' | ' : ' · ';
+  const icon = o.ascii ? '!' : '↻';
+  const barText = o.ascii ? '| ' : '▏ ';
+  const bar: Line = [{ text: barText, style: { fg: t.warn || undefined } }];
+  const reasonRaw = typeof meta.reason === 'string' ? sanitizeInline(meta.reason).trim() : '';
+  const reasonLabel = reasonRaw === 'rate_limit' ? 'rate limit' : reasonRaw;
+  const headSpans: Line = [
+    { text: `${icon} Model failover`, style: { fg: t.warn || undefined, bold: true } },
+    ...(reasonLabel ? [{ text: `${sep}${reasonLabel}`, style: { fg: t.warn || undefined } }] : []),
+    { text: `  ${clock(m.createdAt)}`, style: { fg: t.dim || undefined } },
+  ];
+  const lines: Line[] = [clipRecalled(headSpans, o.width, o.ascii)];
+  const from = formatFailoverEndpoint(meta.fromProvider, meta.fromModel);
+  const to = formatFailoverEndpoint(meta.toProvider, meta.toModel);
+  const arrow = o.ascii ? ' -> ' : ' → ';
+  const route = from && to ? `${from}${arrow}${to}` : to ? `to ${to}` : from ? `from ${from}` : '';
+  const bodyW = Math.max(8, o.width - lineWidth(bar));
+  if (route) {
+    for (const wl of wrap([{ text: route, style: { fg: t.strong || undefined } }], bodyW)) {
+      lines.push(clipRecalled([...bar, ...wl], o.width, o.ascii));
+    }
+  }
+  const content = sanitize(m.content || '').replace(/\s+/g, ' ').trim();
+  if (content) {
+    for (const wl of wrap([{ text: content, style: { fg: t.dim || undefined, italic: true } }], bodyW)) {
+      lines.push(clipRecalled([...bar, ...wl], o.width, o.ascii));
+    }
+  }
+  return { lines, blocks: [{ kind: 'message', msgId: m.id, start: 0, end: lines.length, text: m.content || route || 'Model failover' }] };
 }
 
 function appendImages(piece: Piece, message: Message, o: TranscriptOpts) {

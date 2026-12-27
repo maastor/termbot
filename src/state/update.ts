@@ -47,7 +47,7 @@ import { editSharedUser, openIdentityHistory, pickIdentityApproval, saveWithConf
 import { openBackups } from './backups.js';
 import { assignComputerToOpenBot, openComputers } from './computers.js';
 import { openChannels } from './channels.js';
-import { canClearProviderKey, cliNotInstalledMessage, cliStatusText, isCliSignedOut, providerKeyPatch, redactSecret, SETTINGS_SCREENS } from './apikeys.js';
+import { canClearProviderKey, cliNotInstalledMessage, cliStatusText, formatFailoverTarget, isCliSignedOut, providerKeyPatch, redactSecret, SETTINGS_SCREENS } from './apikeys.js';
 import { canEditWorkspaceFile, extOf, splitDirAndName } from './files.js';
 import { newTextFile, saveLocal, saveTextEdit, uploadLocal, workspaceDirectory } from './file-transfer.js';
 import { receivedImage } from './received-images.js';
@@ -488,7 +488,7 @@ function applyPreview(m: Model, agentId: string, msgs: Message[]) {
   m.unread[agentId] = n;
 }
 
-const isReply = (x: Message) => x.role === 'assistant' && !isHiddenMessage(x) && !x.meta?.streaming && !!x.content && x.meta?.kind !== 'summary';
+const isReply = (x: Message) => x.role === 'assistant' && !isHiddenMessage(x) && !x.meta?.streaming && !!x.content && x.meta?.kind !== 'summary' && x.meta?.kind !== 'failover';
 
 export function loadThread(m: Model, id: string, ctx: Ctx, chatId?: string) {
   const cid = chatId ?? selectedChatId(m, id);
@@ -3074,6 +3074,40 @@ function panelAction(m: Model, a: Action, ctx: Ctx) {
             refreshRunOverlays(m);
             toast(m, `Applies to: ${r.scope === 'chat' ? 'this chat only' : `${bot.name} (all chats)`}`, 'info');
           }
+          return;
+        }
+        needProviderRowToast();
+        return;
+      }
+      if (sel?.key === ':failover') {
+        if (a === 'open') {
+          if (!writable(m)) return;
+          const curProv = typeof m.panels.settings?.failoverProvider === 'string' ? m.panels.settings.failoverProvider : '';
+          const curMod = typeof m.panels.settings?.failoverModel === 'string' ? m.panels.settings.failoverModel : '';
+          const settingsRef = m.panels.settings;
+          let f!: Overlay;
+          form(m, 'Rate-limit failover', [
+            field('failoverProvider', 'Failover provider', curProv, { placeholder: 'e.g. openai (blank = off)', hint: 'Used once if the active provider hits a rate limit' }),
+            field('failoverModel', 'Failover model', curMod, { placeholder: 'e.g. gpt-4o (blank = provider default)', hint: 'Leave both blank to turn failover off' }),
+          ], (v) => {
+            const failoverProvider = v.failoverProvider.trim();
+            const failoverModel = v.failoverModel.trim();
+            if (settingsRef !== m.panels.settings) {
+              if (f.kind === 'form') f.error = 'Settings changed. Reopen this form.';
+              return;
+            }
+            submitForm(m, ctx, () => ctx.api.putSettings({ failoverProvider, failoverModel }), (m, saved) => {
+              const savedProv = typeof saved?.failoverProvider === 'string' ? saved.failoverProvider : failoverProvider;
+              const savedMod = typeof saved?.failoverModel === 'string' ? saved.failoverModel : failoverModel;
+              if (m.panels.settings) {
+                m.panels.settings = { ...m.panels.settings, failoverProvider: savedProv, failoverModel: savedMod };
+              }
+              const label = formatFailoverTarget(savedProv, savedMod);
+              toast(m, label === 'off' ? 'Failover turned off.' : `Failover saved: ${label}.`, 'ok');
+              if (panelCurrent(m, snapshot)) loadPanel(m, ctx);
+            });
+          }, 'save');
+          f = m.overlays[m.overlays.length - 1];
           return;
         }
         needProviderRowToast();

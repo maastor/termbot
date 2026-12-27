@@ -6,7 +6,7 @@ import type { Model } from '../state/model.js';
 import type { Theme } from './theme.js';
 import { isChatRunning, routineChatLabel, sideChatsForAgent } from '../state/chats.js';
 import { routineEventTriggerSummary, routineTriggersDetail } from '../state/triggers.js';
-import { cliStatusText, formatProviderDefault, isCliSignedOut, SETTINGS_SCREENS } from '../state/apikeys.js';
+import { cliStatusText, formatFailoverTarget, formatProviderDefault, isCliSignedOut, SETTINGS_SCREENS } from '../state/apikeys.js';
 import { displayModel, modelSourceLabel, sourceLabel, tokens } from '../state/runsettings.js';
 import { updateSettings } from '../update/policy.js';
 import { ago, bytes, shortWhen } from './format.js';
@@ -261,6 +261,20 @@ export function panelItems(m: Model, w = 60): PanelItem[] {
             detail: '',
           });
         }
+      }
+      if (m.panels.settings) {
+        const fo = formatFailoverTarget(m.panels.settings.failoverProvider, m.panels.settings.failoverModel, a);
+        const foOn = fo !== 'off';
+        rows.push({
+          key: ':failover',
+          immediateClick: true,
+          cols: [
+            { text: '  Failover   ', style: dim },
+            { text: fo, style: { fg: C(foOn ? t.strong : t.faint), bold: foOn } },
+            { text: '  (enter to edit)', style: { fg: C(t.faint) } },
+          ],
+          detail: '',
+        });
       }
       rows.push({
         key: ':hdr-admin',
