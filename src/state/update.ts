@@ -65,6 +65,7 @@ import { recordThreadHistory } from './thread-history.js';
 import { isBound, lookup, lookupNotTyping, type Action } from './keymap.js';
 import { DEFAULT_CHAT, activeThread, focusedBotId, MAIN_CHAT_ID, pendingComposer, selectedChatId, thread, threadForChat, VIEWS, type ChatState, type Draft, type FormField, type Model, type Overlay, type View } from './model.js';
 import { activeTasksForThread, advertisesFeature, chatsForAgent, chatsOverlayKey, chatTasksOverlayKey, closeActiveChatTab, closeChatTab, createSideChat, cycleChat, detectChatsAndTasks, forgetThread, goMainChat, hydrateActiveTasks, isHiddenMessage, loadAgentChats, loadThreadTasks, MULTIPLE_CHATS_FLAG, onChatTaskEvent, onTaskThreadStreamEvent, openChatsOverlay, openChatTabsForAgent, openChatTasksOverlay, PARALLEL_TASKS_FLAG, pruneRoutesForThread, resolveAgentIdForThread, resolveRoutineChatInput, routineChatLabel, sortedTasksForThread, switchChat } from './chats.js';
+import { clearAllRunProgress, clearRunProgress, clearRunProgressForAgent, ingestRunProgress, pruneRunProgressOnHello, pruneStaleRunProgress } from './progress.js';
 import { chatBodyContains, chatPointAt, chatState, clearMouseSel, mouseSelectionText, samePoint } from './mouse-select.js';
 
 /** Side effects the update function may request. The runtime implements them; tests fake them. */
@@ -107,7 +108,7 @@ export function createModel(o: InitOpts): Model {
   return {
     cfg: o.cfg, caps: o.caps, theme, cols: o.cols, rows: o.rows, now: o.now ?? Date.now(), frame: 0,
     conn: { state: o.url ? 'connecting' : 'discovering', attempt: 0, everOnline: false, url: o.url },
-    agents: [], running: new Set(), approvals: [], requestFocus: null, dismissedApprovals: new Set(), previews: {}, unread: {}, counted: new Set(),
+    agents: [], running: new Set(), runProgress: {}, runProgressAt: {}, approvals: [], requestFocus: null, dismissedApprovals: new Set(), previews: {}, unread: {}, counted: new Set(),
     local: o.local, initialChat: 'lastOpen', focus: 'bots', botCursor: null, botScroll: 0, filter: { active: false, text: ed() },
     openId: null, view: 'chat', threads: {}, chat: {}, input: ed(), drafts: {}, draftAttachments: {}, sending: new Map(), failedSends: {}, clearing: new Set(), mutations: new Set(), histIdx: null, histDraft: '', attachments: [],
     panels: { idx: 0, loading: false, filesPath: '.', scroll: 0, memType: 'all', memScope: 'all', memBudget: null, memSettings: null }, attachPane: false, overlays: [], toast: null, quitArmedAt: 0, termFocused: true,
@@ -628,7 +629,7 @@ function clampPanel(m: Model) { m.panels.idx = clampPanelIdx(panelItems(m), m.pa
 // ---- connection events ------------------------------------------------------------------------------------
 export function onStreamStatus(m: Model, s: StreamStatus) {
   if (s.state === 'open') { m.conn = { ...m.conn, state: 'online', attempt: 0, error: undefined, nextRetryAt: undefined }; return; }
-  if (s.state === 'retrying') m.conn = { ...m.conn, state: m.conn.everOnline ? 'retrying' : 'offline', attempt: s.attempt, error: s.error ? humanNetError(s.error, m.conn.url) : m.conn.error, nextRetryAt: s.nextRetryMs ? m.now + s.nextRetryMs : undefined };
+  if (s.state === 'retrying') { clearAllRunProgress(m); m.conn = { ...m.conn, state: m.conn.everOnline ? 'retrying' : 'offline', attempt: s.attempt, error: s.error ? humanNetError(s.error, m.conn.url) : m.conn.error, nextRetryAt: s.nextRetryMs ? m.now + s.nextRetryMs : undefined }; }
   else if (s.state === 'connecting' && !m.conn.everOnline && m.conn.state !== 'offline') m.conn = { ...m.conn, state: 'connecting' };
 }
 
@@ -649,6 +650,7 @@ export function onHello(m: Model, h: Hello, reconnect: boolean, ctx: Ctx) {
   if (resync) discardHistories(m);
   m.conn = { ...m.conn, state: 'online', everOnline: true, attempt: 0, error: undefined };
   m.running = new Set(h.running);
+  pruneRunProgressOnHello(m);
   if (Array.isArray(h.approvals)) replaceApprovals(m, h.approvals);
   if (Array.isArray(h.takeovers)) { m.takeovers = h.takeovers.filter((t) => t && typeof t.id === 'string' && isOpen({ ...t, status: t.status ?? 'pending' })); if (m.takeovers.length) m.features.takeover = true; }
   if (Array.isArray(h.activeTasks)) { hydrateActiveTasks(m, h.activeTasks); if (h.activeTasks.length) m.features.parallelTasks = true; }
@@ -735,6 +737,7 @@ export function onboard(m: Model, ctx: Ctx) {
 }
 
 function discardHistories(m: Model) {
+  clearAllRunProgress(m);
   invalidate(m, 'previews');
   invalidate(m.chatTasks);
   invalidate(m.contextUsage);
@@ -798,6 +801,16 @@ export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
       if (msg) { msg.content += e.text; pages.upsert(t, msg); }
       break;
     }
+    case 'run.progress':
+      ingestRunProgress(m, e);
+      break;
+    case 'run_stop': {
+      const th = typeof e.threadId === 'string' ? e.threadId.trim() : '';
+      const ag = typeof e.agentId === 'string' ? e.agentId.trim() : '';
+      if (th) clearRunProgress(m, th);
+      else if (ag) clearRunProgressForAgent(m, ag);
+      break;
+    }
     case 'run_state': {
       const was = m.running.has(e.threadId);
       invalidate(m.running, e.threadId);
@@ -809,6 +822,7 @@ export function onEvent(m: Model, e: AppEvent, ctx: Ctx) {
         if (e.error && m.openId === id && activeThread(m) === e.threadId) toast(m, e.error, 'error');
       }
       if (!e.running) {
+        clearRunProgress(m, e.threadId);
         const pendingCompact = m.compaction[e.threadId];
         if (pendingCompact?.phase === 'queued') {
           executeCompaction(m, pendingCompact.agentId, pendingCompact.chatId, e.threadId, ctx);
@@ -1365,7 +1379,7 @@ function cancelBlockedSecretsByArg(
     for (const r of blockedSecrets) declineSecret(m, r, ctx, { silent: true });
     if (m.running.has(thId)) {
       const req = cid === MAIN_CHAT_ID ? ctx.api.stop(id) : ctx.api.stop(id, cid);
-      run(ctx, req, () => {});
+      run(ctx, req, (m) => { clearRunProgress(m, thId); });
     }
     for (const tk of active) run(ctx, ctx.api.cancelChatTask(id, cid, tk.id), () => {});
     syncRequests(m);
@@ -1405,7 +1419,10 @@ function stop(m: Model, ctx: Ctx): boolean {
   }
   if (isRunning) {
     const req = cid === MAIN_CHAT_ID ? ctx.api.stop(id) : ctx.api.stop(id, cid);
-    run(ctx, req, (m, r) => toast(m, r?.stopped === true ? 'Stopped.' : r?.stopped === false ? 'Nothing was running.' : 'Stop not confirmed.', 'info'));
+    run(ctx, req, (m, r) => {
+      if (r?.stopped === true || r?.stopped === false) clearRunProgress(m, thId);
+      toast(m, r?.stopped === true ? 'Stopped.' : r?.stopped === false ? 'Nothing was running.' : 'Stop not confirmed.', 'info');
+    });
   } else {
     toast(m, blockedSecrets.length > 1 ? `Cancelled ${blockedSecrets.length} pending secret requests.` : 'Cancelled pending secret request.', 'info');
   }
@@ -3366,6 +3383,7 @@ function overlayKey(m: Model, k: Key, ctx: Ctx) {
 export function tick(m: Model, now: number) {
   m.now = now;
   m.frame++;
+  pruneStaleRunProgress(m, now);
   if (m.toast && now - m.toast.at > 4000) m.toast = null;
 }
 

@@ -5,6 +5,7 @@ import { Frame } from '../term/frame.js';
 import { badges, routineRunLabel } from './badges.js';
 import { isHiddenMessage, routeChipLabel } from '../state/chats.js';
 import { formatCompactedHeadline } from '../state/compaction.js';
+import { formatRunProgress, type RunProgressState } from '../state/progress.js';
 import type { Line, Span, Style } from '../term/style.js';
 import { sanitize, sanitizeInline, width } from '../term/width.js';
 import { avatarLines } from './avatar.js';
@@ -29,6 +30,7 @@ export interface TranscriptOpts {
   routes?: Record<string, RouteSummary>;
   expanded: Record<string, boolean>;
   running: boolean;
+  progress?: RunProgressState | null;
   frame: number;
   now: number;
   ascii: boolean;
@@ -139,11 +141,11 @@ export function buildTranscript(messages: Message[], o: TranscriptOpts): Transcr
   const vis = messages.filter(visible);
   const { lines, blocks, live } = renderVisible(vis, o);
   const lastVis = vis[vis.length - 1];
-  if (o.running && (!lastVis || lastVis.role === 'user' || isFailoverNotice(lastVis) || (lastVis.role === 'tool' && toolStatus(lastVis) !== 'awaiting_approval'))) {
+  if ((o.running || o.progress) && (!lastVis || lastVis.role === 'user' || isFailoverNotice(lastVis) || (lastVis.role === 'tool' && toolStatus(lastVis) !== 'awaiting_approval'))) {
     lines.push([]);
     lines.push(thinking(o));
   }
-  return { lines, blocks, live: live || !!o.running };
+  return { lines, blocks, live: live || !!o.running || !!o.progress };
 }
 
 /**
@@ -197,12 +199,16 @@ export function prependTranscript(older: Message[], prevTr: Transcript, firstPre
       blocks[prefixBlocks.length + i] = { ...b, start: b.start + lineDelta, end: b.end + lineDelta };
     }
   }
-  return { lines, blocks, live: part.live || prevTr.live || !!o.running };
+  return { lines, blocks, live: part.live || prevTr.live || !!o.running || !!o.progress };
 }
 
 function thinking(o: TranscriptOpts): Line {
   const t = o.theme;
   const sp = (o.ascii ? SPINNER_ASCII : SPINNER)[o.frame % (o.ascii ? 4 : 10)];
+  if (o.progress) {
+    const text = formatRunProgress(o.progress, o.now, Math.max(12, o.width - 4), o.ascii);
+    return [{ text: `${sp} `, style: { fg: t.running || undefined } }, { text, style: { fg: t.dim || undefined, italic: true } }];
+  }
   const dots = '.'.repeat((Math.floor(o.frame / 3) % 3) + 1);
   return [{ text: `${sp} `, style: { fg: t.running || undefined } }, { text: `${o.agent.name} is thinking${dots}`, style: { fg: t.dim || undefined, italic: true } }];
 }

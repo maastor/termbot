@@ -6,6 +6,7 @@ import type { AppEvent, ChatSummary, ChatTask, ChatTaskStatus, Message, RouteSum
 import type { Key } from '../term/input.js';
 import { chatIdFromThread, DEFAULT_CHAT, focusedBotId, MAIN_CHAT_ID, pendingComposer, selectedChatId, threadForChat, type Model, type Overlay } from './model.js';
 import { forgetDraft, switchDraft } from './drafts.js';
+import { forgetRunProgress } from './progress.js';
 import { claim, invalidate } from './ownership.js';
 import { loadPolicy } from './approvals.js';
 import { agentById, confirm, errText, field, form, loadRun, loadThread, markRead, resumeComposer, run, toast, type Ctx } from './update.js';
@@ -228,6 +229,7 @@ export function forgetThread(m: Model, th: string) {
   delete m.chatTasks[th];
   delete m.contextUsage[th];
   delete m.compaction[th];
+  forgetRunProgress(m, th);
   m.running.delete(th);
   m.overlays = m.overlays.filter((o) => o.kind !== 'chat-tasks' || o.threadId !== th);
 }

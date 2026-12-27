@@ -3,6 +3,7 @@ import type { Gfx, Pixels } from '../browser/render.js';
 import type { Channel } from '../update/core.js';
 import type { RunInfo } from './runsettings.js';
 import type { CompactionState } from './compaction.js';
+import type { RunProgressState, RunProgressWatermark } from './progress.js';
 import type { TriggerKind } from './composer.js';
 import type { LocalDrafts } from './local-drafts.js';
 import type { Config } from '../config.js';
@@ -124,6 +125,8 @@ export interface Model {
   agents: Agent[];
   agentsStale?: boolean;
   running: Set<string>;
+  runProgress: Record<string, RunProgressState>;
+  runProgressAt: Record<string, RunProgressWatermark>;
   approvals: Approval[];
   /** Explicitly selected card only. The presence or order of requests never assigns focus. */
   requestFocus: (RequestRef & { threadId: string }) | null;

@@ -289,12 +289,26 @@ export interface McpServerView {
   tools?: McpToolView[];
 }
 
+export type RunProgressPhase = 'started' | 'tool' | 'tool_done' | 'finished' | 'failed';
+export interface RunProgressEvent {
+  type: 'run.progress';
+  agentId: string;
+  threadId: string;
+  phase: RunProgressPhase;
+  tool?: string;
+  label?: string;
+  elapsedMs: number;
+  at: number;
+}
+
 export type AppEvent =
   | { type: 'message'; message: Message }
   | { type: 'message_updated'; message: Message }
   | { type: 'message_deleted'; id: string; threadId: string }
   | { type: 'delta'; threadId: string; messageId: string; text: string }
   | { type: 'run_state'; threadId: string; agentId: string; running: boolean; error?: string }
+  | { type: 'run_stop'; threadId?: string; agentId?: string }
+  | RunProgressEvent
   | { type: 'approval_request'; approval: Approval }
   | { type: 'approval_resolved'; id: string; approved: boolean; status?: string }
   | { type: 'task'; task: Task }
