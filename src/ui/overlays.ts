@@ -12,7 +12,7 @@ import { ago, SPINNER, SPINNER_ASCII, toolSummary } from './format.js';
 import { renderMarkdown } from './markdown.js';
 import { ascii, spriteMode, summaryOf } from './view.js';
 import { screenAvailable } from './panels.js';
-import { kindsText, policyLine, digestOf } from '../state/approvals.js';
+import { isUntrusted, kindsText, policyLine, digestOf, provenanceText } from '../state/approvals.js';
 import { adminFooter } from '../state/admin.js';
 import type { AdminState } from '../state/model.js';
 import { botRows, capsLine, chartLines, sparkline, fmtTokens, fmtUsd, usageOverheadNote } from '../state/usage.js';
@@ -316,9 +316,10 @@ function approvals(f: Frame, m: Model, idx: number, top: boolean) {
       f.line(r.x + 10, y, clipLine(title, titleFits ? beside : Math.max(10, r.w - 13)), r.w);
       if (titleFits) f.text(r.x + r.w - width(exp) - 3, y, exp, { ...st, fg: sel ? st.fg : C(t.faint) });
       f.text(r.x + 10, y + 1, truncate(summaryOf(a), r.w - 13), { ...st, fg: sel ? st.fg : C(t.warn) });
-      const viaPrefix = a.via ? `via ${viaLabel(a)} · ` : '';
+      const originTxt = a.provenance ? provenanceText(a) : a.via ? `via ${viaLabel(a)}` : '';
       const reasonTxt = a.kinds?.length ? `always asks: ${kindsText(a)}${a.reason ? ` · ${a.reason}` : ''}` : a.reason || '';
-      f.text(r.x + 10, y + 2, truncate(`${viaPrefix}${reasonTxt}`, r.w - 13), { ...st, fg: sel ? st.fg : C(a.kinds?.length ? t.warn : t.dim) });
+      const line3 = [originTxt, reasonTxt].filter(Boolean).join(' · ');
+      f.text(r.x + 10, y + 2, truncate(line3, r.w - 13), { ...st, fg: sel ? st.fg : C(isUntrusted(a) || a.kinds?.length ? t.warn : t.dim) });
     } else {
       const tk = it.tk;
       f.line(r.x + 10, y, [{ text: agent?.name ?? 'Unknown bot', style: { ...st, bold: true } }, { text: `  needs you in the browser`, style: { ...st, fg: sel ? st.fg : C(t.warn) } }], r.w - 13);

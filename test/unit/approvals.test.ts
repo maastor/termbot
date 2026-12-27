@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { ApiError } from '../../src/api/client.js';
-import type { Approval } from '../../src/api/types.js';
+import { Api, ApiError } from '../../src/api/client.js';
+import type { Approval, ApprovalProvenance } from '../../src/api/types.js';
 import { key, printable } from '../../src/term/input.js';
 import { loadAll, onEvent, update } from '../../src/state/update.js';
-import { advertisesApprovals, approvalsOverride } from '../../src/state/approvals.js';
+import { advertisesApprovals, approvalsOverride, decideApproval, isUntrusted, likeThis, originKeyOf, provenanceText } from '../../src/state/approvals.js';
 import { keyCtx, pendingForOpen, view } from '../../src/ui/view.js';
 import { agent, fakeCtx, onlineModel, settle } from '../helpers/fixtures.js';
 
@@ -16,7 +16,14 @@ function setup(o: { feature?: boolean; approvals?: Approval[]; responses?: Recor
   m.focus = 'input';
   m.features.approvalPolicy = o.feature !== false;
   m.approvals = o.approvals ?? [];
-  const ctx = fakeCtx(() => m, { approvalPolicy: { effective: { level: 'balanced', label: 'Balanced (set for this bot)' } }, decideWith: { ok: true }, decide: { ok: true }, decideBulk: (ids: string[]) => ({ ok: true, resolved: ids }), ...(o.responses ?? {}) });
+  const ctx = fakeCtx(() => m, {
+    approvalPolicy: { effective: { level: 'balanced', label: 'Balanced (set for this bot)' } },
+    decideWith: { ok: true },
+    decide: { ok: true },
+    decideBulk: (ids: string[]) => ({ ok: true, resolved: ids }),
+    bulkDeny: (f: { ids?: string[] } = {}) => ({ ok: true, bulkId: 'b1', denied: f.ids ?? [], count: f.ids?.length ?? 0, skipped: [] }),
+    ...(o.responses ?? {}),
+  });
   const press = (...ids: string[]) => { for (const id of ids) update(m, { type: 'key', key: id.length === 1 ? printable(id) : key(id) }, ctx); };
   return { m, ctx, press, screen: () => view(m).toText(), calls: (name: string) => ctx.calls.filter((c) => c.name === name) };
 }
@@ -171,9 +178,9 @@ describe('digest and bulk', () => {
     expect(s.calls('decideBulk')[0].args).toEqual([[list[0].id, list[1].id], true]);
     expect(s.m.approvals.map((x) => x.id)).toEqual([list[2].id]);
     s.press('ctrl+p', 'D');
-    expect(s.calls('decideBulk')).toHaveLength(1);
+    expect(s.calls('bulkDeny')).toHaveLength(0);
     s.press('y'); await settle(s.ctx);
-    expect(s.calls('decideBulk')[1].args).toEqual([[list[2].id], false]);
+    expect(s.calls('bulkDeny')[0].args).toEqual([{ ids: [list[2].id] }]);
   });
   it('keeps unresolved requests visible after a partial decision', async () => {
     const first = ap(), second = ap();
@@ -202,5 +209,195 @@ describe('digest and bulk', () => {
     s.press('ctrl+p', 'y', 'B', 'y');
     expect(s.calls('decideWith')).toHaveLength(0);
     expect(s.calls('decideBulk')).toHaveLength(1);
+  });
+});
+
+const prov = (o: Partial<ApprovalProvenance> = {}): ApprovalProvenance => ({
+  originKind: 'user',
+  originKey: 'user',
+  untrusted: false,
+  threadKind: 'chat',
+  ...o,
+});
+
+describe('provenance, trust guards, 410, bulk-deny & audit', () => {
+  it('computes originKeyOf, isUntrusted, and provenanceText with old-server fallback', () => {
+    const legacy = ap();
+    expect(originKeyOf(legacy)).toBe('user');
+    expect(isUntrusted(legacy)).toBe(false);
+    expect(provenanceText(legacy)).toBe('');
+
+    const userTask = ap({ provenance: prov({ originKind: 'user', originKey: 'user', untrusted: false, threadKind: 'task' }) });
+    expect(originKeyOf(userTask)).toBe('user');
+    expect(isUntrusted(userTask)).toBe(false);
+    expect(provenanceText(userTask)).toBe('origin: user (task)');
+
+    const routine = ap({ provenance: prov({ originKind: 'routine', originKey: 'user', untrusted: false, threadKind: 'routine' }) });
+    expect(provenanceText(routine)).toBe('origin: routine');
+
+    const botMsg = ap({
+      provenance: prov({
+        originKind: 'agent_message',
+        originKey: 'agent_message:id-bo',
+        untrusted: true,
+        fromAgentId: B.id,
+        fromAgentName: 'Bo',
+        hop: 2,
+      }),
+    });
+    expect(originKeyOf(botMsg)).toBe('agent_message:id-bo');
+    expect(isUntrusted(botMsg)).toBe(true);
+    expect(provenanceText(botMsg)).toBe('[untrusted] bot Bo hop 2');
+
+    const ext = ap({
+      provenance: prov({
+        originKind: 'external_event',
+        originKey: 'external_event:webhook-1',
+        untrusted: true,
+        fromAgentName: 'GitHub webhook',
+      }),
+    });
+    expect(provenanceText(ext)).toBe('[untrusted] external: GitHub webhook');
+  });
+
+  it('likeThis groups by agent+tool+originKey and excludes untrusted and always-ask', () => {
+    const u1 = ap({ provenance: prov({ originKey: 'user', untrusted: false }) });
+    const u2 = ap({ provenance: prov({ originKey: 'user', untrusted: false }) });
+    const otherOrigin = ap({ provenance: prov({ originKind: 'routine', originKey: 'routine:r1', untrusted: false }) });
+    const untrusted = ap({ provenance: prov({ originKind: 'agent_message', originKey: 'agent_message:id-bo', untrusted: true }) });
+    const alwaysAsk = ap({ kinds: ['push'], provenance: prov({ originKey: 'user', untrusted: false }) });
+    const s = setup({ approvals: [u1, u2, otherOrigin, untrusted, alwaysAsk] });
+    expect(likeThis(s.m, u1).map((x) => x.id)).toEqual([u1.id, u2.id]);
+    expect(likeThis(s.m, otherOrigin).map((x) => x.id)).toEqual([otherOrigin.id]);
+    expect(likeThis(s.m, untrusted)).toEqual([]);
+  });
+
+  it('blocks remember-allow on untrusted while allowing allow-once, deny, and remember-deny', async () => {
+    const untrusted = ap({
+      provenance: prov({ originKind: 'agent_message', originKey: 'agent_message:id-bo', untrusted: true, fromAgentName: 'Bo' }),
+    });
+    const s = setup({ approvals: [untrusted] });
+    s.press('ctrl+p', 'A');
+    expect(s.calls('decideWith')).toHaveLength(0);
+    expect(s.m.toast?.text).toMatch(/untrusted/i);
+    s.press('g');
+    expect(s.calls('decideWith')).toHaveLength(0);
+    expect(s.m.toast?.text).toMatch(/untrusted/i);
+
+    // Remember-deny is allowed on untrusted
+    decideApproval(s.m, untrusted, false, s.ctx, 'agent');
+    expect(s.m.overlays.at(-1)?.kind).toBe('confirm');
+    s.press('y'); await settle(s.ctx);
+    expect(s.calls('decideWith')).toHaveLength(1);
+    expect(s.calls('decideWith')[0].args).toEqual([untrusted.id, false, 'agent']);
+
+    // Allow once still works on untrusted
+    const untrusted2 = ap({
+      provenance: prov({ originKind: 'external_event', originKey: 'external_event:wh', untrusted: true }),
+    });
+    const s2 = setup({ approvals: [untrusted2] });
+    s2.press('ctrl+p', 'y'); await settle(s2.ctx);
+    expect(s2.calls('decideWith')[0].args).toEqual([untrusted2.id, true, undefined]);
+  });
+
+  it('blocks bulk-allow on untrusted and mixed origins, while deny-all uses bulkDeny across origins', async () => {
+    const origA = ap({ provenance: prov({ originKey: 'user', untrusted: false }) });
+    const origB = ap({ provenance: prov({ originKind: 'routine', originKey: 'routine:r1', untrusted: false }) });
+    const untrusted = ap({ provenance: prov({ originKind: 'agent_message', originKey: 'agent_message:id-bo', untrusted: true }) });
+    const s = setup({ approvals: [origA, origB, untrusted] });
+
+    // B refuses when eligible span >1 origin
+    s.press('ctrl+p', 'B');
+    expect(s.calls('decideBulk')).toHaveLength(0);
+    expect(s.m.toast?.text).toMatch(/2 origins/i);
+
+    // Y on untrusted is blocked
+    s.press('down', 'down', 'Y');
+    expect(s.calls('decideBulk')).toHaveLength(0);
+    expect(s.m.toast?.text).toMatch(/untrusted/i);
+
+    // D denies all across origins via bulkDeny
+    s.press('D', 'y'); await settle(s.ctx);
+    expect(s.calls('bulkDeny')).toHaveLength(1);
+    expect(s.calls('bulkDeny')[0].args).toEqual([{ ids: [origA.id, origB.id, untrusted.id] }]);
+    expect(s.m.approvals).toHaveLength(0);
+  });
+
+  it('falls back to decideBulk when bulkDeny returns 404 on an older server', async () => {
+    const one = ap(), two = ap();
+    const s = setup({
+      approvals: [one, two],
+      responses: { bulkDeny: new ApiError(404, 'not_found', 'Not found') },
+    });
+    s.press('ctrl+p', 'D', 'y'); await settle(s.ctx);
+    expect(s.calls('bulkDeny')).toHaveLength(1);
+    expect(s.calls('decideBulk')).toHaveLength(1);
+    expect(s.calls('decideBulk')[0].args).toEqual([[one.id, two.id], false]);
+    expect(s.m.toast?.text).toMatch(/Denied 2/);
+  });
+
+  it('handles 410 expired the same as 404 in sendOne, decideBulk, and bulkDeny', async () => {
+    const s1 = setup({ approvals: [ap()], responses: { decideWith: new ApiError(410, 'expired', 'expired') } });
+    s1.press('ctrl+p', 'y'); await settle(s1.ctx);
+    expect(s1.m.toast?.kind).toBe('info');
+    expect(s1.m.toast?.text).toMatch(/already answered, expired or interrupted/);
+
+    const s2 = setup({ approvals: [ap(), ap()], responses: { decideBulk: new ApiError(410, 'expired', 'expired'), approvals: [] } });
+    s2.press('ctrl+p', 'B', 'y'); await settle(s2.ctx);
+    expect(s2.m.toast?.kind).toBe('info');
+    expect(s2.m.toast?.text).toMatch(/already answered, expired or interrupted/);
+
+    const s3 = setup({ approvals: [ap(), ap()], responses: { bulkDeny: new ApiError(410, 'expired', 'expired'), approvals: [] } });
+    s3.press('ctrl+p', 'D', 'y'); await settle(s3.ctx);
+    expect(s3.m.toast?.kind).toBe('info');
+    expect(s3.m.toast?.text).toMatch(/already answered, expired or interrupted/);
+  });
+
+  it('renders provenance with untrusted flag in approvals overlay', () => {
+    const trusted = ap({ provenance: prov({ originKind: 'user', originKey: 'user', untrusted: false }) });
+    const untrusted = ap({
+      provenance: prov({ originKind: 'agent_message', originKey: 'agent_message:id-bo', untrusted: true, fromAgentName: 'Bo' }),
+    });
+    const s = setup({ approvals: [trusted, untrusted] });
+    s.press('ctrl+p');
+    const scr = s.screen();
+    expect(scr).toContain('origin: user');
+    expect(scr).toContain('[untrusted] bot Bo');
+  });
+
+  it('client bulkDeny and approvalAudit hit the expected Maestro endpoints', async () => {
+    const reqs: { url: string; method: string; body?: string }[] = [];
+    const api = new Api({
+      baseUrl: 'http://127.0.0.1:7777',
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        reqs.push({ url: String(input), method: init?.method ?? 'GET', body: typeof init?.body === 'string' ? init.body : undefined });
+        const payload = String(input).includes('/bulk-deny')
+          ? { ok: true, bulkId: 'blk1', denied: ['a1'], count: 1, skipped: [] }
+          : [{ id: 'aud1', approvalId: 'a1', event: 'denied', agentId: A.id, tool: 'run_shell', createdAt: 1 }];
+        return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } });
+      }) as typeof fetch,
+    });
+    const denyRes = await api.bulkDeny({ originKey: 'agent_message:id-bo', untrustedOnly: true });
+    expect(denyRes.denied).toEqual(['a1']);
+    const auditRes = await api.approvalAudit(25);
+    expect(auditRes).toHaveLength(1);
+    const auditDefault = await api.approvalAudit();
+    expect(auditDefault).toHaveLength(1);
+
+    expect(reqs[0]).toEqual({
+      url: 'http://127.0.0.1:7777/api/approvals/bulk-deny',
+      method: 'POST',
+      body: JSON.stringify({ originKey: 'agent_message:id-bo', untrustedOnly: true }),
+    });
+    expect(reqs[1]).toEqual({
+      url: 'http://127.0.0.1:7777/api/approvals/audit?limit=25',
+      method: 'GET',
+      body: undefined,
+    });
+    expect(reqs[2]).toEqual({
+      url: 'http://127.0.0.1:7777/api/approvals/audit',
+      method: 'GET',
+      body: undefined,
+    });
   });
 });

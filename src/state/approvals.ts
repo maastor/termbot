@@ -116,8 +116,49 @@ export const alwaysAsks = (a: Approval) => !!a.kinds?.length;
 export const KIND_NAMES: Record<string, string> = { message_people: 'messages people', payment: 'payment', push: 'push / deploy', delete_outside: 'deletes outside the workspace', new_domain_login: 'login on a new site', identity: 'changes its soul', secrets: 'reads secrets' };
 export const kindsText = (a: Approval) => (a.kinds ?? []).map((k) => KIND_NAMES[k] ?? k).join(', ');
 
-/** Pending approvals of the same bot and tool as `a` (the digest group "Allow all like this"). */
-export const likeThis = (m: Model, a: Approval): Approval[] => m.approvals.filter((x) => x.agentId === a.agentId && x.tool === a.tool && !alwaysAsks(x));
+/** Origin key for trust and bulk-allow grouping; older servers without provenance default to `'user'`. */
+export const originKeyOf = (a: Approval): string => a.provenance?.originKey || 'user';
+export const isUntrusted = (a: Approval): boolean => Boolean(a.provenance?.untrusted);
+
+/** Short human-readable provenance line for UI display. Empty when provenance is absent (older servers). */
+export function provenanceText(a: Approval): string {
+  const p = a.provenance;
+  if (!p) return '';
+  let who: string;
+  switch (p.originKind) {
+    case 'user':
+      who = p.threadKind && p.threadKind !== 'chat' ? `user (${p.threadKind})` : 'user';
+      break;
+    case 'routine':
+      who = 'routine';
+      break;
+    case 'agent_message':
+      who = p.fromAgentName ? `bot ${p.fromAgentName}` : p.fromAgentId ? `bot ${p.fromAgentId}` : 'agent message';
+      break;
+    case 'agent_reply':
+      who = p.fromAgentName ? `reply from ${p.fromAgentName}` : p.fromAgentId ? `reply from ${p.fromAgentId}` : 'agent reply';
+      break;
+    case 'external_event':
+      who = p.fromAgentName ? `external: ${p.fromAgentName}` : 'external event';
+      break;
+    case 'internal_event':
+      who = p.fromAgentName ? `internal: ${p.fromAgentName}` : 'internal event';
+      break;
+    default:
+      who = p.originKind.replace(/_/g, ' ');
+      break;
+  }
+  const hop = p.hop !== undefined && p.hop > 0 ? ` hop ${p.hop}` : '';
+  return p.untrusted ? `[untrusted] ${who}${hop}` : `origin: ${who}${hop}`;
+}
+
+/** Pending approvals of the same bot, tool, and origin as `a` (excludes untrusted and always-ask). */
+export const likeThis = (m: Model, a: Approval): Approval[] => {
+  const origin = originKeyOf(a);
+  return m.approvals.filter((x) =>
+    x.agentId === a.agentId && x.tool === a.tool && originKeyOf(x) === origin && !isUntrusted(x) && !alwaysAsks(x),
+  );
+};
 
 export type Remember = 'agent' | 'global';
 
@@ -157,6 +198,10 @@ function confirmScope(m: Model, group: Approval[], title: string, body: string, 
 export function decideApproval(m: Model, a: Approval, approved: boolean, ctx: Ctx, remember?: Remember) {
   if (!ready(m, [a])) return;
   if (remember && !m.features.approvalPolicy) { toast(m, 'This server can\'t remember decisions. Update Maestro.', 'info'); return; }
+  if (remember && approved && isUntrusted(a)) {
+    toast(m, 'Untrusted requests cannot be remembered as Always allow. Allow once or deny instead.', 'info');
+    return;
+  }
   if (remember && approved && alwaysAsks(a)) { toast(m, `"${kindsText(a)}" always asks. Allow it once, or change it in Settings → Approvals on the web.`, 'info'); return; }
   if (remember) {
     const who = remember === 'global' ? 'every bot' : `${agentById(m, a.agentId)?.name ?? 'this bot'} (${a.agentId})`;
@@ -172,7 +217,7 @@ function sendOne(m: Model, a: Approval, approved: boolean, ctx: Ctx, remember?: 
   const call = m.features.approvalPolicy ? ctx.api.decideWith(a.id, approved, remember) : ctx.api.decide(a.id, approved);
   const what = remember ? (approved ? `Allowed${remember === 'agent' ? ` for ${agentById(m, a.agentId)?.name ?? 'this bot'}` : ' for every bot'} from now on` : 'Denied for good') : approved ? 'Approved' : 'Denied';
   run(ctx, call, (m) => toast(m, `${what}.`, approved ? 'ok' : 'info'), (m, e) => {
-    if (e instanceof ApiError && e.status === 404) toast(m, 'That approval was already answered, expired or interrupted.', 'info');
+    if (e instanceof ApiError && (e.status === 404 || e.status === 410)) toast(m, 'That approval was already answered, expired or interrupted.', 'info');
     else {
       toast(m, e instanceof ApiError && e.status === 400 ? errText(e) : `Couldn't send the decision: ${errText(e)}`, 'error');
       loadApprovals(m, ctx);
@@ -180,7 +225,22 @@ function sendOne(m: Model, a: Approval, approved: boolean, ctx: Ctx, remember?: 
   });
 }
 
-function decideGroup(m: Model, group: Approval[], approved: boolean, scope: string, ctx: Ctx) {
+function sendBulk(m: Model, group: Approval[], approved: boolean, ctx: Ctx) {
+  const ids = group.map((x) => x.id);
+  run(ctx, ctx.api.decideBulk(ids, approved), (m, r) => {
+    toast(m, `${approved ? 'Approved' : 'Denied'} ${r?.resolved?.length ?? ids.length}.`, approved ? 'ok' : 'info');
+    if (r?.resolved && r.resolved.length !== ids.length) loadApprovals(m, ctx);
+  }, (m, e) => {
+    if (e instanceof ApiError && (e.status === 404 || e.status === 410)) {
+      toast(m, 'Those approvals were already answered, expired or interrupted.', 'info');
+    } else {
+      toast(m, e instanceof ApiError && e.status === 400 ? errText(e) : `Couldn't send the decisions: ${errText(e)}`, 'error');
+    }
+    loadApprovals(m, ctx);
+  });
+}
+
+function decideGroup(m: Model, group: Approval[], approved: boolean, scope: string, ctx: Ctx, useBulkDeny = false) {
   const ids = group.map((x) => x.id);
   const count = `${ids.length} request${ids.length === 1 ? '' : 's'}`;
   const title = `${approved ? 'Allow' : 'Deny'} ${count}?`;
@@ -190,28 +250,70 @@ function decideGroup(m: Model, group: Approval[], approved: boolean, scope: stri
       return;
     }
     consume(m, ids);
-    run(ctx, ctx.api.decideBulk(ids, approved), (m, r) => {
-      toast(m, `${approved ? 'Approved' : 'Denied'} ${r?.resolved?.length ?? ids.length}.`, approved ? 'ok' : 'info');
-      if (r?.resolved && r.resolved.length !== ids.length) loadApprovals(m, ctx);
-    }, (m, e) => {
-      toast(m, `Couldn't send the decisions: ${errText(e)}`, 'error');
-      loadApprovals(m, ctx);
-    });
+    if (useBulkDeny && !approved) {
+      run(ctx, ctx.api.bulkDeny({ ids }), (m, r) => {
+        const deniedCount = r?.denied?.length ?? r?.count ?? ids.length;
+        toast(m, `Denied ${deniedCount}.`, 'info');
+        if (r?.denied && r.denied.length !== ids.length) loadApprovals(m, ctx);
+      }, (m, e) => {
+        if (e instanceof ApiError && (e.status === 404 || e.status === 405)) {
+          sendBulk(m, group, false, ctx);
+          return;
+        }
+        if (e instanceof ApiError && e.status === 410) {
+          toast(m, 'Those approvals were already answered, expired or interrupted.', 'info');
+        } else {
+          toast(m, e instanceof ApiError && e.status === 400 ? errText(e) : `Couldn't send the decisions: ${errText(e)}`, 'error');
+        }
+        loadApprovals(m, ctx);
+      });
+      return;
+    }
+    sendBulk(m, group, approved, ctx);
   });
 }
 
 /** "Allow all like this" / "Deny all like this": one bulk call for the group. */
 export function decideLike(m: Model, a: Approval, approved: boolean, ctx: Ctx) {
+  if (approved && isUntrusted(a)) {
+    toast(m, 'Untrusted requests cannot be bulk-allowed. Allow them one at a time.', 'info');
+    return;
+  }
   if (approved && alwaysAsks(a)) return toast(m, `"${kindsText(a)}" always asks one at a time.`);
   const group = approved ? likeThis(m, a) : m.approvals.filter((x) => x.agentId === a.agentId && x.tool === a.tool);
   if (!group.length) { toast(m, alwaysAsks(a) ? `"${kindsText(a)}" always asks one at a time.` : 'Nothing like that is pending.', 'info'); return; }
-  decideGroup(m, group, approved, `${agentById(m, a.agentId)?.name ?? a.agentId} · ${a.tool}, all chats and targets`, ctx);
+  const originSuffix = approved ? ` · origin ${originKeyOf(a)}` : '';
+  decideGroup(m, group, approved, `${agentById(m, a.agentId)?.name ?? a.agentId} · ${a.tool}${originSuffix}, all chats and targets`, ctx);
 }
 
-/** B / D in the approvals list: every pending approval at once (always-ask kinds are never bulk-allowed). */
+/** B / D in the approvals list: every pending approval at once (always-ask and untrusted are never bulk-allowed). */
 export function decideAll(m: Model, approved: boolean, ctx: Ctx) {
-  const group = approved ? m.approvals.filter((x) => !alwaysAsks(x)) : [...m.approvals];
-  if (!group.length) { toast(m, approved ? 'Everything pending always asks. Allow those one at a time.' : 'Nothing is pending.', 'info'); return; }
+  const group = approved ? m.approvals.filter((x) => !alwaysAsks(x) && !isUntrusted(x)) : [...m.approvals];
+  if (!group.length) {
+    const hasUntrusted = approved && m.approvals.some(isUntrusted);
+    toast(
+      m,
+      approved
+        ? (hasUntrusted ? 'Everything pending is untrusted or always-ask. Allow those one at a time.' : 'Everything pending always asks. Allow those one at a time.')
+        : 'Nothing is pending.',
+      'info',
+    );
+    return;
+  }
+  if (approved) {
+    const origins = new Set(group.map(originKeyOf));
+    if (origins.size > 1) {
+      toast(m, `Pending requests span ${origins.size} origins. Allow each origin group separately (Y on a request).`, 'info');
+      return;
+    }
+  }
   const skipped = m.approvals.length - group.length;
-  decideGroup(m, group, approved, `all bots and tools${skipped ? ` (${skipped} always-ask excluded)` : ''}`, ctx);
+  decideGroup(
+    m,
+    group,
+    approved,
+    `all bots and tools${skipped ? ` (${skipped} excluded)` : ''}`,
+    ctx,
+    !approved,
+  );
 }

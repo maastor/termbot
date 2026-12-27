@@ -78,11 +78,77 @@ export interface IdentityView {
   approval?: IdentityEditApproval;
 }
 export interface Template { id: string; name: string; title: string; description: string; avatar: string; color?: string; summary?: string; skills?: unknown[]; routines?: number }
+export type ApprovalOriginKind = 'user' | 'routine' | 'agent_message' | 'agent_reply' | 'external_event' | 'internal_event' | (string & {});
+export type ApprovalThreadKind = 'chat' | 'task' | 'routine' | 'room' | (string & {});
+export interface ApprovalProvenance {
+  originKind: ApprovalOriginKind;
+  originKey: string;
+  untrusted: boolean;
+  threadKind?: ApprovalThreadKind;
+  fromAgentId?: string;
+  fromAgentName?: string;
+  agentMessageId?: string;
+  chainId?: string;
+  hop?: number;
+  path?: string[];
+  policySource?: string;
+}
+export interface BulkDenyFilter {
+  ids?: string[];
+  agentId?: string;
+  threadId?: string;
+  tool?: string;
+  originKind?: ApprovalOriginKind;
+  originKey?: string;
+  fromAgentId?: string;
+  untrustedOnly?: boolean;
+  reason?: string;
+}
+export interface BulkDenyResult {
+  ok?: boolean;
+  bulkId?: string;
+  denied: string[];
+  count?: number;
+  skipped?: string[];
+}
+export type ApprovalAuditEvent =
+  | 'requested'
+  | 'approved'
+  | 'denied'
+  | 'expired'
+  | 'interrupted'
+  | 'remember_rejected'
+  | 'bulk_rejected'
+  | (string & {});
+export interface ApprovalAuditEntry {
+  id: string;
+  approvalId: string;
+  event: ApprovalAuditEvent;
+  agentId: string;
+  threadId?: string;
+  tool: string;
+  target?: string;
+  risk?: string;
+  originKind?: ApprovalOriginKind;
+  originKey?: string;
+  untrusted?: boolean;
+  fromAgentId?: string;
+  chainId?: string;
+  status?: string;
+  decisionSource?: string;
+  reason?: string;
+  ruleId?: string;
+  bulkId?: string;
+  provenance?: ApprovalProvenance;
+  createdAt: number;
+}
 export interface Approval {
   id: string; agentId: string; threadId: string; taskId?: string | null; routineRunId?: string | null;
   taskNumber?: number; taskTitle?: string; parentThreadId?: string; chatId?: string; chatTitle?: string;
   tool: string; args: Record<string, unknown>; reason: string; createdAt: number; expiresAt: number;
   via?: { kind: 'agent_message' | 'agent_reply' | 'external_event' | 'internal_event' | 'event' | (string & {}); fromAgentId?: string; fromAgentName?: string; agentMessageId?: string; eventType?: string; source?: string };
+  /** Structured origin and thread provenance (newer servers). */
+  provenance?: ApprovalProvenance;
   /** From the policy engine (newer servers): risk class, always-ask kinds, what "Always allow" would match. */
   risk?: string; kinds?: string[]; target?: string; rememberTool?: string;
 }
