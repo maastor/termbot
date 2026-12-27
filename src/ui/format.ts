@@ -83,11 +83,76 @@ export function bytes(n: number): string {
 export const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 export const SPINNER_ASCII = ['|', '/', '-', '\\'];
 
+function parseQuotedJson(raw: string): Record<string, any> | null {
+  const s = raw.trim();
+  const candidates = [s];
+  if ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith('"') && s.endsWith('"'))) {
+    const inner = s.slice(1, -1);
+    candidates.push(inner, inner.replace(/\\"/g, '"').replace(/\\'/g, "'"));
+  }
+  for (const c of candidates) {
+    try {
+      const parsed = JSON.parse(c);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch { /* try next */ }
+  }
+  return null;
+}
+
+function flagValue(rest: string, names: string[]): string {
+  for (const n of names) {
+    const re = new RegExp(`(?:^|\\s)${n}(?:=|\\s+)(?:"([^"]*)"|'([^']*)'|(\\S+))`);
+    const m = rest.match(re);
+    if (m) return (m[1] ?? m[2] ?? m[3] ?? '').trim();
+  }
+  return '';
+}
+
+function formatSendToAgent(rest: string): string | null {
+  const obj = parseQuotedJson(rest);
+  const target = obj
+    ? String(obj.target_id ?? obj.target ?? obj.agent ?? obj.to ?? obj.agentId ?? '').trim()
+    : flagValue(rest, ['--target_id', '--target', '-t']);
+  const message = obj
+    ? String(obj.message ?? obj.content ?? '').trim()
+    : flagValue(rest, ['--message', '-m']);
+  if (!target && !message) return null;
+  const body = message ? `: ${message}` : '';
+  return `✉ ${target || 'agent'}${body}`.slice(0, 200);
+}
+
+/** Readable summary for Maestro's maestro-tools.mjs helper invoked through a CLI shell tool. */
+export function summarizeMaestroTools(cmd: string): string | null {
+  const m = cmd.match(/maestro-tools\.mjs["']?\s+(\S+)(?:\s+([\s\S]*))?$/);
+  if (!m) return null;
+  const sub = m[1];
+  const rest = (m[2] ?? '').trim();
+  if (sub === 'list_agents') return '☰ list_agents';
+  if (sub === 'list' || sub === 'tools') return 'maestro-tools list';
+  if (sub === 'send_to_agent') return formatSendToAgent(rest) ?? '✉ send_to_agent';
+  if (sub === 'call') {
+    const cm = rest.match(/^(\S+)(?:\s+([\s\S]*))?$/);
+    if (!cm) return null;
+    const tool = cm[1];
+    const toolRest = (cm[2] ?? '').trim();
+    if (tool === 'list_agents') return '☰ list_agents';
+    if (tool === 'send_to_agent') return formatSendToAgent(toolRest) ?? '✉ send_to_agent';
+    const obj = toolRest ? parseQuotedJson(toolRest) : null;
+    const subSum = obj ? toolSummary(tool, obj) : '';
+    return subSum ? `${tool}: ${subSum}`.slice(0, 200) : tool;
+  }
+  return null;
+}
+
 /** One-line summary of a tool call's arguments (mirrors the web UI). */
 export function toolSummary(name: string, args: any): string {
   const a = args && typeof args === 'object' ? args : {};
   switch (name) {
-    case 'shell': return `$ ${a.command ?? ''}`;
+    case 'shell':
+    case 'run_command': {
+      const cmd = String(a.command ?? a.CommandLine ?? a.cmd ?? '');
+      return summarizeMaestroTools(cmd) ?? `$ ${cmd}`;
+    }
     case 'read_file': case 'write_file': case 'list_files': return a.path ?? '.';
     case 'web_search': case 'recall': return a.query ?? '';
     case 'web_fetch': return a.url ?? '';

@@ -149,6 +149,13 @@ for (const t of targets) {
       fs.chmodSync(shim, 0o755);
     }
     for (const d of ['dist/web', 'skills']) if (fs.existsSync(path.join(serverDir, d))) fs.cpSync(path.join(serverDir, d), path.join(sdir, d), { recursive: true });
+    for (const sc of ['maestro-mcp.mjs', 'grokbot-mcp.mjs', 'maestro-tools.mjs']) {
+      const src = path.join(serverDir, 'scripts', sc);
+      if (fs.existsSync(src)) {
+        fs.mkdirSync(path.join(sdir, 'scripts'), { recursive: true });
+        fs.copyFileSync(src, path.join(sdir, 'scripts', sc));
+      }
+    }
     for (const { file, bytes } of templates) {
       const dest = path.join(sdir, 'templates', file);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
