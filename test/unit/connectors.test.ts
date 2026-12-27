@@ -5,7 +5,10 @@ import { adminOverlay } from '../../src/state/admin.js';
 import { commands } from '../../src/state/commands.js';
 import { termbotSlashCommands } from '../../src/state/composer.js';
 import {
+  WRITE_APPROVAL_NOTE,
   buildPresetServerPayload,
+  connectionStatus,
+  redactSecret,
   formatConnectorDetail,
   formatConnectorRow,
   nextPresetServerName,
@@ -22,7 +25,7 @@ const githubPreset: ConnectorPreset = {
   id: 'github',
   name: 'GitHub',
   defaultServerName: 'github',
-  description: 'Search repositories, inspect issues and pull requests, read files, and create updates.',
+  description: 'Search repositories, inspect issues and pull requests, read files, and create updates via the GitHub MCP server.',
   transport: 'stdio',
   command: 'npx',
   args: ['-y', '@modelcontextprotocol/server-github'],
@@ -30,7 +33,7 @@ const githubPreset: ConnectorPreset = {
   requiredEnvKeys: ['GITHUB_PERSONAL_ACCESS_TOKEN'],
   scopes: ['repo', 'read:org'],
   risk: 'read-write',
-  riskSummary: 'Can read and modify repositories, issues, and pull requests allowed by your token.',
+  riskSummary: 'Can read and modify repositories, issues, and pull requests allowed by your token. Calls ask for approval by default.',
   defaultPolicy: 'ask',
   docsUrl: 'https://github.com/modelcontextprotocol/servers',
   scopeNote: 'Use a fine-grained token scoped to specific repos when adding this preset for a single bot.',
@@ -460,5 +463,107 @@ describe('connectors overlay, slash commands & install flows', () => {
     openConnectors(m, ctx500);
     await settle(ctx500);
     expect(view(m).toText()).toContain('Catalog DB offline');
+  });
+});
+
+describe('GitHub connector slice 1 (catalog entry, connect, status, redaction)', () => {
+  const TOKEN = 'ghp_SuperSecretToken1234567890';
+  const type = (m: ReturnType<typeof onlineModel>, ctx: ReturnType<typeof fakeCtx>, text: string) => {
+    for (const ch of text) update(m, { type: 'key', key: printable(ch) }, ctx);
+  };
+
+  it('matches the Maestro github preset (id, label, scopes, env key, policy)', () => {
+    expect(githubPreset).toMatchObject({
+      id: 'github',
+      name: 'GitHub',
+      scopes: ['repo', 'read:org'],
+      requiredEnvKeys: ['GITHUB_PERSONAL_ACCESS_TOKEN'],
+      defaultPolicy: 'ask',
+      risk: 'read-write',
+    });
+    const row = formatConnectorRow(githubPreset);
+    expect(row.id).toBe('github');
+    expect(row.label).toBe('GitHub');
+    const detail = formatConnectorDetail(githubPreset, { status: 'needs token (disabled)' });
+    expect(detail).toContain('repo, read:org');
+    expect(detail).toContain(WRITE_APPROVAL_NOTE);
+    expect(detail).toContain('Status:          needs token (disabled)');
+    expect(detail).not.toContain(TOKEN);
+  });
+
+  it('derives connection status from installed servers', () => {
+    expect(connectionStatus(githubPreset, [])).toBeUndefined();
+    expect(connectionStatus(githubPreset, [makeServer('github')])).toBe('needs token (disabled)');
+    expect(connectionStatus(githubPreset, [{ ...makeServer('github'), enabled: true, status: { state: 'ready' } }])).toBe('connected');
+    expect(formatConnectorRow(githubPreset, { installedCount: 1, status: 'connected' }).detail).toContain('connected');
+  });
+
+  it('redactSecret strips the token wherever it appears', () => {
+    expect(redactSecret(`bad ${TOKEN} and ${TOKEN}`, TOKEN)).toBe('bad [redacted] and [redacted]');
+    expect(redactSecret('nothing', '')).toBe('nothing');
+  });
+
+  it('connect prompts a masked token, patches write-only env, and never echoes it', async () => {
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctx = fakeCtx(() => m, {
+      connectorCatalog: { presets: [githubPreset] },
+      mcpServers: [makeServer('github')],
+      patchMcp: () => ({ id: 'srv-github' }),
+    });
+    openConnectors(m, ctx);
+    await settle(ctx);
+    expect(view(m).toText()).toContain('c connect');
+    update(m, { type: 'key', key: printable('c') }, ctx);
+    type(m, ctx, TOKEN);
+    const screen = view(m).toText();
+    expect(screen).toContain('GITHUB_PERSONAL_ACCESS_TOKEN');
+    expect(screen).toContain('approval');
+    expect(screen).not.toContain(TOKEN);
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+    const patch = ctx.calls.find((c) => c.name === 'patchMcp');
+    expect(patch?.args[0]).toBe('srv-github');
+    expect(patch?.args[1]).toEqual({ env: [{ name: 'GITHUB_PERSONAL_ACCESS_TOKEN', value: TOKEN, secret: true }], enabled: true });
+    const everything = JSON.stringify({ toasts: m.toast, screen: view(m).toText(), copied: ctx.copied });
+    expect(everything).not.toContain(TOKEN);
+  });
+
+  it('redacts the token when the server echoes it in an error', async () => {
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctx = fakeCtx(() => m, {
+      connectorCatalog: { presets: [githubPreset] },
+      mcpServers: [makeServer('github')],
+      patchMcp: () => new ApiError(400, "validation", `invalid token ${TOKEN}`),
+    });
+    openConnectors(m, ctx);
+    await settle(ctx);
+    update(m, { type: 'key', key: printable('c') }, ctx);
+    type(m, ctx, TOKEN);
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+    const out = view(m).toText();
+    expect(out).toContain('[redacted]');
+    expect(out).not.toContain(TOKEN);
+    expect(JSON.stringify(m.toast)).not.toContain(TOKEN);
+  });
+
+  it('install confirm carries the write-approval note; connect on old server (404) toasts gracefully', async () => {
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctx = fakeCtx(() => m, { connectorCatalog: { presets: [githubPreset] } });
+    openConnectors(m, ctx);
+    await settle(ctx);
+    update(m, { type: 'key', key: printable('i') }, ctx);
+    expect(view(m).toText()).toContain('approval');
+    update(m, { type: 'key', key: key('escape') }, ctx);
+
+    const old = fakeCtx(() => m);
+    const base = old.api;
+    old.api = new Proxy(base, { get: (t, prop) => (prop === 'connectorCatalog' ? () => Promise.resolve(null) : (t as any)[prop]) });
+    update(m, { type: 'key', key: key('escape') }, old);
+    openConnectors(m, old);
+    await settle(old);
+    update(m, { type: 'key', key: printable('c') }, old);
+    expect(view(m).toText()).toContain('not available on this Maestro server');
+    expect(old.calls.some((c) => c.name === 'patchMcp' || c.name === 'createMcp')).toBe(false);
   });
 });
