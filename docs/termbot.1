@@ -434,6 +434,10 @@ Install folder for the shared client/server executable and assets
 .B TERMBOT_SERVER_PORT
 Port for the bundled server (default: first free of 7777\(en7787).
 .TP
+.B TERMBOT_DISCOVERY_PORTS
+Comma-separated ports on 127.0.0.1 to scan for a running server
+(default: 7777\(en7787). Set to \fBnone\fR or empty to disable discovery.
+.TP
 .B CLI_IDLE_TIMEOUT_SEC
 Bundled server: idle seconds before a coding\-agent CLI run is stopped
 (default 900; CPU activity counts as a heartbeat).

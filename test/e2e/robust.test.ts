@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { KEYS, Pty } from '../harness/pty.js';
-import { TestServer, freePort, reserveDiscoveryPorts, serverAvailable } from '../harness/server.js';
+import { TestServer, freePort, reserveEphemeralPort, serverAvailable } from '../harness/server.js';
 import { home, launch, sleep } from './env.js';
 
 const run = serverAvailable() ? describe : describe.skip;
@@ -33,11 +33,11 @@ run('e2e: connection', () => {
   });
 
   it('first run with no config: discovery finds nothing and shows diagnostics; q quits cleanly', async () => {
-    const releasePorts = await reserveDiscoveryPorts();
+    const blocked = await reserveEphemeralPort();
     const h = home();
-    const p = new Pty({ env: { TERMBOT_HOME: h, TERMBOT_ROOT: path.join(h, 'no-install') } });
+    const p = new Pty({ env: { TERMBOT_HOME: h, TERMBOT_ROOT: path.join(h, 'no-install'), TERMBOT_DISCOVERY_PORTS: String(blocked.port) } });
     try {
-      const s = await p.waitFor('No server found on 127.0.0.1:7777–7787', 15_000);
+      const s = await p.waitFor(`No server found on 127.0.0.1:${blocked.port}`, 15_000);
       expect(s).toContain('Welcome to termBot');
       expect(s).toContain("Can't reach Maestro");
       expect(s).toContain('Diagnostics: termbot doctor');
@@ -48,7 +48,7 @@ run('e2e: connection', () => {
       expect(await Promise.race([p.exited, sleep(4000).then(() => -1)])).toBe(1);
       restored(p);
     } finally {
-      releasePorts();
+      blocked.close();
       await p.kill();
       fs.rmSync(h, { recursive: true, force: true });
     }

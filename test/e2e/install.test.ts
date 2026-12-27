@@ -29,7 +29,7 @@ describe('install: npm pack + global install', () => {
     expect(list.some((f) => f.startsWith('package/test/') || f.startsWith('package/src/') || f.includes('.tmp/'))).toBe(false);
   });
 
-  const env = () => ({ ...process.env, TERMBOT_HOME: fs.mkdtempSync(path.join(dir, 'home-')), TERMBOT_NO_UPDATE_CHECK: '1' });
+  const env = () => ({ ...process.env, TERMBOT_HOME: fs.mkdtempSync(path.join(dir, 'home-')), TERMBOT_NO_UPDATE_CHECK: '1', TERMBOT_DISCOVERY_PORTS: 'none' });
   it('--help and --version', () => {
     const v = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
     const help = spawnSync(bin, ['--help'], { encoding: 'utf8', env: env() });

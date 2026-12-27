@@ -6,9 +6,9 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { KEYS, Pty, ROOT, sleep } from '../harness/pty.js';
-import { SERVER_DIR, freePort, noHostClis, reserveDiscoveryPorts, serverAvailable } from '../harness/server.js';
+import { SERVER_DIR, freePort, noHostClis, serverAvailable } from '../harness/server.js';
 
 const BIN = path.join(ROOT, 'bin', 'termbot.js');
 const tmps: string[] = [];
@@ -25,7 +25,7 @@ function fakeCli(): string {
 function envFor(root: string, home: string, extra: Record<string, string | undefined> = {}) {
   const env: Record<string, string | undefined> = {
     ...process.env, HOME: home, ...noHostClis(home), TERMBOT_ROOT: root, TERMBOT_HOME: home,
-    TERMBOT_BUNDLED_SERVER: SERVER_DIR, TERMBOT_NO_UPDATE_CHECK: '1', ...extra,
+    TERMBOT_BUNDLED_SERVER: SERVER_DIR, TERMBOT_NO_UPDATE_CHECK: '1', TERMBOT_DISCOVERY_PORTS: 'none', ...extra,
   };
   for (const k of Object.keys(env)) if (/_API_KEY$|^LLM_/.test(k) || k === 'XAI_MODEL' || k === 'OPENAI_BASE_URL') delete env[k];
   for (const [k, v] of Object.entries(extra)) if (v === undefined) delete env[k];
@@ -87,8 +87,6 @@ suite('termbot server start|stop|status|logs', () => {
 });
 
 suite('first run: auto-start and provider onboarding', () => {
-  beforeAll(reserveDiscoveryPorts);
-
   it('no server → "Starting Maestro…" → connects → picks a CLI with the arrow keys → keeps the server for next time', async (t) => {
     const root = tmp('termbot-root-'); roots.push(root);
     const home = tmp('termbot-home-');

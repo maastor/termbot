@@ -6,7 +6,7 @@ import path from 'node:path';
 import { Api, ApiError } from './api/client.js';
 import { EventStream } from './api/events.js';
 import { saveConfig, type Config } from './config.js';
-import { DEFAULT_URL, discover } from './discover.js';
+import { DEFAULT_URL, discover, discoveryPorts, formatDiscoveryPorts } from './discover.js';
 import { LocalStore } from './localstate.js';
 import type { Logger } from './log.js';
 import { activeThread, selectedChatId, type Model } from './state/model.js';
@@ -311,8 +311,14 @@ export async function runApp(o: AppOpts): Promise<number> {
           return scheduleHealth(new ApiError(0, 'offline', `Couldn't start the bundled server: ${(e as Error).message}`));
         }
       }
-      m.conn = { ...m.conn, url: DEFAULT_URL };
-      return scheduleHealth(new ApiError(0, 'offline', `No server found on 127.0.0.1:7777–7787.`));
+      const ports = discoveryPorts();
+      const formatted = formatDiscoveryPorts(ports);
+      m.conn = { ...m.conn, url: ports.length ? `http://127.0.0.1:${ports[0]}` : '' };
+      return scheduleHealth(new ApiError(
+        0,
+        'offline',
+        formatted ? `No server found on 127.0.0.1:${formatted}.` : 'No server found (discovery disabled via TERMBOT_DISCOVERY_PORTS).',
+      ));
     }
     const h = await owner.api.health();
     if (stopped || owner !== ctx) return;
