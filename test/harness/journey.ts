@@ -159,7 +159,7 @@ export async function pairedJourney(drive: (journey: Journey) => Promise<void>) 
     await start();
     const agents = await srv.api('GET', '/api/agents');
     assert.equal(agents.length, 1);
-    assert.equal(agents[0].name, 'Grok');
+    assert.equal(agents[0].name, 'Chief');
     const grok: string = agents[0].id;
     assert.deepEqual(await srv.api('GET', `/api/agents/${grok}/messages`), []);
     action('Seed Nova via POST /api/agents on the fresh mock server');
@@ -181,7 +181,7 @@ export async function pairedJourney(drive: (journey: Journey) => Promise<void>) 
     save('doctor.json', { cmd, terminal: pty.proc.pid, url: srv.url, grok, nova, chrome, provider: 'mock', source });
     await web.goto(srv.url);
     assert.equal(new URL(web.url()).origin, srv.url);
-    const composer = web.getByRole('combobox', { name: 'Message Grok', exact: true });
+    const composer = web.getByRole('combobox', { name: 'Message Chief', exact: true });
     await composer.waitFor();
     const settings = web.getByRole('dialog', { name: 'Settings' });
     if (await settings.isVisible()) await settings.getByRole('button', { name: 'Close dialog' }).click();
@@ -189,7 +189,7 @@ export async function pairedJourney(drive: (journey: Journey) => Promise<void>) 
     await pty.waitFor('Nova');
     await pty.waitFor('enter open · / filter');
     await pty.keys(KEYS.enter);
-    await pty.waitFor('Message Grok');
+    await pty.waitFor('Message Chief');
     await capture('before');
     async function restart() {
       action('Stop owned Maestro; leave both clients open and wait for the PTY to disconnect');
