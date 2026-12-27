@@ -6,6 +6,7 @@ project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **Timeout caps parity**: documented the Maestro server's `CLI_IDLE_TIMEOUT_SEC` (900, CPU heartbeat), `CLI_MAX_RUN_SEC` (3600 hard), `AGENT_MESSAGE_MAX_MINUTES` (60 quiet) and `AGENT_MESSAGE_HARD_MAX_MINUTES` (240 hard) in README and `termbot(1)`. termBot already forwards its environment to the bundled server; no code change.
 - **MT-175 parity**: `run_command` tool cards invoking `maestro-tools.mjs` display readable summaries (`✉ target: ...` for `send_to_agent`, `☰ list_agents` for `list_agents`). Multicall builds copy `scripts/maestro-mcp.mjs`, `scripts/grokbot-mcp.mjs`, and `scripts/maestro-tools.mjs` into `server/scripts/` when present.
 
 ### Fixed
