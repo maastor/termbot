@@ -136,6 +136,28 @@ describe('MT-48 slice1: Failover settings display & edit', () => {
     expect(rowText(m, ':failover')).toContain('off');
     expect(m.toast?.text).toContain('Failover turned off.');
   });
+
+  it('documents CLI provider ids and zero-activity CLI primary rule in the :failover form hint and placeholder', async () => {
+    const { m, ctx, press } = setupSettings();
+    act(m, 'view-settings', ctx);
+    await settle(ctx);
+    selectRow(m, ':failover');
+
+    press('enter');
+    const top = m.overlays.at(-1);
+    expect(top?.kind).toBe('form');
+    if (top?.kind === 'form') {
+      const providerField = top.fields[0];
+      expect(providerField.key).toBe('failoverProvider');
+      expect(providerField.placeholder).toContain('claude-code');
+      expect(providerField.hint).toMatch(/CLI provider id/i);
+      expect(providerField.hint).toMatch(/CLI primary only fails over before any output\/tool activity/i);
+    }
+
+    const rendered = view(m).toText().replace(/[│]/g, ' ').replace(/\s+/g, ' ');
+    expect(rendered).toContain('claude-code');
+    expect(rendered).toContain('CLI primary only fails over before any output/tool activity.');
+  });
 });
 
 describe('MT-48 slice1: Failover notice rendering', () => {
