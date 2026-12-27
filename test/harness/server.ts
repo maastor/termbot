@@ -22,22 +22,36 @@ export function noHostClis(home: string) {
 }
 
 // Auto-start must never discover or configure an unrelated local Maestro.
-export async function reserveDiscoveryPorts() {
+export async function reserveDiscoveryPorts(ports?: readonly number[]) {
+  const targetPorts = ports ?? Array.from({ length: 11 }, (_, i) => 7777 + i);
   const listeners: net.Server[] = [];
   const close = () => { for (const server of listeners) server.close(); };
   try {
-    for (let port = 7777; port <= 7787; port++) {
+    for (const port of targetPorts) {
       const server = net.createServer(socket => socket.destroy());
-      await new Promise<void>((resolve, reject) => {
-        server.once('error', reject).listen(port, '127.0.0.1', resolve);
+      const bound = await new Promise<boolean>((resolve, reject) => {
+        server.once('error', (err: NodeJS.ErrnoException) => {
+          if (err.code === 'EADDRINUSE') resolve(false);
+          else reject(err);
+        }).listen(port, '127.0.0.1', () => resolve(true));
       });
-      listeners.push(server);
+      if (bound) listeners.push(server);
     }
     return close;
   } catch (error) {
     close();
     throw error;
   }
+}
+
+export async function reserveEphemeralPort(): Promise<{ port: number; close: () => void }> {
+  const server = net.createServer(socket => socket.destroy());
+  const port = await new Promise<number>((resolve, reject) => {
+    server.once('error', reject).listen(0, '127.0.0.1', () => {
+      resolve((server.address() as net.AddressInfo).port);
+    });
+  });
+  return { port, close: () => { server.close(); } };
 }
 
 /**

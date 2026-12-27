@@ -10,7 +10,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Api } from '../../src/api/client.js';
 import { KEYS, Pty, ROOT, sleep } from '../harness/pty.js';
-import { SERVER_DIR, freePort, noHostClis, reserveDiscoveryPorts, serverAvailable } from '../harness/server.js';
+import { SERVER_DIR, freePort, noHostClis, serverAvailable } from '../harness/server.js';
 
 const posix = process.platform !== 'win32';
 const pkgVer = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version as string;
@@ -44,7 +44,7 @@ function cleanEnv(home: string, extra: Record<string, string> = {}) {
     TMPDIR: home, XDG_CONFIG_HOME: path.join(home, '.config'), XDG_CACHE_HOME: path.join(home, '.cache'),
     XDG_DATA_HOME: path.join(home, '.local/share'), XDG_STATE_HOME: path.join(home, '.local/state'),
     ...noHostClis(home),
-    TERMBOT_NO_UPDATE_CHECK: '1', MAESTRO_DISABLE_UPDATE_CHECK: '1', MAESTRO_ONBOARDING: 'on', LLM_PROVIDER: 'mock',
+    TERMBOT_NO_UPDATE_CHECK: '1', TERMBOT_DISCOVERY_PORTS: 'none', MAESTRO_DISABLE_UPDATE_CHECK: '1', MAESTRO_ONBOARDING: 'on', LLM_PROVIDER: 'mock',
     DO_NOT_TRACK: '1', npm_config_update_notifier: 'false', npm_config_globalconfig: '/dev/null', ...extra,
   };
   return env;
@@ -73,7 +73,6 @@ async function exercise(home: string, label: string) {
     fetchImpl: (url, init) => fetch(url, { ...init, headers: { ...init?.headers, connection: 'close' } }),
   });
   const cmd = ['/usr/bin/env', '-i', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), bin];
-  const releasePorts = await reserveDiscoveryPorts();
   let p: Pty | undefined;
   try {
     p = new Pty({ cmd });
@@ -116,7 +115,6 @@ async function exercise(home: string, label: string) {
     await p.keys(KEYS.ctrl('c'), KEYS.ctrl('c'));
     expect(await Promise.race([p.exited, sleep(5000)])).toBe(0);
   } finally {
-    releasePorts();
     await p?.kill();
   }
   // the server keeps running for the web UI

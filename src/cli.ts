@@ -7,7 +7,7 @@ import { Api } from './api/client.js';
 import { negotiateCapabilities } from './api/capabilities.js';
 import { runApp } from './app.js';
 import { DEFAULT_CONFIG, loadConfig, saveConfig, type AutoUpdateMode, type Config } from './config.js';
-import { DEFAULT_URL, discover, isMaestroHealth } from './discover.js';
+import { DEFAULT_URL, discover, discoveryPorts, formatDiscoveryPorts, isMaestroHealth } from './discover.js';
 import { Logger } from './log.js';
 import { migrateLegacyDirs, paths } from './paths.js';
 import type { Model } from './state/model.js';
@@ -57,6 +57,7 @@ Environment
   TERMBOT_HOME           keep config, state and log in this one folder
   TERMBOT_ROOT           install folder (default ~/.termbot: server, data, logs)
   TERMBOT_SERVER_PORT    port for the bundled server (default: first free of 7777–7787)
+  TERMBOT_DISCOVERY_PORTS ports to scan for a server (default: 7777–7787; none disables)
   TERMBOT_NO_AUTOSTART=1 same as --no-autostart
   TERMBOT_NO_UPDATE_CHECK=1, CI   disable the update check
   TERMBOT_AUTO_UPDATE    notify (default for installs), apply (binary only), or off (Git default)
@@ -260,7 +261,18 @@ export async function doctor(p: Parsed, out: (s: string) => void = (s) => proces
   let url = p.url;
   if (!url && sp.launch.kind !== 'none') { const st = await serverStatus(env); if (st.running && st.healthy && st.url) url = st.url; }
   if (!url && inst?.noServer) line('warn', 'server', 'no external server configured', 'Pass --server URL to check your Maestro server.');
-  else if (!url) { url = await discover(); if (url) line('ok', 'discover', `found ${url}`); else { line('fail', 'server', `no server on 127.0.0.1:7777–7787`, bundledInstalled(env) ? 'termbot server start (or just run termbot: it starts it)' : 'Start it: cd maestro && npm start (or pass --server URL).'); url = null; } }
+  else if (!url) {
+    url = await discover(undefined, undefined, env);
+    if (url) line('ok', 'discover', `found ${url}`);
+    else {
+      const formatted = formatDiscoveryPorts(discoveryPorts(env));
+      const detail = formatted
+        ? `no server on 127.0.0.1:${formatted}`
+        : 'no server found (discovery disabled via TERMBOT_DISCOVERY_PORTS)';
+      line('fail', 'server', detail, bundledInstalled(env) ? 'termbot server start (or just run termbot: it starts it)' : 'Start it: cd maestro && npm start (or pass --server URL).');
+      url = null;
+    }
+  }
   if (url) {
     const api = new Api({ baseUrl: url });
     try {
