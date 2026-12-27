@@ -59,13 +59,17 @@ export function nextPresetServerName(baseName: string, existingNames: string[]):
   return `${clean.slice(0, 35)}-${Date.now().toString(36).slice(-4)}`;
 }
 
+function needsConnectSecret(preset: ConnectorPreset): boolean {
+  return preset.requiredEnvKeys.length > 0 || preset.auth === 'bearer';
+}
+
 /** Build the POST /api/mcp/servers payload for a catalog preset without any plaintext secret values. */
 export function buildPresetServerPayload(
   preset: ConnectorPreset,
   opts: { agentId?: string | null; existingNames?: string[]; name?: string } = {},
 ): Record<string, unknown> {
   const name = opts.name?.trim() || nextPresetServerName(preset.defaultServerName, opts.existingNames ?? []);
-  const enabled = preset.requiredEnvKeys.length === 0;
+  const enabled = !needsConnectSecret(preset);
   const base = {
     name,
     agentId: opts.agentId || null,
@@ -107,7 +111,7 @@ export function connectionStatus(preset: ConnectorPreset, servers: McpServerView
   const matches = serversForPreset(preset, servers);
   const srv = matches.find((s) => (s.agentId ?? null) === (agentId ?? null)) ?? matches[0];
   if (!srv) return undefined;
-  if (srv.enabled === false) return preset.requiredEnvKeys.length ? 'needs token (disabled)' : 'disabled';
+  if (srv.enabled === false) return needsConnectSecret(preset) ? 'needs token (disabled)' : 'disabled';
   const st = srv.status?.state;
   return st === 'ready' || st === 'connected' ? 'connected' : st ?? 'enabled';
 }
@@ -133,9 +137,11 @@ export function formatConnectorRow(preset: ConnectorPreset, opts: { installedCou
   const tone: AdminRow['tone'] = preset.risk === 'read' ? 'ok' : 'warn';
   const authSummary = preset.auth === 'oauth'
     ? 'oauth'
-    : preset.requiredEnvKeys.length > 0
-      ? `${preset.requiredEnvKeys.length} ${preset.requiredEnvKeys.length === 1 ? 'secret' : 'secrets'}`
-      : preset.auth;
+    : preset.auth === 'bearer'
+      ? 'bearer'
+      : preset.requiredEnvKeys.length > 0
+        ? `${preset.requiredEnvKeys.length} ${preset.requiredEnvKeys.length === 1 ? 'secret' : 'secrets'}`
+        : preset.auth;
   const installedCount = opts.installedCount ?? 0;
   const installedBadge = installedCount > 1
     ? `installed (${installedCount})`
@@ -207,6 +213,18 @@ export function formatConnectorDetail(
       'OAuth sign-in',
       '  Installed enabled. Complete browser sign-in via MCP servers (o sign in) or POST /api/mcp/servers/:id/oauth/start.',
     );
+  }
+
+  if (preset.auth === 'bearer' && preset.requiredEnvKeys.length === 0) {
+    lines.push(
+      '',
+      'Bearer token',
+      '  Installed disabled. Press c to connect with a write-only API key, or edit in MCP servers (e edit) before enabling.',
+    );
+  }
+
+  if (preset.authNote) {
+    lines.push('', 'Auth note', `  ${preset.authNote}`);
   }
 
   const scopeNotes = [preset.scopeNote];
@@ -341,6 +359,11 @@ export function openConnectors(
               `Created disabled with empty secret placeholder slots: ${preset.requiredEnvKeys.join(', ')}.`,
               'No secret values are sent. Fill them via MCP servers (e edit) or Credential vaults before enabling.',
             );
+          } else if (preset.auth === 'bearer') {
+            bodyLines.push(
+              'Created disabled with auth: bearer (no token sent).',
+              'Press c to connect with a write-only API key, or set the bearer token in MCP servers (e edit) before enabling.',
+            );
           }
           if (preset.auth === 'oauth') {
             bodyLines.push(
@@ -359,6 +382,12 @@ export function openConnectors(
                   toast(
                     m,
                     `Added ${createdName} (disabled). Fill ${preset.requiredEnvKeys.join(', ')} in MCP servers (m → e), then enable.`,
+                    'ok',
+                  );
+                } else if (preset.auth === 'bearer') {
+                  toast(
+                    m,
+                    `Added ${createdName} (disabled). Press c to connect or set the bearer token in MCP servers (m → e), then enable.`,
                     'ok',
                   );
                 } else if (preset.auth === 'oauth') {
@@ -395,25 +424,30 @@ export function openConnectors(
             toast(m, 'Sign in via MCP servers (m → o).', 'info');
             return;
           }
-          if (preset.requiredEnvKeys.length === 0) {
+          const isBearer = preset.auth === 'bearer';
+          const envKeys = preset.requiredEnvKeys;
+          if (!isBearer && envKeys.length === 0) {
             toast(m, CONNECT_NO_SECRETS, 'info');
             return;
           }
-          const envKeys = preset.requiredEnvKeys;
-          const single = envKeys.length === 1;
+          const bearerOnly = isBearer && envKeys.length === 0;
+          const secretSpecs = bearerOnly
+            ? [{ key: 'bearerToken', label: 'Bearer token / API key' }]
+            : envKeys.map((name) => ({ key: name, label: name }));
+          const single = secretSpecs.length === 1;
           const agentId = state.scopeAgentId ?? null;
           const matches = serversForPreset(preset, state.existingServers ?? []);
           const existing = matches.find((s) => (s.agentId ?? null) === agentId) ?? (agentId ? undefined : matches[0]);
           const owned = whileCurrent(ctx, () => m.overlays.some((o) => o.kind === 'admin' && o.a === state));
           const askToken = (serverId: string, serverName: string) => {
-            const fields = envKeys.map((envKey, idx) =>
-              field(envKey, envKey, '', {
+            const fields = secretSpecs.map((spec, idx) =>
+              field(spec.key, spec.label, '', {
                 mask: true,
                 hint:
                   idx === 0
                     ? `write-only · stored on the server, never shown again · ${WRITE_APPROVAL_NOTE}`
                     : 'write-only · stored on the server, never shown again',
-                placeholder: idx === 0 ? 'Paste token' : `Enter ${envKey}`,
+                placeholder: idx === 0 ? 'Paste token' : `Enter ${spec.label}`,
               }),
             );
             form(
@@ -421,10 +455,9 @@ export function openConnectors(
               `Connect ${preset.name} (${serverName})`,
               fields,
               (vals) => {
-                const entries = envKeys.map((name) => ({
-                  name,
-                  value: (vals[name] ?? '').replace(/[\r\n]/g, '').trim(),
-                  secret: true as const,
+                const entries = secretSpecs.map((spec) => ({
+                  name: spec.key,
+                  value: (vals[spec.key] ?? '').replace(/[\r\n]/g, '').trim(),
                 }));
                 const missing = entries.filter((e) => !e.value).map((e) => e.name);
                 const top = m.overlays[m.overlays.length - 1];
@@ -436,10 +469,22 @@ export function openConnectors(
                   }
                   return;
                 }
+                const patchBody: Record<string, unknown> = bearerOnly
+                  ? { bearerToken: entries[0].value, enabled: true }
+                  : isBearer
+                    ? {
+                        bearerToken: entries[0].value,
+                        env: entries.map(({ name, value }) => ({ name, value, secret: true as const })),
+                        enabled: true,
+                      }
+                    : {
+                        env: entries.map(({ name, value }) => ({ name, value, secret: true as const })),
+                        enabled: true,
+                      };
                 submitForm(
                   m,
                   ctx,
-                  () => ctx.api.patchMcp(serverId, { env: entries, enabled: true }),
+                  () => ctx.api.patchMcp(serverId, patchBody),
                   (m) => {
                     toast(
                       m,
@@ -487,7 +532,13 @@ export function openConnectors(
                 (m, created) => {
                   const c = created as { id?: string; name?: string } | null;
                   if (!c?.id) {
-                    toast(m, `Added ${targetName}. Fill ${envKeys.join(', ')} in MCP servers (m → e).`, 'info');
+                    toast(
+                      m,
+                      bearerOnly
+                        ? `Added ${targetName}. Set the bearer token in MCP servers (m → e).`
+                        : `Added ${targetName}. Fill ${envKeys.join(', ')} in MCP servers (m → e).`,
+                      'info',
+                    );
                     return;
                   }
                   state.reload?.(m, ctx, state);

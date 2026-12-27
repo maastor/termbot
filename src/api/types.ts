@@ -1218,6 +1218,11 @@ export interface ConnectorPreset {
   defaultPolicy: ConnectorDefaultPolicy;
   docsUrl: string;
   scopeNote: string;
+  authNote?: string;
+  toolPolicy?: {
+    readTools: string[];
+    writeTools: string[];
+  };
 }
 
 export interface ConnectorCatalogResponse {
