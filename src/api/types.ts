@@ -215,7 +215,15 @@ export interface CliStatus {
 }
 export interface ProviderView { id: string; label: string; kind?: string; needsKey?: boolean; keySet?: boolean; keyHint?: string; keySource?: string | null; baseUrl?: string; models?: string[]; staticModels?: string[]; [k: string]: unknown }
 export interface Providers { providers: ProviderView[]; default: { provider: string; model: string; [k: string]: unknown } }
-export interface Settings { provider: string; model: string; shellApproval: string; timezone: string; maxSteps: string; workspaceDir: string; skillsDir: string; tools: { name: string; description: string }[]; goalsProactive?: boolean; telemetryEnabled?: boolean; [k: string]: unknown }
+export interface FailoverNoticeMeta {
+  kind: 'failover';
+  fromProvider?: string;
+  fromModel?: string;
+  toProvider?: string;
+  toModel?: string;
+  reason?: string;
+}
+export interface Settings { provider: string; model: string; shellApproval: string; timezone: string; maxSteps: string; workspaceDir: string; skillsDir: string; tools: { name: string; description: string }[]; goalsProactive?: boolean; telemetryEnabled?: boolean; failoverProvider?: string; failoverModel?: string; [k: string]: unknown }
 export interface DirEntry { name: string; dir: boolean; size: number; mtime: number; symlink?: boolean }
 export type WorkspaceView =
   | { type: 'dir'; path: string; root: string; entries: DirEntry[] }

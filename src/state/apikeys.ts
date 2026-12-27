@@ -87,3 +87,13 @@ export function formatProviderDefault(provider: string | undefined, model?: stri
   if (p === 'mock') return 'mock (offline demo)';
   return m && m !== p ? `${p} · ${m}` : p;
 }
+
+/** Display string for rate-limit failover target (empty = off). */
+export function formatFailoverTarget(provider: string | undefined, model?: string | undefined, ascii = false): string {
+  const p = (provider ?? '').trim();
+  const m = (model ?? '').trim();
+  if (!p && !m) return 'off';
+  if (!p) return m;
+  if (p === 'mock') return 'mock (offline demo)';
+  return m && m !== p ? `${p}${ascii ? ' / ' : ' · '}${m}` : p;
+}
