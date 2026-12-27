@@ -43,14 +43,14 @@ const linearPreset: ConnectorPreset = {
   id: 'linear',
   name: 'Linear',
   defaultServerName: 'linear',
-  description: 'Query issues, projects, and cycles over Streamable HTTP with OAuth.',
+  description: 'Query issues, projects, and cycles, and create or update Linear tasks over Streamable HTTP with OAuth.',
   transport: 'http',
   url: 'https://mcp.linear.app/mcp',
   auth: 'oauth',
   requiredEnvKeys: [],
   scopes: ['read', 'write', 'issues:create'],
   risk: 'read-write',
-  riskSummary: 'Can read workspace items and create or update issues.',
+  riskSummary: 'Can read workspace items and create or update issues. Calls ask for approval by default.',
   defaultPolicy: 'ask',
   docsUrl: 'https://linear.app/docs/mcp',
   scopeNote: 'Scope to one bot to keep Linear issue mutations limited to that bot.',
@@ -760,5 +760,275 @@ describe('Slack connector slice 1 (catalog entry, connect, status, redaction)', 
     update(m, { type: 'key', key: printable('c') }, old);
     expect(view(m).toText()).toContain('not available on this Maestro server');
     expect(old.calls.some((c) => c.name === 'patchMcp' || c.name === 'createMcp')).toBe(false);
+  });
+});
+
+describe('Linear connector slice 1 (catalog entry, connect, status, redaction)', () => {
+  const API_KEY = 'linear-test-key-not-real';
+  const linearAuthNote = 'Slice 1 uses a Linear API key stored in encrypted secrets.json or a bot-scoped Credential vault entry. Linear OAuth sign-in is a planned follow-up.';
+  const linearBearerPreset: ConnectorPreset = {
+    ...linearPreset,
+    auth: 'bearer',
+    requiredEnvKeys: [],
+    defaultPolicy: 'auto_readonly',
+    authNote: linearAuthNote,
+  };
+  const linearBearerKeyPreset: ConnectorPreset = {
+    ...linearPreset,
+    auth: 'bearer',
+    requiredEnvKeys: ['LINEAR_API_KEY'],
+    defaultPolicy: 'auto_readonly',
+  };
+  const linearStdioPreset: ConnectorPreset = {
+    id: 'linear',
+    name: 'Linear',
+    defaultServerName: 'linear',
+    description: linearPreset.description,
+    transport: 'stdio',
+    command: 'npx',
+    args: ['-y', '@linear/mcp-server'],
+    auth: 'none',
+    requiredEnvKeys: ['LINEAR_API_KEY'],
+    scopes: ['read', 'write', 'issues:create'],
+    risk: 'read-write',
+    riskSummary: linearPreset.riskSummary,
+    defaultPolicy: 'auto_readonly',
+    docsUrl: 'https://linear.app/docs/mcp',
+    scopeNote: 'Scope to one bot to keep Linear issue mutations limited to that bot.',
+  };
+  const type = (m: ReturnType<typeof onlineModel>, ctx: ReturnType<typeof fakeCtx>, text: string) => {
+    for (const ch of text) update(m, { type: 'key', key: printable(ch) }, ctx);
+  };
+
+  it('matches the Maestro linear preset metadata, builds disabled payloads, and formats detail notes', () => {
+    expect(linearPreset).toMatchObject({
+      id: 'linear',
+      name: 'Linear',
+      defaultServerName: 'linear',
+      url: 'https://mcp.linear.app/mcp',
+      scopes: ['read', 'write', 'issues:create'],
+      risk: 'read-write',
+      docsUrl: 'https://linear.app/docs/mcp',
+      scopeNote: 'Scope to one bot to keep Linear issue mutations limited to that bot.',
+    });
+
+    const bearerRow = formatConnectorRow(linearBearerPreset);
+    expect(bearerRow.id).toBe('linear');
+    expect(bearerRow.label).toBe('Linear');
+    expect(bearerRow.detail).toContain('bearer');
+
+    const detail = formatConnectorDetail(linearBearerPreset, { status: 'needs token (disabled)' });
+    expect(detail).toContain('read, write, issues:create');
+    expect(detail).toContain(WRITE_APPROVAL_NOTE);
+    expect(detail).toContain('Bearer token');
+    expect(detail).toContain('Auth note');
+    expect(detail).toContain(linearAuthNote);
+    expect(detail).toContain('Status:          needs token (disabled)');
+    expect(detail).not.toContain(API_KEY);
+
+    const bearerPayload = buildPresetServerPayload(linearBearerPreset, { agentId: grok.id, existingNames: [] });
+    expect(bearerPayload).toEqual({
+      name: 'linear',
+      agentId: grok.id,
+      enabled: false,
+      defaultPolicy: 'auto_readonly',
+      transport: 'http',
+      url: 'https://mcp.linear.app/mcp',
+      auth: 'bearer',
+      headers: [],
+    });
+
+    const bearerKeyPayload = buildPresetServerPayload(linearBearerKeyPreset, { agentId: grok.id, existingNames: [] });
+    expect(bearerKeyPayload).toEqual({
+      name: 'linear',
+      agentId: grok.id,
+      enabled: false,
+      defaultPolicy: 'auto_readonly',
+      transport: 'http',
+      url: 'https://mcp.linear.app/mcp',
+      auth: 'bearer',
+      headers: [],
+      env: [{ name: 'LINEAR_API_KEY', secret: true }],
+    });
+    expect('value' in (bearerKeyPayload.env as Record<string, unknown>[])[0]).toBe(false);
+  });
+
+  it('derives connection status from installed servers for bearer and env-key Linear presets', () => {
+    expect(connectionStatus(linearBearerPreset, [])).toBeUndefined();
+    expect(connectionStatus(linearBearerPreset, [makeServer('linear')])).toBe('needs token (disabled)');
+    expect(connectionStatus(linearBearerPreset, [{ ...makeServer('linear'), enabled: true, status: { state: 'ready' } }])).toBe('connected');
+    expect(connectionStatus(linearBearerPreset, [{ ...makeServer('linear'), enabled: true, status: { state: 'needs_auth' } }])).toBe('needs_auth');
+    expect(formatConnectorRow(linearBearerPreset, { installedCount: 1, status: 'connected' }).detail).toContain('connected');
+    expect(connectionStatus(linearStdioPreset, [makeServer('linear')])).toBe('needs token (disabled)');
+  });
+
+  it('connects HTTP bearer Linear preset masked via generic c flow and supports install-then-connect', async () => {
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctx = fakeCtx(() => m, {
+      connectorCatalog: { presets: [linearBearerPreset] },
+      mcpServers: [makeServer('linear')],
+      patchMcp: () => ({ id: 'srv-linear' }),
+    });
+    openConnectors(m, ctx);
+    await settle(ctx);
+    expect(view(m).toText()).toContain('c connect');
+    update(m, { type: 'key', key: printable('c') }, ctx);
+    type(m, ctx, API_KEY);
+    const screen = view(m).toText();
+    expect(screen).toContain('Bearer token / API key');
+    expect(screen).toContain('approval');
+    expect(screen).not.toContain(API_KEY);
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+    const patch = ctx.calls.find((c) => c.name === 'patchMcp');
+    expect(patch?.args[0]).toBe('srv-linear');
+    expect(patch?.args[1]).toEqual({ bearerToken: API_KEY, enabled: true });
+    expect(m.toast?.text).toContain('Token saved for linear');
+    const everything = JSON.stringify({ toasts: m.toast, screen: view(m).toText(), copied: ctx.copied });
+    expect(everything).not.toContain(API_KEY);
+
+    // Install-then-connect when Linear is not installed yet
+    const mNew = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctxNew = fakeCtx(() => mNew, {
+      connectorCatalog: { presets: [linearBearerPreset] },
+      createMcp: () => ({ id: 'srv-linear-new', name: 'linear' }),
+      patchMcp: () => ({ id: 'srv-linear-new' }),
+    });
+    openConnectors(mNew, ctxNew);
+    await settle(ctxNew);
+    update(mNew, { type: 'key', key: printable('c') }, ctxNew);
+    const confirmText = view(mNew).toText();
+    expect(confirmText).toContain('Install Linear and connect?');
+    expect(confirmText).toContain('approval');
+    update(mNew, { type: 'key', key: printable('y') }, ctxNew);
+    await settle(ctxNew);
+    expect(ctxNew.calls.find((c) => c.name === 'createMcp')?.args[0]).toMatchObject({
+      name: 'linear',
+      enabled: false,
+      auth: 'bearer',
+    });
+    type(mNew, ctxNew, API_KEY);
+    expect(view(mNew).toText()).not.toContain(API_KEY);
+    update(mNew, { type: 'key', key: key('enter') }, ctxNew);
+    await settle(ctxNew);
+    expect(ctxNew.calls.find((c) => c.name === 'patchMcp')?.args).toEqual([
+      'srv-linear-new',
+      { bearerToken: API_KEY, enabled: true },
+    ]);
+    expect(mNew.toast?.text).toContain('Token saved for linear');
+    expect(JSON.stringify({ toasts: mNew.toast, screen: view(mNew).toText(), copied: ctxNew.copied })).not.toContain(API_KEY);
+  });
+
+  it('connects Linear with LINEAR_API_KEY (both HTTP bearer and stdio) masked and never echoed', async () => {
+    const mHttp = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctxHttp = fakeCtx(() => mHttp, {
+      connectorCatalog: { presets: [linearBearerKeyPreset] },
+      mcpServers: [makeServer('linear')],
+      patchMcp: () => ({ id: 'srv-linear' }),
+    });
+    openConnectors(mHttp, ctxHttp);
+    await settle(ctxHttp);
+    update(mHttp, { type: 'key', key: printable('c') }, ctxHttp);
+    type(mHttp, ctxHttp, API_KEY);
+    const httpScreen = view(mHttp).toText();
+    expect(httpScreen).toContain('LINEAR_API_KEY');
+    expect(httpScreen).toContain('approval');
+    expect(httpScreen).not.toContain(API_KEY);
+    update(mHttp, { type: 'key', key: key('enter') }, ctxHttp);
+    await settle(ctxHttp);
+    expect(ctxHttp.calls.find((c) => c.name === 'patchMcp')?.args).toEqual([
+      'srv-linear',
+      {
+        bearerToken: API_KEY,
+        env: [{ name: 'LINEAR_API_KEY', value: API_KEY, secret: true }],
+        enabled: true,
+      },
+    ]);
+    expect(JSON.stringify({ toasts: mHttp.toast, screen: view(mHttp).toText(), copied: ctxHttp.copied })).not.toContain(API_KEY);
+
+    const mStdio = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctxStdio = fakeCtx(() => mStdio, {
+      connectorCatalog: { presets: [linearStdioPreset] },
+      mcpServers: [makeServer('linear')],
+      patchMcp: () => ({ id: 'srv-linear' }),
+    });
+    openConnectors(mStdio, ctxStdio);
+    await settle(ctxStdio);
+    update(mStdio, { type: 'key', key: printable('c') }, ctxStdio);
+    type(mStdio, ctxStdio, API_KEY);
+    const stdioScreen = view(mStdio).toText();
+    expect(stdioScreen).toContain('LINEAR_API_KEY');
+    expect(stdioScreen).not.toContain(API_KEY);
+    update(mStdio, { type: 'key', key: key('enter') }, ctxStdio);
+    await settle(ctxStdio);
+    expect(ctxStdio.calls.find((c) => c.name === 'patchMcp')?.args).toEqual([
+      'srv-linear',
+      {
+        env: [{ name: 'LINEAR_API_KEY', value: API_KEY, secret: true }],
+        enabled: true,
+      },
+    ]);
+    expect(JSON.stringify({ toasts: mStdio.toast, screen: view(mStdio).toText(), copied: ctxStdio.copied })).not.toContain(API_KEY);
+  });
+
+  it('redacts the Linear API key when the server echoes it in an error (bearer and env-key flows)', async () => {
+    for (const preset of [linearBearerPreset, linearBearerKeyPreset]) {
+      const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+      const ctx = fakeCtx(() => m, {
+        connectorCatalog: { presets: [preset] },
+        mcpServers: [makeServer('linear')],
+        patchMcp: () => new ApiError(400, 'validation', `invalid api key ${API_KEY}`),
+      });
+      openConnectors(m, ctx);
+      await settle(ctx);
+      update(m, { type: 'key', key: printable('c') }, ctx);
+      type(m, ctx, API_KEY);
+      update(m, { type: 'key', key: key('enter') }, ctx);
+      await settle(ctx);
+      const out = view(m).toText();
+      expect(out).toContain('[redacted]');
+      expect(out).not.toContain(API_KEY);
+      expect(JSON.stringify(m.toast)).not.toContain(API_KEY);
+    }
+  });
+
+  it('install confirm and connect confirm carry write-approval note; old server (null/404) degrades gracefully on i and c', async () => {
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctx = fakeCtx(() => m, { connectorCatalog: { presets: [linearBearerPreset] } });
+    openConnectors(m, ctx);
+    await settle(ctx);
+    update(m, { type: 'key', key: printable('i') }, ctx);
+    const installConfirm = view(m).toText();
+    expect(installConfirm).toContain('auth: bearer');
+    expect(installConfirm).toContain('approval');
+    update(m, { type: 'key', key: key('escape') }, ctx);
+
+    update(m, { type: 'key', key: printable('c') }, ctx);
+    const connectConfirm = view(m).toText();
+    expect(connectConfirm).toContain('Install Linear and connect?');
+    expect(connectConfirm).toContain('approval');
+    update(m, { type: 'key', key: key('escape') }, ctx);
+
+    const oldNull = fakeCtx(() => m);
+    const base = oldNull.api;
+    oldNull.api = new Proxy(base, { get: (t, prop) => (prop === 'connectorCatalog' ? () => Promise.resolve(null) : (t as any)[prop]) });
+    update(m, { type: 'key', key: key('escape') }, oldNull);
+    openConnectors(m, oldNull);
+    await settle(oldNull);
+    update(m, { type: 'key', key: printable('c') }, oldNull);
+    expect(view(m).toText()).toContain('not available on this Maestro server');
+    update(m, { type: 'key', key: printable('i') }, oldNull);
+    expect(view(m).toText()).toContain('not available on this Maestro server');
+    expect(oldNull.calls.some((c) => c.name === 'patchMcp' || c.name === 'createMcp')).toBe(false);
+
+    const m404 = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const old404 = fakeCtx(() => m404, { connectorCatalog: () => new ApiError(404, 'http_404', 'Not Found') });
+    openConnectors(m404, old404);
+    await settle(old404);
+    update(m404, { type: 'key', key: printable('c') }, old404);
+    expect(view(m404).toText()).toContain('not available on this Maestro server');
+    update(m404, { type: 'key', key: printable('i') }, old404);
+    expect(view(m404).toText()).toContain('not available on this Maestro server');
+    expect(old404.calls.some((c) => c.name === 'patchMcp' || c.name === 'createMcp')).toBe(false);
   });
 });
