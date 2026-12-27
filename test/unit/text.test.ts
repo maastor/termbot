@@ -204,4 +204,12 @@ describe('tool summaries for agent tools (regression: send_to_agent used the wro
     expect(toolSummary('send_to_agent', { target_id: 'Shopping', message: 'find a kettle', wait: false })).toBe('→ Shopping: find a kettle');
     expect(toolSummary('read_agent_transcript', { target_id: 'Research' })).toBe('Research');
   });
+
+  it('summarises run_command maestro-tools.mjs invocations readably', () => {
+    expect(toolSummary('run_command', { command: `node "/app/scripts/maestro-tools.mjs" call send_to_agent '{"target_id":"Coder","message":"fix bug"}'` })).toBe('✉ Coder: fix bug');
+    expect(toolSummary('run_command', { command: 'node "/app/scripts/maestro-tools.mjs" send_to_agent --target Coder --message "hi there"' })).toBe('✉ Coder: hi there');
+    expect(toolSummary('run_command', { command: 'node "/app/scripts/maestro-tools.mjs" list_agents' })).toBe('☰ list_agents');
+    expect(toolSummary('run_command', { command: 'node "/app/scripts/maestro-tools.mjs" list' })).toBe('maestro-tools list');
+    expect(toolSummary('run_command', { command: 'git status' })).toBe('$ git status');
+  });
 });

@@ -5,6 +5,12 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **MT-175 parity**: `run_command` tool cards invoking `maestro-tools.mjs` display readable summaries (`✉ target: ...` for `send_to_agent`, `☰ list_agents` for `list_agents`). Multicall builds copy `scripts/maestro-mcp.mjs`, `scripts/grokbot-mcp.mjs`, and `scripts/maestro-tools.mjs` into `server/scripts/` when present.
+
+### Fixed
+- **MT-176 parity**: Interrupted tool cards render with warning styling and glyph (`⏸ interrupted` / `! interrupted`). Empty/interrupted assistant replies — including legacy server `_(no text reply)_` or blank completed messages — render with a distinct warning header, warning bar, and honest explanation naming any interrupted tools.
+
 ## [0.6.1] - 2026-12-27
 
 ### Added

@@ -59,9 +59,11 @@ export function messageRevision(m: Message, route?: RouteSummary): Revision {
 }
 
 const TOOL_ICON: Record<string, string> = {
-  shell: '❯', read_file: '◧', write_file: '✎', list_files: '▤', web_search: '⌕', web_fetch: '⇣', remember: '✦', recall: '✦', forget: '✧',
+  shell: '❯', run_command: '❯', read_file: '◧', write_file: '✎', list_files: '▤', web_search: '⌕', web_fetch: '⇣', remember: '✦', recall: '✦', forget: '✧',
   spawn_task: '⇉', load_skill: '◆', save_skill: '◆', create_routine: '⟳', send_to_agent: '✉', list_agents: '☰', read_agent_transcript: '☰',
 };
+
+const OLD_EMPTY_REPLY_RE = /^_?\(no text reply\)_?$/i;
 
 /** Whether a message shows in the transcript (assistant tool-call stubs, hidden internal wakes and system rows don't, except failover notices). */
 export function visible(m: Message): boolean {
@@ -420,16 +422,36 @@ function assistant(m: Message, header: boolean, o: TranscriptOpts): Piece {
       ...(st ? [{ text: st, style: { fg: stColor || undefined } }] : []),
     ], o.width));
   }
+  const isLegacyEmpty = OLD_EMPTY_REPLY_RE.test((m.content || '').trim());
+  const isBlankDone = !m.content && !m.meta?.streaming && !m.attachments?.length;
+  const interruptedTools = Array.isArray(m.meta?.interruptedTools)
+    ? (m.meta!.interruptedTools as unknown[]).map((x) => sanitizeInline(String(x))).filter(Boolean)
+    : [];
+  const isEmptyReply = !isError && (Boolean(m.meta?.emptyReply) || isLegacyEmpty || isBlankDone);
   if (notice) {
     const runLabel = m.meta?.kind === 'routine_result' ? routineRunLabel(m.meta) : null;
     lines.push([{ text: m.meta?.kind === 'task_result' ? `${o.ascii ? '>>' : '⇉'} Background task finished` : `${o.ascii ? '@' : '⟳'} Routine finished${runLabel ? ` · ${runLabel}` : ''}`, style: { fg: t.accent2 || undefined, bold: true } }]);
   }
-  const bodyW = Math.max(10, o.width - (notice ? 2 : 0));
-  const base: Style = isError ? { fg: t.err || undefined } : { fg: t.fg || undefined };
-  const content = m.content || (m.meta?.streaming || m.attachments?.length ? '' : '_(empty reply)_');
+  if (isEmptyReply) {
+    const headText = interruptedTools.length
+      ? `${o.ascii ? '!' : '⚠'} Run ended with interrupted tool`
+      : `${o.ascii ? '!' : '⚠'} No text reply`;
+    lines.push(clipLine([{ text: headText, style: { fg: t.warn || undefined, bold: true } }], o.width));
+  }
+  const hasBar = notice || isEmptyReply;
+  const bodyW = Math.max(10, o.width - (hasBar ? 2 : 0));
+  const base: Style = isError ? { fg: t.err || undefined } : isEmptyReply ? { fg: t.warn || undefined } : { fg: t.fg || undefined };
+  const fallbackEmpty = interruptedTools.length
+    ? `The run ended without a text reply. Interrupted tool(s): ${interruptedTools.join(', ')} — that step did not report a result, so nothing it was doing is confirmed done. Please retry or check the tool output above.`
+    : 'The run ended without a text reply. Check any interrupted tool steps above before assuming work completed, and retry if needed.';
+  const content = (isLegacyEmpty || isBlankDone) ? (m.meta?.streaming ? '' : fallbackEmpty) : m.content;
   const md = renderMarkdown(content, bodyW, { theme: t, ascii: o.ascii, base });
   const off = lines.length;
-  const bar: Line = notice ? [{ text: o.ascii ? '| ' : '▏ ', style: { fg: t.accent2 || undefined } }] : [];
+  const bar: Line = notice
+    ? [{ text: o.ascii ? '| ' : '▏ ', style: { fg: t.accent2 || undefined } }]
+    : isEmptyReply
+      ? [{ text: o.ascii ? '| ' : '▏ ', style: { fg: t.warn || undefined } }]
+      : [];
   for (const l of md.lines) lines.push([...bar, ...l]);
   if (m.meta?.streaming && o.running) {
     const last = lines[lines.length - 1] ?? [];
@@ -453,7 +475,7 @@ export function statusView(status: string, t: Theme, ascii: boolean, frame: numb
     case 'error': return { icon: ascii ? 'x' : '✕', label: 'failed', color: t.err || undefined };
     case 'denied': return { icon: ascii ? '-' : '⊘', label: 'denied', color: t.err || undefined };
     case 'expired': return { icon: ascii ? '-' : '⌛', label: 'expired', color: t.dim || undefined };
-    case 'interrupted': return { icon: ascii ? '-' : '◌', label: 'interrupted', color: t.dim || undefined };
+    case 'interrupted': return { icon: ascii ? '!' : '⏸', label: 'interrupted', color: t.warn || undefined };
     default: return { icon: ascii ? 'v' : '✓', label: 'done', color: t.ok || undefined };
   }
 }
@@ -470,7 +492,7 @@ function toolCard(m: Message, o: TranscriptOpts): Piece {
   const icon = o.ascii ? '>' : TOOL_ICON[name] ?? '⚙';
   const caret = open ? (o.ascii ? 'v' : '▾') : (o.ascii ? '>' : '▸');
   const right: Line = [{ text: `${st.icon} ${st.label}`, style: { fg: st.color, bg } }, ...(m.meta?.durationMs != null ? [{ text: ` · ${(m.meta.durationMs / 1000).toFixed(1)}s`, style: { fg: t.dim || undefined, bg } }] : []), { text: ' ', style: { bg } }];
-  const leftL: Line = [{ text: ` ${caret} `, style: { fg: t.dim || undefined, bg } }, { text: `${icon} `, style: { fg: (waiting ? t.warn : t.accent2) || undefined, bg } }, { text: name, style: { fg: t.strong || undefined, bold: true, bg } }, { text: '  ' + sanitize(toolSummary(name, m.meta?.args)).replace(/\s+/g, ' '), style: { fg: t.dim || undefined, bg } }];
+  const leftL: Line = [{ text: ` ${caret} `, style: { fg: t.dim || undefined, bg } }, { text: `${icon} `, style: { fg: (waiting || status === 'interrupted' ? t.warn : t.accent2) || undefined, bg } }, { text: name, style: { fg: t.strong || undefined, bold: true, bg } }, { text: '  ' + sanitize(toolSummary(name, m.meta?.args)).replace(/\s+/g, ' '), style: { fg: t.dim || undefined, bg } }];
   const rw = lineWidth(right);
   const clipped = clipLine(leftL, Math.max(8, W - rw - 1));
   const gap = Math.max(1, W - lineWidth(clipped) - rw);
