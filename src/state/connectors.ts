@@ -564,6 +564,15 @@ export function openConnectors(
           state.scopeAgentId = scopes[(curIdx + 1) % scopes.length];
           if (!state.unavailable) {
             state.head = buildHead(m, state);
+            if (state.presets) {
+              const existingServers = state.existingServers ?? [];
+              state.rows = state.presets.map((preset) =>
+                formatConnectorRow(preset, {
+                  installedCount: installedCountForPreset(preset, existingServers),
+                  status: connectionStatus(preset, existingServers, state.scopeAgentId),
+                }),
+              );
+            }
           }
         },
       },

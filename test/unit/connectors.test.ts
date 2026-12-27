@@ -91,6 +91,24 @@ const slackPreset: ConnectorPreset = {
   scopeNote: 'Bot-scoped installs limit which bot can read or post to Slack channels.',
 };
 
+const notionPreset: ConnectorPreset = {
+  id: 'notion',
+  name: 'Notion',
+  defaultServerName: 'notion',
+  description: 'Search Notion pages and databases, read content, and create or update workspace pages.',
+  transport: 'stdio',
+  command: 'npx',
+  args: ['-y', '@notionhq/notion-mcp-server'],
+  auth: 'none',
+  requiredEnvKeys: ['NOTION_TOKEN'],
+  scopes: ['read_content', 'update_content', 'insert_content'],
+  risk: 'read-write',
+  riskSummary: 'Can read, insert, and edit content in pages shared with the integration. Calls ask for approval by default.',
+  defaultPolicy: 'ask',
+  docsUrl: 'https://developers.notion.com/docs/mcp',
+  scopeNote: 'Share only the target pages with your Notion integration token, especially for bot-scoped installs.',
+};
+
 const sampleCatalog: ConnectorCatalogResponse = {
   version: 1,
   scopeNote: 'Install a preset for all bots (agentId: null) or scope it to one bot (agentId).',
@@ -1030,5 +1048,243 @@ describe('Linear connector slice 1 (catalog entry, connect, status, redaction)',
     update(m404, { type: 'key', key: printable('i') }, old404);
     expect(view(m404).toText()).toContain('not available on this Maestro server');
     expect(old404.calls.some((c) => c.name === 'patchMcp' || c.name === 'createMcp')).toBe(false);
+  });
+});
+
+describe('Notion connector slice 1 (catalog entry, connect, status, redaction)', () => {
+  const TOKEN = 'notion-test-token-not-real';
+  const notionAuthNote = 'Share only the pages and databases this bot should access with your Notion integration token.';
+  const notionAutoReadonlyPreset: ConnectorPreset = {
+    ...notionPreset,
+    defaultPolicy: 'auto_readonly',
+    authNote: notionAuthNote,
+  };
+  const type = (m: ReturnType<typeof onlineModel>, ctx: ReturnType<typeof fakeCtx>, text: string) => {
+    for (const ch of text) update(m, { type: 'key', key: printable(ch) }, ctx);
+  };
+
+  it('matches the Maestro notion preset, builds disabled payload, and formats row/detail notes', () => {
+    expect(notionPreset).toMatchObject({
+      id: 'notion',
+      name: 'Notion',
+      defaultServerName: 'notion',
+      transport: 'stdio',
+      command: 'npx',
+      args: ['-y', '@notionhq/notion-mcp-server'],
+      auth: 'none',
+      requiredEnvKeys: ['NOTION_TOKEN'],
+      scopes: ['read_content', 'update_content', 'insert_content'],
+      risk: 'read-write',
+      defaultPolicy: 'ask',
+      docsUrl: 'https://developers.notion.com/docs/mcp',
+    });
+
+    const row = formatConnectorRow(notionPreset);
+    expect(row.id).toBe('notion');
+    expect(row.label).toBe('Notion');
+    expect(row.tone).toBe('warn');
+    expect(row.detail).toContain('stdio');
+    expect(row.detail).toContain('1 secret');
+    expect(row.detail).toContain('read-write');
+    expect(row.detail).toContain('policy: ask');
+
+    const detail = formatConnectorDetail(notionPreset, { status: 'needs token (disabled)' });
+    expect(detail).toContain('read_content, update_content, insert_content');
+    expect(detail).toContain('NOTION_TOKEN (write-only placeholder)');
+    expect(detail).toContain(WRITE_APPROVAL_NOTE);
+    expect(detail).toContain('Status:          needs token (disabled)');
+    expect(detail).toContain(notionPreset.scopeNote);
+    expect(detail).not.toContain(TOKEN);
+
+    const autoDetail = formatConnectorDetail(notionAutoReadonlyPreset, { status: 'needs token (disabled)' });
+    expect(autoDetail).toContain('Default policy:  auto_readonly');
+    expect(autoDetail).toContain('Auth note');
+    expect(autoDetail).toContain(notionAuthNote);
+    expect(autoDetail).toContain(WRITE_APPROVAL_NOTE);
+
+    const payload = buildPresetServerPayload(notionPreset, { agentId: grok.id, existingNames: [] });
+    expect(payload).toEqual({
+      name: 'notion',
+      agentId: grok.id,
+      enabled: false,
+      defaultPolicy: 'ask',
+      transport: 'stdio',
+      command: 'npx',
+      args: ['-y', '@notionhq/notion-mcp-server'],
+      env: [{ name: 'NOTION_TOKEN', secret: true }],
+      auth: 'none',
+    });
+    expect('value' in (payload.env as Record<string, unknown>[])[0]).toBe(false);
+  });
+
+  it('derives connection status from installed servers and refreshes row status on scope cycle', async () => {
+    expect(connectionStatus(notionPreset, [])).toBeUndefined();
+    expect(connectionStatus(notionPreset, [makeServer('notion')])).toBe('needs token (disabled)');
+    expect(connectionStatus(notionPreset, [{ ...makeServer('notion'), enabled: true, status: { state: 'ready' } }])).toBe('connected');
+    expect(connectionStatus(notionPreset, [{ ...makeServer('notion'), enabled: true, status: { state: 'connected' } }])).toBe('connected');
+    expect(connectionStatus(notionPreset, [{ ...makeServer('notion'), enabled: true, status: { state: 'needs_auth' } }])).toBe('needs_auth');
+    expect(connectionStatus(notionPreset, [{ ...makeServer('notion'), enabled: true, status: { state: 'error' } }])).toBe('error');
+
+    const row = formatConnectorRow(notionPreset, { installedCount: 1, status: 'connected' });
+    expect(row.detail).toContain('installed');
+    expect(row.detail).toContain('connected');
+
+    const m = onlineModel([grok], { open: grok.id, cols: 120, rows: 24 });
+    const ctx = fakeCtx(() => m, {
+      connectorCatalog: { presets: [notionPreset] },
+      mcpServers: [
+        { ...makeServer('notion'), agentId: null, enabled: false },
+        { ...makeServer('notion-2'), agentId: grok.id, enabled: true, status: { state: 'ready' } },
+      ],
+    });
+    openConnectors(m, ctx);
+    await settle(ctx);
+    expect(view(m).toText()).toContain('needs token (disabled)');
+
+    update(m, { type: 'key', key: printable('s') }, ctx);
+    const scopedScreen = view(m).toText();
+    expect(scopedScreen).toContain('scope: Grok');
+    expect(scopedScreen).toContain('connected');
+  });
+
+  it('connects Notion masked via generic c flow (validation, existing server, and install-then-connect)', async () => {
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctx = fakeCtx(() => m, {
+      connectorCatalog: { presets: [notionPreset] },
+      mcpServers: [makeServer('notion')],
+      patchMcp: () => ({ id: 'srv-notion' }),
+    });
+    openConnectors(m, ctx);
+    await settle(ctx);
+    expect(view(m).toText()).toContain('c connect');
+    update(m, { type: 'key', key: printable('c') }, ctx);
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    expect(view(m).toText()).toContain('Paste the token');
+    expect(ctx.calls.some((c) => c.name === 'patchMcp')).toBe(false);
+
+    type(m, ctx, TOKEN);
+    const screen = view(m).toText();
+    expect(screen).toContain('NOTION_TOKEN');
+    expect(screen).toContain('approval');
+    expect(screen).not.toContain(TOKEN);
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+    const patch = ctx.calls.find((c) => c.name === 'patchMcp');
+    expect(patch?.args).toEqual([
+      'srv-notion',
+      { env: [{ name: 'NOTION_TOKEN', value: TOKEN, secret: true }], enabled: true },
+    ]);
+    expect(m.toast?.text).toContain('Token saved for notion');
+    expect(JSON.stringify({ toasts: m.toast, screen: view(m).toText(), copied: ctx.copied })).not.toContain(TOKEN);
+
+    // Install-then-connect when Notion is not installed yet
+    const mNew = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctxNew = fakeCtx(() => mNew, {
+      connectorCatalog: { presets: [notionPreset] },
+      createMcp: () => ({ id: 'srv-notion-new', name: 'notion' }),
+      patchMcp: () => ({ id: 'srv-notion-new' }),
+    });
+    openConnectors(mNew, ctxNew);
+    await settle(ctxNew);
+    update(mNew, { type: 'key', key: printable('c') }, ctxNew);
+    const confirmText = view(mNew).toText();
+    expect(confirmText).toContain('Install Notion and connect?');
+    expect(confirmText).toContain('approval');
+    update(mNew, { type: 'key', key: printable('y') }, ctxNew);
+    await settle(ctxNew);
+    const created = ctxNew.calls.find((c) => c.name === 'createMcp')?.args[0] as Record<string, unknown>;
+    expect(created).toMatchObject({
+      name: 'notion',
+      enabled: false,
+      transport: 'stdio',
+      env: [{ name: 'NOTION_TOKEN', secret: true }],
+    });
+    expect('value' in (created.env as Record<string, unknown>[])[0]).toBe(false);
+    type(mNew, ctxNew, TOKEN);
+    expect(view(mNew).toText()).not.toContain(TOKEN);
+    update(mNew, { type: 'key', key: key('enter') }, ctxNew);
+    await settle(ctxNew);
+    expect(ctxNew.calls.find((c) => c.name === 'patchMcp')?.args).toEqual([
+      'srv-notion-new',
+      { env: [{ name: 'NOTION_TOKEN', value: TOKEN, secret: true }], enabled: true },
+    ]);
+    expect(mNew.toast?.text).toContain('Token saved for notion');
+    expect(JSON.stringify({ toasts: mNew.toast, screen: view(mNew).toText(), copied: ctxNew.copied })).not.toContain(TOKEN);
+  });
+
+  it('redacts the Notion token when the server echoes it in an error', async () => {
+    expect(redactSecret(`bad ${TOKEN} and ${TOKEN}`, TOKEN)).toBe('bad [redacted] and [redacted]');
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctx = fakeCtx(() => m, {
+      connectorCatalog: { presets: [notionPreset] },
+      mcpServers: [makeServer('notion')],
+      patchMcp: () => new ApiError(400, 'validation', `invalid notion token ${TOKEN}`),
+    });
+    openConnectors(m, ctx);
+    await settle(ctx);
+    update(m, { type: 'key', key: printable('c') }, ctx);
+    type(m, ctx, TOKEN);
+    update(m, { type: 'key', key: key('enter') }, ctx);
+    await settle(ctx);
+    const out = view(m).toText();
+    expect(out).toContain('[redacted]');
+    expect(out).not.toContain(TOKEN);
+    expect(JSON.stringify(m.toast)).not.toContain(TOKEN);
+  });
+
+  it('install and connect confirms carry write-approval note; old server (null/404) degrades gracefully', async () => {
+    const m = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const ctx = fakeCtx(() => m, { connectorCatalog: { presets: [notionPreset] } });
+    openConnectors(m, ctx);
+    await settle(ctx);
+    update(m, { type: 'key', key: printable('i') }, ctx);
+    const installConfirm = view(m).toText();
+    expect(installConfirm).toContain('NOTION_TOKEN');
+    expect(installConfirm).toContain('approval');
+    update(m, { type: 'key', key: key('escape') }, ctx);
+
+    update(m, { type: 'key', key: printable('c') }, ctx);
+    const connectConfirm = view(m).toText();
+    expect(connectConfirm).toContain('Install Notion and connect?');
+    expect(connectConfirm).toContain('approval');
+    update(m, { type: 'key', key: key('escape') }, ctx);
+
+    const oldNull = fakeCtx(() => m);
+    const base = oldNull.api;
+    oldNull.api = new Proxy(base, { get: (t, prop) => (prop === 'connectorCatalog' ? () => Promise.resolve(null) : (t as any)[prop]) });
+    update(m, { type: 'key', key: key('escape') }, oldNull);
+    openConnectors(m, oldNull);
+    await settle(oldNull);
+    update(m, { type: 'key', key: printable('c') }, oldNull);
+    expect(view(m).toText()).toContain('not available on this Maestro server');
+    update(m, { type: 'key', key: printable('i') }, oldNull);
+    expect(view(m).toText()).toContain('not available on this Maestro server');
+    expect(oldNull.calls.some((c) => c.name === 'patchMcp' || c.name === 'createMcp')).toBe(false);
+
+    const m404 = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const old404 = fakeCtx(() => m404, { connectorCatalog: () => new ApiError(404, 'http_404', 'Not Found') });
+    openConnectors(m404, old404);
+    await settle(old404);
+    update(m404, { type: 'key', key: printable('c') }, old404);
+    expect(view(m404).toText()).toContain('not available on this Maestro server');
+    update(m404, { type: 'key', key: printable('i') }, old404);
+    expect(view(m404).toText()).toContain('not available on this Maestro server');
+    expect(old404.calls.some((c) => c.name === 'patchMcp' || c.name === 'createMcp')).toBe(false);
+
+    const mPatch404 = onlineModel([grok], { open: grok.id, cols: 80, rows: 24 });
+    const oldPatch404 = fakeCtx(() => mPatch404, {
+      connectorCatalog: { presets: [notionPreset] },
+      mcpServers: [makeServer('notion')],
+      patchMcp: () => new ApiError(404, 'http_404', `route missing ${TOKEN}`),
+    });
+    openConnectors(mPatch404, oldPatch404);
+    await settle(oldPatch404);
+    update(mPatch404, { type: 'key', key: printable('c') }, oldPatch404);
+    type(mPatch404, oldPatch404, TOKEN);
+    update(mPatch404, { type: 'key', key: key('enter') }, oldPatch404);
+    await settle(oldPatch404);
+    const errOut = view(mPatch404).toText();
+    expect(errOut).toContain('not available on this Maestro server');
+    expect(errOut).not.toContain(TOKEN);
   });
 });
