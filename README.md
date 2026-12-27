@@ -192,6 +192,15 @@ The server listens on 127.0.0.1 only (first free port of 7777–7787, or `TERMBO
 data in `~/.termbot/data`. Its pid and URL are in `~/.termbot/run/server.json`. The shell sandbox (`bwrap`) and
 the coding-agent CLIs stay external: install them as usual.
 
+**Run-time caps.** termBot passes its whole environment to the bundled server, so set these before `termbot` / `termbot server start` (restart the server to apply). They are read by the server as-is, not `TERMBOT_*` aliased:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CLI_IDLE_TIMEOUT_SEC` | `900` | Kill a coding-agent CLI run after this many idle seconds; CPU activity counts as a heartbeat |
+| `CLI_MAX_RUN_SEC` | `3600` | Hard cap on one CLI run, busy or not |
+| `AGENT_MESSAGE_MAX_MINUTES` | `60` | Quiet cap on one bot message turn |
+| `AGENT_MESSAGE_HARD_MAX_MINUTES` | `240` | Hard cap on one bot message turn |
+
 ## Configuration
 
 Precedence: flags › environment › config file › defaults.

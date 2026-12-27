@@ -434,6 +434,19 @@ Install folder for the shared client/server executable and assets
 .B TERMBOT_SERVER_PORT
 Port for the bundled server (default: first free of 7777\(en7787).
 .TP
+.B CLI_IDLE_TIMEOUT_SEC
+Bundled server: idle seconds before a coding\-agent CLI run is stopped
+(default 900; CPU activity counts as a heartbeat).
+.TP
+.B CLI_MAX_RUN_SEC
+Bundled server: hard cap in seconds on one CLI run (default 3600).
+.TP
+.B AGENT_MESSAGE_MAX_MINUTES
+Bundled server: quiet cap in minutes on one bot message turn (default 60).
+.TP
+.B AGENT_MESSAGE_HARD_MAX_MINUTES
+Bundled server: hard cap in minutes on one bot message turn (default 240).
+.TP
 .B TERMBOT_HOME
 Keep config, state and log in this one folder.
 .TP
