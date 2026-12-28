@@ -10,6 +10,7 @@ import {
   ingestRunProgress,
   MAX_PROGRESS_LABEL_WIDTH,
   MAX_PROGRESS_TOOL_WIDTH,
+  progressSummaryText,
   RUN_PROGRESS_ORPHAN_MS,
   RUN_PROGRESS_STALE_MS,
   sanitizeProgressText,
@@ -408,5 +409,112 @@ describe('old-server compatibility', () => {
     const doneScreen = view(m).toText();
     expect(doneScreen).not.toContain('working · ^c to stop');
     expect(doneScreen).not.toContain('Alpha is thinking');
+  });
+});
+
+describe('progressSummaryText deduplication and parity', () => {
+  function state(over: Partial<{
+    phase: 'started' | 'tool' | 'tool_done';
+    tool: string;
+    label: string;
+    elapsedMs: number;
+    at: number;
+    receivedAt: number;
+  }> = {}) {
+    return {
+      agentId: A.id,
+      threadId: MAIN_TH,
+      phase: 'tool' as const,
+      elapsedMs: 0,
+      at: NOW,
+      receivedAt: NOW,
+      ...over,
+    };
+  }
+
+  it('dedups case and separator variants (_, -, ., space, camelCase, joined)', () => {
+    for (const label of [
+      'Running READ_FILE',
+      'Running read-file',
+      'Running read.file',
+      'Running read file',
+      'Running readFile',
+      'Running readfile',
+    ]) {
+      expect(progressSummaryText(state({ tool: 'read_file', label }))).toBe(label);
+    }
+  });
+
+  it('handles namespaced and partial leaf tool names without short-leaf false positives', () => {
+    expect(progressSummaryText(state({ tool: 'mcp/github/search_code', label: 'Running search_code' }))).toBe('Running search_code');
+    expect(progressSummaryText(state({ tool: 'mcp/github/search_code', label: 'Running search code' }))).toBe('Running search code');
+    expect(progressSummaryText(state({ tool: 'mcp/github/search_code', label: 'Running search_co…' }))).toBe('Running search_co…');
+    expect(progressSummaryText(state({ tool: 'mcp:read_file', label: 'Running read_file' }))).toBe('Running read_file');
+    expect(progressSummaryText(state({ tool: 'mcp/github/ab', label: 'Running ab' }))).toBe('mcp/github/ab: Running ab');
+  });
+
+  it('matches truncated forms (ellipsis on label, tool, both, and hard-truncated)', () => {
+    expect(progressSummaryText(state({ tool: 'read_file', label: 'Running read_fi…' }))).toBe('Running read_fi…');
+    expect(progressSummaryText(state({ tool: 'read_file', label: 'Running read_fi...' }))).toBe('Running read_fi...');
+    expect(progressSummaryText(state({ tool: 'very_long_tool_na…', label: 'Running very_long_tool_name' }))).toBe('Running very_long_tool_name');
+    expect(progressSummaryText(state({ tool: 'very_long_tool_na…', label: 'Running very_long_to…' }))).toBe('Running very_long_to…');
+    expect(progressSummaryText(state({ tool: 'very_long_to…', label: 'Running very_long_tool_na…' }))).toBe('Running very_long_tool_na…');
+    expect(progressSummaryText(state({ tool: 'very_long_tool_name', label: 'Running very_long_to' }))).toBe('Running very_long_to');
+    expect(progressSummaryText(state({ tool: 'very_long_to', label: 'Running very_long_tool_name' }))).toBe('Running very_long_tool_name');
+  });
+
+  it('dedups self-duplicated labels (prefix, multi-colon, trailing, repeated halves, space-separated)', () => {
+    expect(progressSummaryText(state({ tool: 'read_file', label: 'read_file: Running read_file' }))).toBe('Running read_file');
+    expect(progressSummaryText(state({ tool: 'mcp:read_file', label: 'mcp:read_file: Running read_file' }))).toBe('Running read_file');
+    expect(progressSummaryText(state({ tool: 'read_file', label: 'read_file · Running read_file' }))).toBe('Running read_file');
+    expect(progressSummaryText(state({ tool: 'read_file', label: 'read_file - Running read_file' }))).toBe('Running read_file');
+    expect(progressSummaryText(state({ tool: 'read_file', label: 'read_file:read_file' }))).toBe('read_file');
+    expect(progressSummaryText(state({ tool: 'read_file', label: 'read_file: read_file: Reading config' }))).toBe('read_file: Reading config');
+    expect(progressSummaryText(state({ label: 'read_file · read_file: Reading config' }))).toBe('read_file: Reading config');
+    expect(progressSummaryText(state({ tool: 'read_file', label: 'read_file · read_file: Reading config' }))).toBe('read_file: Reading config');
+    expect(progressSummaryText(state({ tool: 'read_file', label: 'Running read_file: read_file' }))).toBe('Running read_file');
+    expect(progressSummaryText(state({ tool: 'read_file', label: 'read_file done: read_file' }))).toBe('read_file done');
+    expect(progressSummaryText(state({ label: 'read_file read_file' }))).toBe('read_file');
+    expect(progressSummaryText(state({ label: 'Running read_file Running read_file' }))).toBe('Running read_file');
+    expect(progressSummaryText(state({ label: 'Running read_file Running read_fi…' }))).toBe('Running read_file');
+    expect(progressSummaryText(state({ tool: 'read_file', label: 'read_file Running read_file' }))).toBe('Running read_file');
+    expect(progressSummaryText(state({ tool: 'read_file', label: 'Running read_file read_file' }))).toBe('Running read_file');
+    expect(progressSummaryText(state({ tool: 'web_search', label: 'Running web_search web search' }))).toBe('Running web_search');
+  });
+
+  it('preserves non-duplicate labels and avoids substring false positives', () => {
+    expect(progressSummaryText(state({ tool: 'web_search', label: 'Looking up API' }))).toBe('web_search: Looking up API');
+    expect(progressSummaryText(state({ tool: 'read_file', label: 'Running read_file: file' }))).toBe('Running read_file: file');
+    expect(progressSummaryText(state({ tool: 'read_file', label: 'Running read_file: package.json' }))).toBe('Running read_file: package.json');
+    expect(progressSummaryText(state({ tool: 'ls', label: 'Calls API' }))).toBe('ls: Calls API');
+    expect(progressSummaryText(state({ tool: 'run', label: 'Running build' }))).toBe('run: Running build');
+    expect(progressSummaryText(state({ label: 'Check src/config: config' }))).toBe('Check src/config: config');
+  });
+
+  it('preserves phase fallback text and elapsed formatting via formatRunProgress', () => {
+    expect(formatRunProgress(state({ phase: 'started', elapsedMs: 2_000 }), NOW, 40)).toBe('starting · 2s');
+    expect(formatRunProgress(state({ phase: 'tool_done', tool: 'read_file', elapsedMs: 5_000 }), NOW, 40)).toBe('read_file done · 5s');
+    expect(formatRunProgress(state({ phase: 'tool_done', elapsedMs: 5_000 }), NOW, 40)).toBe('step done · 5s');
+    expect(formatRunProgress(state({ phase: 'tool', elapsedMs: 65_000 }), NOW, 40)).toBe('working · 1m05s');
+    expect(formatRunProgress(state({ phase: 'tool', tool: 'read_file', label: 'read_file: Running read_file', elapsedMs: 3_000 }), NOW, 40, true)).toBe('Running read_file - 3s');
+  });
+
+  it('does not leak extra reasoning, prompt, or tool IO fields', () => {
+    const dirty = {
+      ...state({ tool: 'read_file', label: 'read_file: Running read_file', elapsedMs: 4_000 }),
+      reasoning: 'PRIVATE_REASONING',
+      prompt: 'PRIVATE_PROMPT',
+      toolInput: 'PRIVATE_INPUT',
+      toolOutput: 'PRIVATE_OUTPUT',
+    } as Parameters<typeof progressSummaryText>[0];
+    const summary = progressSummaryText(dirty);
+    const formatted = formatRunProgress(dirty, NOW, 80);
+    for (const text of [summary, formatted]) {
+      expect(text).toContain('Running read_file');
+      expect(text).not.toContain('PRIVATE_REASONING');
+      expect(text).not.toContain('PRIVATE_PROMPT');
+      expect(text).not.toContain('PRIVATE_INPUT');
+      expect(text).not.toContain('PRIVATE_OUTPUT');
+    }
   });
 });
