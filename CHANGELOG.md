@@ -5,6 +5,18 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-28
+
+### Added
+- Connectors slice 1 (token/PAT fallback, vault, per-bot grants, read/write approvals): GitHub, Slack, Linear, Notion, Sentry, Vercel.
+- Progress events: live run progress (started/tool/finished/failed), sanitized, elapsed rendering.
+- Evidence store and state summaries/compaction UI (`/evidence`, `/state`, Web State tab), redacted.
+- Antigravity delegation via maestro-tools bridge (list_agents/send_to_agent), honest interrupted replies.
+
+### Fixed
+- Timeout caps: CLI idle CPU heartbeat, activity-based bot-message caps, honest errors.
+- EADDRINUSE e2e isolation from live server port; installer tar ownership; doctor exit code; cheap provider pong probe.
+
 ### Added
 - **Timeout caps parity**: documented the Maestro server's `CLI_IDLE_TIMEOUT_SEC` (900, CPU heartbeat), `CLI_MAX_RUN_SEC` (3600 hard), `AGENT_MESSAGE_MAX_MINUTES` (60 quiet) and `AGENT_MESSAGE_HARD_MAX_MINUTES` (240 hard) in README and `termbot(1)`. termBot already forwards its environment to the bundled server; no code change.
 - **MT-175 parity**: `run_command` tool cards invoking `maestro-tools.mjs` display readable summaries (`✉ target: ...` for `send_to_agent`, `☰ list_agents` for `list_agents`). Multicall builds copy `scripts/maestro-mcp.mjs`, `scripts/grokbot-mcp.mjs`, and `scripts/maestro-tools.mjs` into `server/scripts/` when present.
