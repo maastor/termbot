@@ -361,6 +361,7 @@ export type AppEvent =
   | { type: 'checkins_changed'; checkins?: CheckinView }
   | { type: 'goals_changed'; goalId?: string }
   | { type: 'tracking_changed'; itemId?: string }
+  | { type: 'evidence_created'; evidenceId: string; kind: EvidenceKind; ticket?: string }
   | { type: 'telemetry_changed'; status?: TelemetryStatus }
   | { type: 'update_status'; status: ServerUpdateStatus };
 
@@ -1247,4 +1248,46 @@ export interface ConnectorCatalogResponse {
 
 export interface ConnectorPresetResponse {
   preset: ConnectorPreset;
+}
+
+/** Evidence store (POST/GET /api/evidence, GET /api/evidence/:id). */
+export const EVIDENCE_KINDS = ['diff', 'log', 'test', 'screenshot', 'verdict', 'link'] as const;
+export type EvidenceKindPreset = (typeof EVIDENCE_KINDS)[number];
+export type EvidenceKind = EvidenceKindPreset | (string & {});
+
+export interface Evidence {
+  id: string;
+  kind: EvidenceKind;
+  title: string;
+  body?: string | null;
+  url?: string | null;
+  ticket?: string | null;
+  agentId?: string | null;
+  threadId?: string | null;
+  createdAt: number;
+}
+
+export interface CreateEvidenceInput {
+  kind: EvidenceKind;
+  title: string;
+  body?: string;
+  url?: string;
+  ticket?: string;
+  agentId?: string;
+  threadId?: string;
+}
+
+export interface ListEvidenceQuery {
+  kind?: string;
+  ticket?: string;
+  agentId?: string;
+  limit?: number;
+}
+
+export interface EvidenceResponse {
+  evidence: Evidence;
+}
+
+export interface EvidenceListResponse {
+  evidence: Evidence[];
 }

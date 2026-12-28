@@ -82,6 +82,7 @@ export function termbotSlashCommands(opts: { multipleChats?: boolean; parallelTa
     { name: 'evals', description: 'Inspect eval cases and suite runs', usage: 'Use: /evals', insertText: '/evals' },
     { name: 'goals', description: 'Inspect and manage durable goals and activity', usage: 'Use: /goals', insertText: '/goals' },
     { name: 'tracking', description: 'Track commitments, due dates, and activity', usage: 'Use: /tracking [open|done|cancelled|due|upcoming|reservation|delivery|reminder|project]', insertText: '/tracking' },
+    { name: 'evidence', description: 'List and show evidence by kind or ticket', usage: 'Use: /evidence [kind|ticket] | /evidence show <id>', insertText: '/evidence' },
     { name: 'telemetry', description: 'Toggle, inspect, and clear opt-in anonymous telemetry', usage: 'Use: /telemetry', insertText: '/telemetry' },
     { name: 'connectors', description: 'Browse and install from MCP connector catalog', usage: 'Use: /connectors [stdio|http|read|read-write]', insertText: '/connectors' },
     { name: 'channels', description: 'Manage Telegram bot fleet, pairing, chats, and routes', usage: 'Use: /channels', insertText: '/channels' },

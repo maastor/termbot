@@ -327,6 +327,13 @@ The separate checkout starts at committed HEAD without uncommitted edits.
 \fBt\fR opens task details.
 \fBp\fR shows saved PR status or asks for a PR number when configured.
 A refresh checks the linked PR head, not unpublished local edits.
+.TP
+.B /evidence \fR[\fIkind\fR|\fIticket\fR] \fR| \fB/evidence show \fIid
+List stored evidence newest\-first, filtered by kind (\fBdiff\fR, \fBlog\fR, \fBtest\fR,
+\fBscreenshot\fR, \fBverdict\fR, \fBlink\fR or a custom slug) or ticket (e.g. \fBMT\-205\fR).
+\fB/evidence show \fIid\fR renders kind, title, ticket, url and a truncated body.
+Values are redacted client\-side. On older servers without \fB/api/evidence\fR, termBot shows
+"Evidence unavailable" without crashing.
 .SS Secrets, group chats, usage and pause (servers that have them)
 .TP
 .B S
