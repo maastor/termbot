@@ -6,6 +6,7 @@ import { sanitizeInline, truncate, width } from '../term/width.js';
 import { hints, type KeyCtx } from '../state/keymap.js';
 import { activeThread, DEFAULT_CHAT, MAIN_CHAT_ID, selectedChatId, thread, VIEWS, type Model, type View } from '../state/model.js';
 import { activeChatTitle, activeTasksForThread, agentActiveTaskCount, agentHasRunningWork, cardContextParts, compareActiveTasks, isActiveTaskStatus, openChatTabsForAgent, tasksForThread, type ChatTab } from '../state/chats.js';
+import { activeRunProgress, activeRunProgressForAgent, formatRunProgress, liveElapsedMs } from '../state/progress.js';
 import { avatarLines } from './avatar.js';
 import { shortWhen, SPINNER, SPINNER_ASCII, startOfDay } from './format.js';
 import { formatContextMeter } from './context-meter.js';
@@ -93,7 +94,9 @@ export function transcriptOf(m: Model, agentId: string, w: number): Transcript {
   const hasRoutes = Object.keys(m.routes).length > 0;
   const revision = (x: Message) => messageRevision(x, hasRoutes ? m.routes[x.id] : undefined);
   const expanded = m.chat[thId]?.expanded ?? {};
-  const envSig = JSON.stringify([w, m.theme.name, ascii(m), spriteMode(m), m.running.has(thId), startOfDay(m.now),
+  const progress = activeRunProgress(m, thId);
+  const progressSig = progress ? [progress.phase, progress.tool ?? '', progress.label ?? '', progress.at, Math.floor(liveElapsedMs(progress, m.now) / 1000)] : null;
+  const envSig = JSON.stringify([w, m.theme.name, ascii(m), spriteMode(m), m.running.has(thId), progressSig, startOfDay(m.now),
     expanded, m.agentMessages, m.agents.map(a => [a.id, a.name, a.avatar, a.color])]);
   const hit = memo.get(thId);
   const delta = messages.length - (hit?.revisions.length ?? 0);
@@ -102,7 +105,7 @@ export function transcriptOf(m: Model, agentId: string, w: number): Transcript {
   if (sameTail && !delta) return hit.tr;
   const opts = {
     theme: m.theme, width: w, agent, agentsById: new Map(m.agents.map((a) => [a.id, a])), sentBy: new Map(m.agentMessages.filter((r) => r.senderMessageId).map((r) => [r.senderMessageId!, r])), routes: m.routes, expanded,
-    running: m.running.has(thId), frame: m.frame, now: m.now, ascii: ascii(m), spriteMode: spriteMode(m),
+    running: m.running.has(thId), progress, frame: m.frame, now: m.now, ascii: ascii(m), spriteMode: spriteMode(m),
   };
   const older = sameTail && !hit.tr.live && hit.firstVis ? messages.slice(0, delta) : null;
   const tr = (older && hit?.firstVis && prependTranscript(older, hit.tr, hit.firstVis, opts, true)) || buildTranscript(messages, opts);
@@ -251,7 +254,7 @@ function badges(m: Model, a: Agent): Line {
   if (isPaused(m, a.id)) out.push({ text: `${ascii(m) ? '||' : '⏸'} `, style: { fg: C(t.warn) } });
   const activeTasks = m.features.parallelTasks ? agentActiveTaskCount(m, a.id) : 0;
   if (activeTasks > 0) out.push({ text: `${ascii(m) ? 'T' : '⇉'}${activeTasks} `, style: { fg: C(t.accent2), bold: true } });
-  if (agentHasRunningWork(m, a.id)) out.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} `, style: { fg: C(t.running) } });
+  if (agentHasRunningWork(m, a.id) || !!activeRunProgressForAgent(m, a.id)) out.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} `, style: { fg: C(t.running) } });
   return out;
 }
 
@@ -314,6 +317,11 @@ function drawRow(f: Frame, m: Model, a: Agent, r: Rect, clip: { top: number; bot
   });
   draw(1, (y) => {
     f.line(r.x, y, sp[1] ?? [], 6);
+    const prog = activeRunProgressForAgent(m, a.id);
+    if (prog) {
+      f.text(nameX, y, formatRunProgress(prog, m.now, Math.max(3, r.w - 7), ascii(m)), { fg: C(focused ? t.selFg : t.running), dim: mono });
+      return;
+    }
     const text = pv?.text ? (pv.role === 'user' ? `You: ${pv.text}` : pv.text) : a.title || a.description || 'No messages yet';
     f.text(nameX, y, truncate(text, Math.max(3, r.w - 7)), { fg: C(focused ? t.selFg : t.dim), dim: mono });
   });
@@ -390,11 +398,18 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
   const sub: { text: string; style: Style; hit?: 'header-tasks' | 'header-approvals' }[] = [];
   const thId = activeThread(m, agent.id) ?? thread(agent.id);
   const running = m.running.has(thId);
+  const progress = activeRunProgress(m, thId);
+  const subMaxW = r.w - (tx - r.x) - 2;
   const activeTaskN = m.features.parallelTasks ? activeTasksForThread(m, thId).length : 0;
-  if (running) sub.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} working · ^c to stop`, style: { fg: C(t.running) } });
+  if (progress) {
+    const spin = (ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)];
+    const stopHint = running ? (ascii(m) ? ' - ^c to stop' : ' · ^c to stop') : '';
+    const budget = Math.max(8, subMaxW - width(spin) - 1 - width(stopHint));
+    sub.push({ text: `${spin} ${formatRunProgress(progress, m.now, budget, ascii(m))}${stopHint}`, style: { fg: C(t.running) } });
+  } else if (running) sub.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} working · ^c to stop`, style: { fg: C(t.running) } });
   else if (activeTaskN > 0) sub.push({ text: `${(ascii(m) ? SPINNER_ASCII : SPINNER)[m.frame % (ascii(m) ? 4 : 10)]} ${activeTaskN} task${activeTaskN > 1 ? 's' : ''} active · ${m.focus === 'input' ? '/tasks' : 't inspect'}`, style: { fg: C(t.running) }, hit: 'header-tasks' });
   const peer = m.features.messagingV2 ? peerLabel(m.peers[agent.id]) : null;
-  if (peer && !running) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '*' : '●'} ${peer}`, style: { fg: C(t.accent2) } });
+  if (peer && !running && !progress) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '*' : '●'} ${peer}`, style: { fg: C(t.accent2) } });
   if (isPaused(m, agent.id)) {
     const typing = m.focus === 'input';
     const otherBot = m.botCursor !== agent.id;
@@ -409,7 +424,6 @@ export function drawHeader(f: Frame, m: Model, r: Rect, agent: Agent, big: boole
   if (pend) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '!' : '⚠'} ${pend} pending approval${pend > 1 ? 's' : ''}`, style: { fg: C(t.warn) }, hit: 'header-approvals' });
   if (m.features.takeover && m.takeovers.some((x) => x.agentId === agent.id)) sub.push({ text: `${sub.length ? '  ' : ''}${ascii(m) ? '||' : '⏸'} waiting for you in the browser`, style: { fg: C(t.warn), bold: true } });
   if (sub.length) {
-    const subMaxW = r.w - (tx - r.x) - 2;
     f.line(tx, ty + 1, clipLine(sub, subMaxW));
     let off = 0;
     for (const seg of sub) {

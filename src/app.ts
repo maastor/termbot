@@ -389,7 +389,7 @@ export async function runApp(o: AppOpts): Promise<number> {
   stdout.on('resize', onResize);
   const ticker = setInterval(() => {
     tick(m, Date.now());
-    const animating = m.running.size > 0 || anyActiveChatTasks(m) || !!m.toast || m.conn.state !== 'online' || m.agentMessages.some((r) => r.status === 'running' || r.status === 'queued');
+    const animating = m.running.size > 0 || Object.keys(m.runProgress).length > 0 || anyActiveChatTasks(m) || !!m.toast || m.conn.state !== 'online' || m.agentMessages.some((r) => r.status === 'running' || r.status === 'queued');
     if (animating || m.frame % 300 === 0) requestRender();
   }, 100);
   render();
