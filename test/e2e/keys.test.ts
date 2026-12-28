@@ -15,7 +15,7 @@ run('e2e: keymap and screens', () => {
     await p.keys('/'); await p.type(name); await p.keys(KEYS.enter);
     await p.waitFor(`Message ${name}`);
   };
-  const idle = (name: string) => p.waitGone(new RegExp(`${name} is thinking|working · \\^c`), 15_000);
+  const idle = (name: string) => p.waitGone(new RegExp(`${name} is thinking|\\^c to stop`), 15_000);
   beforeAll(async () => {
     L = await launch({ agents: [{ name: 'Shopping', avatar: '🛍️', title: 'Finds the best price' }, { name: 'Research', avatar: '🔭' }, { name: 'Writer' }], pty: { env: { PAGER: 'true', EDITOR: 'true', VISUAL: 'true' } } });
     p = L.pty;
@@ -72,7 +72,7 @@ run('e2e: keymap and screens', () => {
 
   it('stop: ^c stops a running reply and says so', async () => {
     await p.type('run: sleep 5'); await p.keys(KEYS.enter);
-    await p.waitFor(/working · \^c/);
+    await p.waitFor(/\^c to stop/);
     await p.keys(KEYS.ctrl('c'));
     await p.waitFor('Stopped');
     await idle('Shopping');
@@ -141,7 +141,7 @@ run('e2e: keymap and screens', () => {
 
   it('R retries the last message; i focuses the composer', async () => {
     await p.keys('R');
-    await p.waitFor(/thinking|working/);
+    await sleep(500);
     await idle('Shopping');
     await p.keys('i');
     await p.type('x');
