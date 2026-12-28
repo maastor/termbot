@@ -1,5 +1,6 @@
 import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalAuditEntry, ApprovalPolicy, BulkDenyFilter, BulkDenyResult, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemoryBudget, MemorySettings, MemorySettingsPatch, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, UpkeepJournalEntry, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, ChannelRoute, ChannelRouteInput, ChannelRoutePatch, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, RepositoryOptions, RepositoryReview, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, CompactResult, SidebarInput, SidebarState, McpServerView, SharedTableColumn, SharedTableSummary, SharedTableRow, SharedTableRowsPage } from './types.js';
-import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups, RunTrace, RunsResponse, ServerUpdateStatus, VaultSummary, VaultCredentialView, VaultGrantView, VaultAuditEntry, VaultScopeKind, VaultAuditAction, EvalCaseView, EvalRunSummary, EvalRunDetail, Goal, GoalActivity, GoalStatus, GoalsListResponse, GoalDetailResponse, GoalActivityListResponse, CreateGoalInput, UpdateGoalInput, CreateGoalActivityInput, GoalCheckinSlot, GoalCheckinsView, UpdateGoalCheckinsInput, GoalCheckinPreviewInput, GoalCheckinRunInput, GoalCheckinRunResult, TrackingKind, TrackingStatus, TrackingDueFilter, TrackedItem, TrackedActivity, TrackingListResponse, TrackedItemDetailResponse, TrackedActivityListResponse, CreateTrackedItemInput, UpdateTrackedItemInput, CreateTrackedActivityInput, TrackingReminderCheckResult, TelemetryStatus, TelemetryQueueSnapshot, TelemetryClearResult, TelemetrySnapshotResult, TelemetryFlushResult, ConnectorCatalogResponse, ConnectorPreset, ConnectorPresetResponse, ConnectorRisk, ConnectorTransport } from './types.js';
+import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups, RunTrace, RunsResponse, ServerUpdateStatus, VaultSummary, VaultCredentialView, VaultGrantView, VaultAuditEntry, VaultScopeKind, VaultAuditAction, EvalCaseView, EvalRunSummary, EvalRunDetail, Goal, GoalActivity, GoalStatus, GoalsListResponse, GoalDetailResponse, GoalActivityListResponse, CreateGoalInput, UpdateGoalInput, CreateGoalActivityInput, GoalCheckinSlot, GoalCheckinsView, UpdateGoalCheckinsInput, GoalCheckinPreviewInput, GoalCheckinRunInput, GoalCheckinRunResult, TrackingKind, TrackingStatus, TrackingDueFilter, TrackedItem, TrackedActivity, TrackingListResponse, TrackedItemDetailResponse, TrackedActivityListResponse, CreateTrackedItemInput, UpdateTrackedItemInput, CreateTrackedActivityInput, TrackingReminderCheckResult, TelemetryStatus, TelemetryQueueSnapshot, TelemetryClearResult, TelemetrySnapshotResult, TelemetryFlushResult, ConnectorCatalogResponse, ConnectorPreset, ConnectorPresetResponse, ConnectorRisk, ConnectorTransport, Evidence, CreateEvidenceInput, ListEvidenceQuery, EvidenceResponse, EvidenceListResponse } from './types.js';
+import { redactEvidence } from './evidence.js';
 import type { RepositoryDelivery } from './repository-delivery.js';
 
 /**
@@ -909,6 +910,48 @@ export class Api {
     try {
       const raw = await this.get<ConnectorPresetResponse | ConnectorPreset>(`/api/connectors/catalog/${enc(id)}`);
       return raw && typeof raw === 'object' && 'preset' in raw ? raw.preset : raw;
+    } catch (e) {
+      if (isAbsentEndpoint(e, false)) return null;
+      throw e;
+    }
+  }
+
+  // ---- evidence store (POST/GET /api/evidence, GET /api/evidence/:id) ----
+  async createEvidence(input: CreateEvidenceInput): Promise<Evidence> {
+    const body: CreateEvidenceInput = { kind: input.kind, title: input.title };
+    if (input.body !== undefined) body.body = input.body;
+    if (input.url !== undefined) body.url = input.url;
+    if (input.ticket !== undefined) body.ticket = input.ticket;
+    if (input.agentId !== undefined) body.agentId = input.agentId;
+    if (input.threadId !== undefined) body.threadId = input.threadId;
+    const redactedBody = redactEvidence(body);
+    const raw = await this.post<EvidenceResponse | Evidence>('/api/evidence', redactedBody);
+    const ev = raw && typeof raw === 'object' && 'evidence' in raw ? raw.evidence : raw;
+    return redactEvidence(ev);
+  }
+
+  async listEvidence(q: ListEvidenceQuery = {}): Promise<Evidence[] | null> {
+    const qs = new URLSearchParams();
+    if (q.kind !== undefined && q.kind !== '') qs.set('kind', q.kind);
+    if (q.ticket !== undefined && q.ticket !== '') qs.set('ticket', q.ticket);
+    if (q.agentId !== undefined && q.agentId !== '') qs.set('agentId', q.agentId);
+    if (q.limit !== undefined) qs.set('limit', String(q.limit));
+    const suffix = qs.size ? `?${qs}` : '';
+    try {
+      const raw = await this.get<EvidenceListResponse | Evidence[]>(`/api/evidence${suffix}`);
+      const items = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' && Array.isArray(raw.evidence) ? raw.evidence : []);
+      return items.map((ev) => redactEvidence(ev));
+    } catch (e) {
+      if (isAbsentEndpoint(e, true)) return null;
+      throw e;
+    }
+  }
+
+  async getEvidence(id: string): Promise<Evidence | null> {
+    try {
+      const raw = await this.get<EvidenceResponse | Evidence>(`/api/evidence/${enc(id)}`);
+      const ev = raw && typeof raw === 'object' && 'evidence' in raw ? raw.evidence : raw;
+      return ev ? redactEvidence(ev) : null;
     } catch (e) {
       if (isAbsentEndpoint(e, false)) return null;
       throw e;

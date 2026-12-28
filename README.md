@@ -271,6 +271,7 @@ In the composer, letters such as `P`, `O` and `?` are text. `S-tab` moves to the
 | | `↑ ↓`, `M-b M-f` | This chat's history at first/last line, move by word |
 | | `^o`, `^x` | `$EDITOR`, attach an image (up to 4, 8 MiB each) |
 | | `/operator`, `/search [text]`, `/repo` | Open Operator, search transcripts, open this chat's repository tasks |
+| | `/evidence [kind\|ticket]`, `/evidence show <id>` | List evidence newest-first (by kind or ticket), or inspect one item (redacted) |
 | | `/btw [#N] <question>` | Ask a standalone question and read the answer in Operator |
 | Approvals list `^p` | `↑ ↓`, `i`, `enter` | Select a request, inspect an approval, focus the selected card |
 | Focused approval | `i y n esc` | Inspect, allow once, deny, leave pending |
