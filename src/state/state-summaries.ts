@@ -39,6 +39,7 @@ export type ParsedStateSummaryArgs =
 const STATUS_CYCLE: (StateSummaryStatusPreset | null)[] = [null, ...STATE_SUMMARY_STATUSES];
 const TICKET_RE = /^(?:[A-Z][A-Z0-9]{0,9}-\d+|[a-z]{2,5}-\d+)$/;
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
+const STATUS_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/i;
 const STATUS_SET = new Set<string>(STATE_SUMMARY_STATUSES);
 
 const LIST_USAGE = 'Usage: /state [ticket|status] | /state show <id> | /state compact <id>';
@@ -100,7 +101,7 @@ export function parseStateSummaryArgs(arg: string): ParsedStateSummaryArgs {
     }
     if (lower.startsWith('status:')) {
       const val = tok.slice(7).trim();
-      if (!val || !SLUG_RE.test(val)) return { mode: 'invalid', error: LIST_USAGE };
+      if (!val || !STATUS_SLUG_RE.test(val)) return { mode: 'invalid', error: LIST_USAGE };
       status = val.toLowerCase();
       continue;
     }
@@ -114,7 +115,7 @@ export function parseStateSummaryArgs(arg: string): ParsedStateSummaryArgs {
       status = lower;
     } else if (TICKET_RE.test(tok)) {
       ticket = tok.toUpperCase();
-    } else if (SLUG_RE.test(tok)) {
+    } else if (STATUS_SLUG_RE.test(tok)) {
       status = lower;
     } else {
       return { mode: 'invalid', error: LIST_USAGE };
@@ -164,9 +165,7 @@ function stateHead(state: StateSummaryAdminState): string[] {
 
 function statusTone(status: string): AdminRow['tone'] {
   if (status === 'done') return 'ok';
-  if (status === 'blocked' || status === 'paused') return 'warn';
-  if (status === 'failed') return 'err';
-  if (status === 'archived') return 'dim';
+  if (status === 'blocked') return 'warn';
   return undefined;
 }
 
@@ -389,7 +388,7 @@ export function openStateSummaries(
     screen: 'state-summaries',
     title: 'State Summaries',
     empty: 'No state summaries recorded yet.',
-    on: ['state_summary_created', 'state_summary_updated', 'state_summary_compacted', 'state_summaries_changed', 'resync'],
+    on: ['state_summary_changed', 'state_summary_created', 'state_summary_updated', 'state_summary_compacted', 'resync'],
     filterStatus: opts.status ?? null,
     filterTicket: opts.ticket ?? null,
     filterPreset: opts.preset ?? null,

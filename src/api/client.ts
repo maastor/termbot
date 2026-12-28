@@ -961,11 +961,14 @@ export class Api {
 
   // ---- state summaries (POST/GET /api/state-summaries, GET/PATCH /:id, POST /:id/compact) ----
   async createStateSummary(input: CreateStateSummaryInput): Promise<StateSummary> {
-    const body: CreateStateSummaryInput = { preset: input.preset, summary: input.summary };
+    const body: CreateStateSummaryInput = {
+      preset: input.preset,
+      status: input.status,
+      summary: input.summary,
+    };
     if (input.ticket !== undefined) body.ticket = input.ticket;
     if (input.agentId !== undefined) body.agentId = input.agentId;
     if (input.chatId !== undefined) body.chatId = input.chatId;
-    if (input.status !== undefined) body.status = input.status;
     if (input.next !== undefined) body.next = input.next;
     if (input.blockers !== undefined) body.blockers = [...input.blockers];
     if (input.evidenceIds !== undefined) body.evidenceIds = [...input.evidenceIds];
@@ -1007,10 +1010,6 @@ export class Api {
 
   async patchStateSummary(id: string, input: PatchStateSummaryInput): Promise<StateSummary> {
     const body: PatchStateSummaryInput = {};
-    if (input.ticket !== undefined) body.ticket = input.ticket;
-    if (input.agentId !== undefined) body.agentId = input.agentId;
-    if (input.chatId !== undefined) body.chatId = input.chatId;
-    if (input.preset !== undefined) body.preset = input.preset;
     if (input.status !== undefined) body.status = input.status;
     if (input.summary !== undefined) body.summary = input.summary;
     if (input.next !== undefined) body.next = input.next;

@@ -11,6 +11,7 @@ import { termbotSlashCommands } from '../../src/state/composer.js';
 import {
   STATE_BLOCKER_TRUNCATE_CHARS,
   STATE_NEXT_TRUNCATE_CHARS,
+  STATE_SUMMARY_STATUSES,
   STATE_SUMMARY_TRUNCATE_CHARS,
   formatCompactionLine,
   formatStateSummaryDetail,
@@ -67,7 +68,7 @@ const sampleStates: StateSummary[] = [
     id: 'st-mid',
     ticket: 'MT-206',
     preset: 'checkpoint',
-    status: 'active',
+    status: 'working',
     summary: 'Drafting client and overlay',
     next: 'Add redaction helper',
     blockers: [],
@@ -150,7 +151,7 @@ describe('State summary redaction & normalization', () => {
     const raw = {
       id: 'st-min',
       preset: 'checkpoint',
-      status: 'active',
+      status: 'working',
       summary: 'Bearer tok_abc123456',
       createdAt: NOW,
       updatedAt: NOW,
@@ -187,7 +188,7 @@ describe('Api state summary methods & absent-endpoint handling', () => {
       agentId: grok.id,
       chatId: 'main',
       preset: 'checkpoint',
-      status: 'active',
+      status: 'working',
       summary: 'Key sk-send123456',
       next: 'Use https://u:pw@host/p',
       blockers,
@@ -202,11 +203,11 @@ describe('Api state summary methods & absent-endpoint handling', () => {
         header: '1',
         body: {
           preset: 'checkpoint',
+          status: 'working',
           summary: 'Key [redacted]',
           ticket: 'MT-206',
           agentId: grok.id,
           chatId: 'main',
-          status: 'active',
           next: 'Use https://u:[redacted]@host/p',
           blockers: ['token=[redacted]'],
           evidenceIds: ['ev-1'],
@@ -272,11 +273,12 @@ describe('Api state summary methods & absent-endpoint handling', () => {
     expect(got?.summary).toBe('secret=[redacted]');
 
     const patched = await api.patchStateSummary('st-new', {
-      status: 'paused',
+      status: 'verifying',
+      summary: 'Patched secret=s1',
       next: null,
-      ticket: null,
       blockers: ['api_key=patchsecret'],
-      ...({ ignored: 'nope' } as Record<string, unknown>),
+      evidenceIds: ['ev-2'],
+      ...({ ticket: 'MT-999', agentId: 'a1', chatId: 'c1', preset: 'handoff', ignored: 'nope' } as Record<string, unknown>),
     });
     expect(patched.summary).toBe('secret=[redacted]');
 
@@ -290,7 +292,13 @@ describe('Api state summary methods & absent-endpoint handling', () => {
         method: 'PATCH',
         path: '/api/state-summaries/st-new',
         header: '1',
-        body: { status: 'paused', next: null, ticket: null, blockers: ['api_key=[redacted]'] },
+        body: {
+          status: 'verifying',
+          summary: 'Patched secret=[redacted]',
+          next: null,
+          blockers: ['api_key=[redacted]'],
+          evidenceIds: ['ev-2'],
+        },
       },
       { method: 'POST', path: '/api/state-summaries/st-new/compact', header: '1', body: {} },
     ]);
@@ -345,22 +353,31 @@ describe('Api state summary methods & absent-endpoint handling', () => {
     const apiFail = new Api({ baseUrl: 'http://127.0.0.1:7777', fetchImpl: fail.fetchImpl });
     await expect(apiFail.listStateSummaries()).rejects.toThrow('Server boom');
     await expect(apiFail.getStateSummary('st-1')).rejects.toThrow('Get boom');
-    await expect(apiFail.createStateSummary({ preset: 'checkpoint', summary: 'x' })).rejects.toThrow('Server boom');
+    await expect(apiFail.createStateSummary({ preset: 'checkpoint', status: 'working', summary: 'x' })).rejects.toThrow('Server boom');
     await expect(apiFail.patchStateSummary('st-1', { status: 'done' })).rejects.toThrow('Get boom');
     await expect(apiFail.compactStateSummary('st-1')).rejects.toThrow('Compact boom');
   });
 });
 
 describe('State summary arg parsing, sorting & formatting', () => {
+  it('uses exact contract status built-ins with no underscores', () => {
+    expect(STATE_SUMMARY_STATUSES).toEqual(['ready', 'working', 'blocked', 'verifying', 'done']);
+    expect(STATE_SUMMARY_STATUSES.some((s) => s.includes('_'))).toBe(false);
+  });
+
   it('parses /state tickets, statuses, presets, show <id>, compact <id>, and rejects invalid input', () => {
     expect(parseStateSummaryArgs('')).toEqual({ mode: 'list' });
     expect(parseStateSummaryArgs('MT-206')).toEqual({ mode: 'list', ticket: 'MT-206' });
     expect(parseStateSummaryArgs('mt-206')).toEqual({ mode: 'list', ticket: 'MT-206' });
-    expect(parseStateSummaryArgs('blocked')).toEqual({ mode: 'list', status: 'blocked' });
+    for (const status of ['ready', 'working', 'blocked', 'verifying', 'done']) {
+      expect(parseStateSummaryArgs(status)).toEqual({ mode: 'list', status });
+    }
     expect(parseStateSummaryArgs('MT-206 BLOCKED')).toEqual({ mode: 'list', ticket: 'MT-206', status: 'blocked' });
     expect(parseStateSummaryArgs('preset:handoff')).toEqual({ mode: 'list', preset: 'handoff' });
     expect(parseStateSummaryArgs('show st-42')).toEqual({ mode: 'show', id: 'st-42' });
     expect(parseStateSummaryArgs('compact st-42')).toEqual({ mode: 'compact', id: 'st-42' });
+    expect(parseStateSummaryArgs('in_progress').mode).toBe('invalid');
+    expect(parseStateSummaryArgs('status:in_progress').mode).toBe('invalid');
     expect(parseStateSummaryArgs('show').mode).toBe('invalid');
     expect(parseStateSummaryArgs('compact').mode).toBe('invalid');
     expect(parseStateSummaryArgs('ticket:bad!').mode).toBe('invalid');
@@ -456,9 +473,18 @@ describe('/state slash command, overlay, compact 409, SSE reload & 404 graceful 
 
     // SSE reload
     const beforeCalls = ctx.calls.filter((c) => c.name === 'listStateSummaries').length;
-    onEvent(m, { type: 'state_summary_updated', stateId: 'st-new', ticket: 'MT-206' }, ctx);
+    onEvent(m, { type: 'state_summary_changed', stateId: 'st-new', ticket: 'MT-206', status: 'blocked' }, ctx);
     await settle(ctx);
     expect(ctx.calls.filter((c) => c.name === 'listStateSummaries').length).toBe(beforeCalls + 1);
+
+    // `f` cycles filterStatus through exact contract built-ins and back to null
+    const expectedCycle: (string | undefined)[] = ['ready', 'working', 'blocked', 'verifying', 'done', undefined];
+    for (const expectedStatus of expectedCycle) {
+      update(m, { type: 'key', key: key('f') }, ctx);
+      await settle(ctx);
+      const lastArg = ctx.calls.filter((c) => c.name === 'listStateSummaries').at(-1)?.args[0] as Record<string, unknown>;
+      expect(lastArg.status).toBe(expectedStatus);
+    }
 
     // Enter opens show detail overlay
     update(m, { type: 'key', key: key('enter') }, ctx);

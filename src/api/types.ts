@@ -365,7 +365,7 @@ export type AppEvent =
   | { type: 'state_summary_created'; stateId?: string; ticket?: string }
   | { type: 'state_summary_updated'; stateId?: string; ticket?: string }
   | { type: 'state_summary_compacted'; stateId?: string; ticket?: string }
-  | { type: 'state_summaries_changed'; stateId?: string; ticket?: string }
+  | { type: 'state_summary_changed'; stateId: string; ticket?: string; status: StateSummaryStatus }
   | { type: 'telemetry_changed'; status?: TelemetryStatus }
   | { type: 'update_status'; status: ServerUpdateStatus };
 
@@ -1297,7 +1297,7 @@ export interface EvidenceListResponse {
 }
 
 /** State summaries (POST/GET /api/state-summaries, GET/PATCH /api/state-summaries/:id, POST /api/state-summaries/:id/compact). */
-export const STATE_SUMMARY_STATUSES = ['active', 'in_progress', 'blocked', 'paused', 'done', 'failed', 'archived'] as const;
+export const STATE_SUMMARY_STATUSES = ['ready', 'working', 'blocked', 'verifying', 'done'] as const;
 export type StateSummaryStatusPreset = (typeof STATE_SUMMARY_STATUSES)[number];
 export type StateSummaryStatus = StateSummaryStatusPreset | (string & {});
 
@@ -1332,7 +1332,7 @@ export interface CreateStateSummaryInput {
   agentId?: string;
   chatId?: string;
   preset: string;
-  status?: StateSummaryStatus;
+  status: StateSummaryStatus;
   summary: string;
   next?: string;
   blockers?: string[];
@@ -1340,10 +1340,6 @@ export interface CreateStateSummaryInput {
 }
 
 export interface PatchStateSummaryInput {
-  ticket?: string | null;
-  agentId?: string | null;
-  chatId?: string | null;
-  preset?: string;
   status?: StateSummaryStatus;
   summary?: string;
   next?: string | null;
