@@ -224,13 +224,224 @@ export function formatElapsedMs(ms: number): string {
   return `${hrs}h${mins}m`;
 }
 
-export function progressSummaryText(p: RunProgressState): string {
-  if (p.label && p.tool) {
-    if (p.label.toLowerCase().includes(p.tool.toLowerCase())) return p.label;
-    return `${p.tool}: ${p.label}`;
+const PROGRESS_SEPARATORS: RegExp[] = [/:\s+/, /\s+[·|]\s*/, /\s*[·|]\s+/, /\s+[-–—]\s+/];
+const LEADING_VERB_RE = /^(?:running|finished|starting|calling|executing|using|completing|completed)\s+/i;
+const TRAILING_DONE_RE = /\s+(?:done|finished|complete|completed)$/i;
+
+function normalizeTokens(s: string): string[] {
+  const cleaned = s
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .toLowerCase()
+    .trim();
+  return cleaned ? cleaned.split(' ').filter(Boolean) : [];
+}
+
+function stripEllipsis(s: string): { text: string; truncated: boolean } {
+  const trimmed = s.trim();
+  const stripped = trimmed.replace(/(?:\u2026|\.{2,})+$/, '');
+  return { text: stripped.trim(), truncated: stripped !== trimmed };
+}
+
+function matchesCompactTokens(
+  lTokens: string[],
+  tCompact: string,
+  lTruncated: boolean,
+  tTruncated: boolean,
+  allowTruncated: boolean,
+): boolean {
+  for (let i = 0; i < lTokens.length; i++) {
+    let acc = '';
+    for (let j = i; j < lTokens.length; j++) {
+      acc += lTokens[j];
+      if (acc === tCompact) return true;
+      if (acc.length >= tCompact.length) break;
+    }
   }
-  if (p.label) return p.label;
-  if (p.tool) return p.phase === 'tool_done' ? `${p.tool} done` : p.tool;
+  if (!allowTruncated) return false;
+  for (let i = 0; i < lTokens.length; i++) {
+    const lSuffix = lTokens.slice(i).join('');
+    if (
+      tTruncated
+      && tCompact.length >= 4
+      && (lSuffix.startsWith(tCompact) || (lTruncated && lSuffix.length >= 4 && tCompact.startsWith(lSuffix)))
+    ) {
+      return true;
+    }
+    if (lTruncated && lSuffix.length >= 4 && tCompact.startsWith(lSuffix)) {
+      return true;
+    }
+    if (
+      (lSuffix.length >= 8 && lSuffix.length >= Math.ceil(tCompact.length * 0.6) && tCompact.startsWith(lSuffix))
+      || (tCompact.length >= 8 && tCompact.length >= Math.ceil(lSuffix.length * 0.6) && lSuffix.startsWith(tCompact))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function labelMentionsTool(label: string, tool: string): boolean {
+  const lInfo = stripEllipsis(label);
+  const tInfo = stripEllipsis(tool);
+  const lTokens = normalizeTokens(lInfo.text);
+  const tTokens = normalizeTokens(tInfo.text);
+  if (!lTokens.length || !tTokens.length) return false;
+  const tCompact = tTokens.join('');
+  if (matchesCompactTokens(lTokens, tCompact, lInfo.truncated, tInfo.truncated, true)) return true;
+  const segments = tInfo.text.split(/[/:.]/).filter(Boolean);
+  if (segments.length > 1) {
+    const leafCompact = normalizeTokens(segments[segments.length - 1]).join('');
+    if (
+      leafCompact.length >= 3
+      && matchesCompactTokens(lTokens, leafCompact, lInfo.truncated, tInfo.truncated, leafCompact.length >= 4)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isToolLikeToken(token: string, tool?: string): boolean {
+  if (/[_\-/:.\u2026]/.test(token)) return true;
+  if (/[a-z0-9][A-Z]|[A-Z]{2,}[a-z]/.test(token)) return true;
+  return Boolean(tool && labelMentionsTool(token, tool));
+}
+
+function splitProgressSeparator(s: string): [string, string] | null {
+  for (const re of PROGRESS_SEPARATORS) {
+    const m = re.exec(s);
+    if (m && m.index > 0) {
+      const head = s.slice(0, m.index).trim();
+      const tail = s.slice(m.index + m[0].length).trim();
+      if (head && tail) return [head, tail];
+    }
+  }
+  if (!/\s/.test(s)) {
+    for (let idx = s.indexOf(':'); idx !== -1; idx = s.indexOf(':', idx + 1)) {
+      if (idx === 0 || idx === s.length - 1) continue;
+      const head = s.slice(0, idx);
+      const tail = s.slice(idx + 1);
+      if (labelMentionsTool(tail, head) && labelMentionsTool(head, tail)) {
+        return [head, tail];
+      }
+    }
+  }
+  return null;
+}
+
+function chunksMatchAsTool(prevChunk: string, tailChunk: string, prevLen: number, tailLen: number): boolean {
+  const pInfo = stripEllipsis(prevChunk);
+  const qInfo = stripEllipsis(tailChunk);
+  const pCompact = normalizeTokens(pInfo.text).join('');
+  const qCompact = normalizeTokens(qInfo.text).join('');
+  if (!pCompact || !qCompact) return false;
+  if (pCompact === qCompact) return true;
+  if (prevLen === 1 && tailLen === 1 && labelMentionsTool(prevChunk, tailChunk) && labelMentionsTool(tailChunk, prevChunk)) {
+    return true;
+  }
+  if (qInfo.truncated && qCompact.length >= 4 && pCompact.startsWith(qCompact)) return true;
+  if (pInfo.truncated && pCompact.length >= 4 && qCompact.startsWith(pCompact)) return true;
+  return false;
+}
+
+function dedupProgressLabel(rawLabel: string, tool?: string): string {
+  let current = rawLabel.trim();
+  if (!current) return '';
+  for (let pass = 0; pass < 4; pass++) {
+    const prev = current;
+    const split = splitProgressSeparator(current);
+    if (split) {
+      const [head, tail] = split;
+      const headCore = head.replace(LEADING_VERB_RE, '').replace(TRAILING_DONE_RE, '').trim();
+      if (headCore && headCore !== head && labelMentionsTool(headCore, tail) && labelMentionsTool(tail, headCore)) {
+        current = head;
+        continue;
+      }
+      if (labelMentionsTool(tail, head)) {
+        if (!stripEllipsis(head).truncated && stripEllipsis(tail).truncated && labelMentionsTool(head, tail)) {
+          current = head;
+        } else {
+          current = tail;
+        }
+        continue;
+      }
+      const redundantTail = Boolean(tool && labelMentionsTool(tail, tool) && labelMentionsTool(head, tail))
+        || Boolean(headCore && labelMentionsTool(headCore, tail) && labelMentionsTool(tail, headCore));
+      if (redundantTail) {
+        current = head;
+        continue;
+      }
+    }
+
+    const words = current.split(/\s+/).filter(Boolean);
+    if (words.length >= 2 && words.length % 2 === 0) {
+      const half = words.length / 2;
+      const first = words.slice(0, half).join(' ');
+      const second = words.slice(half).join(' ');
+      const fInfo = stripEllipsis(first);
+      const sInfo = stripEllipsis(second);
+      const fCompact = normalizeTokens(fInfo.text).join('');
+      const sCompact = normalizeTokens(sInfo.text).join('');
+      if (
+        (fCompact.length > 0 && fCompact === sCompact)
+        || (labelMentionsTool(first, second) && labelMentionsTool(second, first))
+      ) {
+        if (fInfo.truncated !== sInfo.truncated) {
+          current = fInfo.truncated ? second : first;
+        } else {
+          current = second.length > first.length ? second : first;
+        }
+        continue;
+      }
+    }
+
+    if (words.length >= 2) {
+      const firstWord = words[0];
+      const remainder = words.slice(1).join(' ');
+      if (isToolLikeToken(firstWord, tool) && labelMentionsTool(remainder, firstWord)) {
+        current = remainder;
+        continue;
+      }
+
+      let dropped = false;
+      for (let tailLen = 1; tailLen <= words.length - 1 && !dropped; tailLen++) {
+        const tailChunk = words.slice(words.length - tailLen).join(' ');
+        for (let prevLen = 1; prevLen <= words.length - tailLen; prevLen++) {
+          const prevChunk = words.slice(words.length - tailLen - prevLen, words.length - tailLen).join(' ');
+          if (!chunksMatchAsTool(prevChunk, tailChunk, prevLen, tailLen)) continue;
+          const isToolRepeat = (prevLen === 1 && isToolLikeToken(prevChunk, tool))
+            || (tailLen === 1 && isToolLikeToken(tailChunk, tool))
+            || Boolean(tool && labelMentionsTool(tailChunk, tool) && labelMentionsTool(prevChunk, tool));
+          if (isToolRepeat) {
+            if (stripEllipsis(prevChunk).truncated && !stripEllipsis(tailChunk).truncated) {
+              current = [...words.slice(0, words.length - tailLen - prevLen), ...words.slice(words.length - tailLen)].join(' ');
+            } else {
+              current = words.slice(0, words.length - tailLen).join(' ');
+            }
+            dropped = true;
+            break;
+          }
+        }
+      }
+      if (dropped) continue;
+    }
+
+    if (current === prev) break;
+  }
+  return current;
+}
+
+export function progressSummaryText(p: RunProgressState): string {
+  const tool = p.tool?.trim() || '';
+  const rawLabel = p.label?.trim() || '';
+  const label = rawLabel ? dedupProgressLabel(rawLabel, tool || undefined) : '';
+  if (label && tool) {
+    return labelMentionsTool(label, tool) ? label : `${tool}: ${label}`;
+  }
+  if (label) return label;
+  if (tool) return p.phase === 'tool_done' ? `${tool} done` : tool;
   if (p.phase === 'started') return 'starting';
   if (p.phase === 'tool_done') return 'step done';
   return 'working';
