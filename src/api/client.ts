@@ -1,6 +1,7 @@
 import type { SecretRequest, Room, RoomMessage, RoomView, Usage, CapSet, Pause, OnboardingState, OnboardingBody, Agent, AgentMessage, Approval, ApprovalAuditEntry, ApprovalPolicy, BulkDenyFilter, BulkDenyResult, Chain, Mailbox, Message, Health, Takeover, IdentityFile, IdentityView, IdentityHistoryEntry, IdentityHistoryVersion, SharedUserFile, IdentityEditApproval, Memory, MemoryType, MemoryBudget, MemorySettings, MemorySettingsPatch, MemoryUpkeepView, MemoryUpkeepRunResult, MemoryProposal, MemoryImportResult, UpkeepJournalEntry, ComputerView, ComputersResponse, BackupSchedule, BackupScheduleView, BackupEntry, BackupsList, RestoreResult, ChannelAccount, ChannelsResponse, ChannelChat, ChannelRoute, ChannelRouteInput, ChannelRoutePatch, Page, Providers, Routine, Settings, Skill, Task, Template, WorkspaceView, ChatSummary, ArchivedFilter, ChatTask, ChatTaskDetail, RepositoryOptions, RepositoryReview, TaskSteer, SteerMode, OrchestratorLimits, SendMessageResponse, ContextView, CompactResult, SidebarInput, SidebarState, McpServerView, SharedTableColumn, SharedTableSummary, SharedTableRow, SharedTableRowsPage } from './types.js';
-import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups, RunTrace, RunsResponse, ServerUpdateStatus, VaultSummary, VaultCredentialView, VaultGrantView, VaultAuditEntry, VaultScopeKind, VaultAuditAction, EvalCaseView, EvalRunSummary, EvalRunDetail, Goal, GoalActivity, GoalStatus, GoalsListResponse, GoalDetailResponse, GoalActivityListResponse, CreateGoalInput, UpdateGoalInput, CreateGoalActivityInput, GoalCheckinSlot, GoalCheckinsView, UpdateGoalCheckinsInput, GoalCheckinPreviewInput, GoalCheckinRunInput, GoalCheckinRunResult, TrackingKind, TrackingStatus, TrackingDueFilter, TrackedItem, TrackedActivity, TrackingListResponse, TrackedItemDetailResponse, TrackedActivityListResponse, CreateTrackedItemInput, UpdateTrackedItemInput, CreateTrackedActivityInput, TrackingReminderCheckResult, TelemetryStatus, TelemetryQueueSnapshot, TelemetryClearResult, TelemetrySnapshotResult, TelemetryFlushResult, ConnectorCatalogResponse, ConnectorPreset, ConnectorPresetResponse, ConnectorRisk, ConnectorTransport, Evidence, CreateEvidenceInput, ListEvidenceQuery, EvidenceResponse, EvidenceListResponse } from './types.js';
+import type { AgentConnection, MessagingPolicy, OnboardingResult, PeerGroups, RunTrace, RunsResponse, ServerUpdateStatus, VaultSummary, VaultCredentialView, VaultGrantView, VaultAuditEntry, VaultScopeKind, VaultAuditAction, EvalCaseView, EvalRunSummary, EvalRunDetail, Goal, GoalActivity, GoalStatus, GoalsListResponse, GoalDetailResponse, GoalActivityListResponse, CreateGoalInput, UpdateGoalInput, CreateGoalActivityInput, GoalCheckinSlot, GoalCheckinsView, UpdateGoalCheckinsInput, GoalCheckinPreviewInput, GoalCheckinRunInput, GoalCheckinRunResult, TrackingKind, TrackingStatus, TrackingDueFilter, TrackedItem, TrackedActivity, TrackingListResponse, TrackedItemDetailResponse, TrackedActivityListResponse, CreateTrackedItemInput, UpdateTrackedItemInput, CreateTrackedActivityInput, TrackingReminderCheckResult, TelemetryStatus, TelemetryQueueSnapshot, TelemetryClearResult, TelemetrySnapshotResult, TelemetryFlushResult, ConnectorCatalogResponse, ConnectorPreset, ConnectorPresetResponse, ConnectorRisk, ConnectorTransport, Evidence, CreateEvidenceInput, ListEvidenceQuery, EvidenceResponse, EvidenceListResponse, StateSummary, CreateStateSummaryInput, PatchStateSummaryInput, ListStateSummariesQuery, StateSummaryResponse, StateSummaryListResponse } from './types.js';
 import { redactEvidence } from './evidence.js';
+import { normalizeStateSummary, redactStateSummary } from './state-summaries.js';
 import type { RepositoryDelivery } from './repository-delivery.js';
 
 /**
@@ -952,6 +953,79 @@ export class Api {
       const raw = await this.get<EvidenceResponse | Evidence>(`/api/evidence/${enc(id)}`);
       const ev = raw && typeof raw === 'object' && 'evidence' in raw ? raw.evidence : raw;
       return ev ? redactEvidence(ev) : null;
+    } catch (e) {
+      if (isAbsentEndpoint(e, false)) return null;
+      throw e;
+    }
+  }
+
+  // ---- state summaries (POST/GET /api/state-summaries, GET/PATCH /:id, POST /:id/compact) ----
+  async createStateSummary(input: CreateStateSummaryInput): Promise<StateSummary> {
+    const body: CreateStateSummaryInput = {
+      preset: input.preset,
+      status: input.status,
+      summary: input.summary,
+    };
+    if (input.ticket !== undefined) body.ticket = input.ticket;
+    if (input.agentId !== undefined) body.agentId = input.agentId;
+    if (input.chatId !== undefined) body.chatId = input.chatId;
+    if (input.next !== undefined) body.next = input.next;
+    if (input.blockers !== undefined) body.blockers = [...input.blockers];
+    if (input.evidenceIds !== undefined) body.evidenceIds = [...input.evidenceIds];
+    const redactedBody = redactStateSummary(body);
+    const raw = await this.post<StateSummaryResponse | StateSummary>('/api/state-summaries', redactedBody);
+    const st = raw && typeof raw === 'object' && 'state' in raw ? raw.state : raw;
+    return normalizeStateSummary(st);
+  }
+
+  async listStateSummaries(q: ListStateSummariesQuery = {}): Promise<StateSummary[] | null> {
+    const qs = new URLSearchParams();
+    if (q.ticket !== undefined && q.ticket !== '') qs.set('ticket', q.ticket);
+    if (q.agentId !== undefined && q.agentId !== '') qs.set('agentId', q.agentId);
+    if (q.chatId !== undefined && q.chatId !== '') qs.set('chatId', q.chatId);
+    if (q.status !== undefined && q.status !== '') qs.set('status', q.status);
+    if (q.preset !== undefined && q.preset !== '') qs.set('preset', q.preset);
+    if (q.limit !== undefined) qs.set('limit', String(q.limit));
+    const suffix = qs.size ? `?${qs}` : '';
+    try {
+      const raw = await this.get<StateSummaryListResponse | StateSummary[]>(`/api/state-summaries${suffix}`);
+      const items = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' && Array.isArray(raw.states) ? raw.states : []);
+      return items.map((st) => normalizeStateSummary(st));
+    } catch (e) {
+      if (isAbsentEndpoint(e, true)) return null;
+      throw e;
+    }
+  }
+
+  async getStateSummary(id: string): Promise<StateSummary | null> {
+    try {
+      const raw = await this.get<StateSummaryResponse | StateSummary>(`/api/state-summaries/${enc(id)}`);
+      const st = raw && typeof raw === 'object' && 'state' in raw ? raw.state : raw;
+      return st ? normalizeStateSummary(st) : null;
+    } catch (e) {
+      if (isAbsentEndpoint(e, false)) return null;
+      throw e;
+    }
+  }
+
+  async patchStateSummary(id: string, input: PatchStateSummaryInput): Promise<StateSummary> {
+    const body: PatchStateSummaryInput = {};
+    if (input.status !== undefined) body.status = input.status;
+    if (input.summary !== undefined) body.summary = input.summary;
+    if (input.next !== undefined) body.next = input.next;
+    if (input.blockers !== undefined) body.blockers = [...input.blockers];
+    if (input.evidenceIds !== undefined) body.evidenceIds = [...input.evidenceIds];
+    const redactedBody = redactStateSummary(body);
+    const raw = await this.patch<StateSummaryResponse | StateSummary>(`/api/state-summaries/${enc(id)}`, redactedBody);
+    const st = raw && typeof raw === 'object' && 'state' in raw ? raw.state : raw;
+    return normalizeStateSummary(st);
+  }
+
+  async compactStateSummary(id: string): Promise<StateSummary | null> {
+    try {
+      const raw = await this.post<StateSummaryResponse | StateSummary>(`/api/state-summaries/${enc(id)}/compact`, {});
+      const st = raw && typeof raw === 'object' && 'state' in raw ? raw.state : raw;
+      return st ? normalizeStateSummary(st) : null;
     } catch (e) {
       if (isAbsentEndpoint(e, false)) return null;
       throw e;

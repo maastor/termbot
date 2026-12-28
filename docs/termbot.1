@@ -334,6 +334,16 @@ List stored evidence newest\-first, filtered by kind (\fBdiff\fR, \fBlog\fR, \fB
 \fB/evidence show \fIid\fR renders kind, title, ticket, url and a truncated body.
 Values are redacted client\-side. On older servers without \fB/api/evidence\fR, termBot shows
 "Evidence unavailable" without crashing.
+.TP
+.B /state \fR[\fIticket\fR|\fIstatus\fR] \fR| \fB/state show \fIid \fR| \fB/state compact \fIid
+List state summaries newest\-first, filtered by ticket (e.g. \fBMT\-206\fR) or status
+(\fBready\fR, \fBworking\fR, \fBblocked\fR, \fBverifying\fR, \fBdone\fR
+or a custom slug).
+\fB/state show \fIid\fR renders status, ticket, preset, compaction tokens, and truncated
+summary, next, and blockers.
+\fB/state compact \fIid\fR triggers compaction (409 shows a busy notice).
+Values (\fBsummary\fR, \fBnext\fR, \fBblockers\fR) are redacted client\-side. On older servers
+without \fB/api/state\-summaries\fR, termBot shows "State unavailable" without crashing.
 .SS Secrets, group chats, usage and pause (servers that have them)
 .TP
 .B S

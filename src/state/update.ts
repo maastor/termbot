@@ -39,6 +39,7 @@ import { openEvals } from './evals.js';
 import { openGoalCheckins, openGoals } from './goals.js';
 import { openTracking, TRACKING_DUE_FILTERS, TRACKING_KINDS, TRACKING_STATUSES } from './tracking.js';
 import { openEvidence, openEvidenceShow, parseEvidenceArgs } from './evidence.js';
+import { openStateSummaries, openStateSummaryCompact, openStateSummaryShow, parseStateSummaryArgs } from './state-summaries.js';
 import { onTelemetryEvent, openTelemetry } from './telemetry.js';
 import { openConnectors } from './connectors.js';
 import { openTriggers } from './triggers.js';
@@ -1242,13 +1243,13 @@ function send(m: Model, ctx: Ctx, retry?: Draft, confirmed = false) {
 }
 
 const WORKSPACE_CMDS = ['/operator', '/search', '/repo', '/workspaces', '/btw'];
-const KNOWN_SLASH_CMDS = new Set(['/compact', '/audit', '/approval-audit', '/clear', '/retry', '/copy', '/chat', '/chats', '/side', '/main', '/tasks', '/traces', '/runs', '/vaults', '/vault', '/evals', '/eval', '/goals', '/goal', '/tracking', '/track', '/evidence', '/telemetry', '/connectors', '/connector', '/channels', '/channel', '/stop', '/cancel', '/steer', '/task', '/help', '/theme', '/attach', ...WORKSPACE_CMDS]);
+const KNOWN_SLASH_CMDS = new Set(['/compact', '/audit', '/approval-audit', '/clear', '/retry', '/copy', '/chat', '/chats', '/side', '/main', '/tasks', '/traces', '/runs', '/vaults', '/vault', '/evals', '/eval', '/goals', '/goal', '/tracking', '/track', '/evidence', '/state', '/telemetry', '/connectors', '/connector', '/channels', '/channel', '/stop', '/cancel', '/steer', '/task', '/help', '/theme', '/attach', ...WORKSPACE_CMDS]);
 const SINGLE_SLASH_WORD_RE = /^\/[a-zA-Z][a-zA-Z0-9_-]*$/;
 
 function slash(m: Model, s: string, ctx: Ctx): boolean {
   const [name] = s.split(/\s+/, 1);
   const lower = name.toLowerCase();
-  const cmd = WORKSPACE_CMDS.includes(lower) || lower === '/side' || lower === '/main' || lower === '/compact' || lower === '/audit' || lower === '/approval-audit' || lower === '/traces' || lower === '/runs' || lower === '/vaults' || lower === '/vault' || lower === '/evals' || lower === '/eval' || lower === '/goals' || lower === '/goal' || lower === '/tracking' || lower === '/track' || lower === '/evidence' || lower === '/telemetry' || lower === '/connectors' || lower === '/connector' || lower === '/channels' || lower === '/channel' ? lower : name;
+  const cmd = WORKSPACE_CMDS.includes(lower) || lower === '/side' || lower === '/main' || lower === '/compact' || lower === '/audit' || lower === '/approval-audit' || lower === '/traces' || lower === '/runs' || lower === '/vaults' || lower === '/vault' || lower === '/evals' || lower === '/eval' || lower === '/goals' || lower === '/goal' || lower === '/tracking' || lower === '/track' || lower === '/evidence' || lower === '/state' || lower === '/telemetry' || lower === '/connectors' || lower === '/connector' || lower === '/channels' || lower === '/channel' ? lower : name;
   const arg = s.slice(cmd.length).trim();
   const clear = () => {
     m.input = ed();
@@ -1295,6 +1296,24 @@ function slash(m: Model, s: string, ctx: Ctx): boolean {
         openEvidenceShow(m, ctx, parsed.id);
       } else {
         openEvidence(m, ctx, { kind: parsed.kind ?? null, ticket: parsed.ticket ?? null });
+      }
+      return true;
+    }
+    case '/state': {
+      clear();
+      const parsed = parseStateSummaryArgs(arg);
+      if (parsed.mode === 'invalid') {
+        toast(m, parsed.error, 'info');
+      } else if (parsed.mode === 'show') {
+        openStateSummaryShow(m, ctx, parsed.id);
+      } else if (parsed.mode === 'compact') {
+        openStateSummaryCompact(m, ctx, parsed.id);
+      } else {
+        openStateSummaries(m, ctx, {
+          status: parsed.status ?? null,
+          ticket: parsed.ticket ?? null,
+          preset: parsed.preset ?? null,
+        });
       }
       return true;
     }
@@ -2009,6 +2028,7 @@ export function act(m: Model, a: Action | string, ctx: Ctx) {
     case 'goals': openGoals(m, ctx); return;
     case 'tracking': openTracking(m, ctx); return;
     case 'evidence': openEvidence(m, ctx); return;
+    case 'state': openStateSummaries(m, ctx); return;
     case 'telemetry': openTelemetry(m, ctx); return;
     case 'connectors': openConnectors(m, ctx); return;
     case 'policy': openPolicy(m, ctx); return;

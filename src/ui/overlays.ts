@@ -231,6 +231,7 @@ export function helpLines(m: Model, w: number): Line[] {
     ['/attach <path>', 'Attach an image'],
     ['/audit', 'Open approval audit log'],
     ['/evidence [kind|ticket]', 'List evidence or /evidence show <id>'],
+    ['/state [ticket|status]', 'List, show <id>, or compact <id> state'],
     ['/theme [navy|light|contrast]', 'Switch theme'],
     ['/help', 'This screen'],
   ];
