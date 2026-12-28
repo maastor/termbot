@@ -470,6 +470,8 @@ describe('progressSummaryText deduplication and parity', () => {
     expect(progressSummaryText(state({ tool: 'read_file', label: 'read_file - Running read_file' }))).toBe('Running read_file');
     expect(progressSummaryText(state({ tool: 'read_file', label: 'read_file:read_file' }))).toBe('read_file');
     expect(progressSummaryText(state({ tool: 'read_file', label: 'read_file: read_file: Reading config' }))).toBe('read_file: Reading config');
+    expect(progressSummaryText(state({ label: 'read_file · read_file: Reading config' }))).toBe('read_file: Reading config');
+    expect(progressSummaryText(state({ tool: 'read_file', label: 'read_file · read_file: Reading config' }))).toBe('read_file: Reading config');
     expect(progressSummaryText(state({ tool: 'read_file', label: 'Running read_file: read_file' }))).toBe('Running read_file');
     expect(progressSummaryText(state({ tool: 'read_file', label: 'read_file done: read_file' }))).toBe('read_file done');
     expect(progressSummaryText(state({ label: 'read_file read_file' }))).toBe('read_file');
@@ -486,6 +488,7 @@ describe('progressSummaryText deduplication and parity', () => {
     expect(progressSummaryText(state({ tool: 'read_file', label: 'Running read_file: package.json' }))).toBe('Running read_file: package.json');
     expect(progressSummaryText(state({ tool: 'ls', label: 'Calls API' }))).toBe('ls: Calls API');
     expect(progressSummaryText(state({ tool: 'run', label: 'Running build' }))).toBe('run: Running build');
+    expect(progressSummaryText(state({ label: 'Check src/config: config' }))).toBe('Check src/config: config');
   });
 
   it('preserves phase fallback text and elapsed formatting via formatRunProgress', () => {

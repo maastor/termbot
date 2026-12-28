@@ -224,7 +224,7 @@ export function formatElapsedMs(ms: number): string {
   return `${hrs}h${mins}m`;
 }
 
-const PROGRESS_SEPARATORS: RegExp[] = [/:\s+/, /\s+[·|]\s*/, /\s*[·|]\s+/, /\s+[-–—]\s+/];
+const PROGRESS_SEP_RE = /(?::\s+|\s+[·|]\s*|\s*[·|]\s+|\s+[-–—]\s+)/;
 const LEADING_VERB_RE = /^(?:running|finished|starting|calling|executing|using|completing|completed)\s+/i;
 const TRAILING_DONE_RE = /\s+(?:done|finished|complete|completed)$/i;
 
@@ -290,14 +290,16 @@ function labelMentionsTool(label: string, tool: string): boolean {
   if (!lTokens.length || !tTokens.length) return false;
   const tCompact = tTokens.join('');
   if (matchesCompactTokens(lTokens, tCompact, lInfo.truncated, tInfo.truncated, true)) return true;
-  const segments = tInfo.text.split(/[/:.]/).filter(Boolean);
-  if (segments.length > 1) {
-    const leafCompact = normalizeTokens(segments[segments.length - 1]).join('');
-    if (
-      leafCompact.length >= 3
-      && matchesCompactTokens(lTokens, leafCompact, lInfo.truncated, tInfo.truncated, leafCompact.length >= 4)
-    ) {
-      return true;
+  if (!/\s/.test(tInfo.text)) {
+    const segments = tInfo.text.split(/[/:.]/).filter(Boolean);
+    if (segments.length > 1) {
+      const leafCompact = normalizeTokens(segments[segments.length - 1]).join('');
+      if (
+        leafCompact.length >= 3
+        && matchesCompactTokens(lTokens, leafCompact, lInfo.truncated, tInfo.truncated, leafCompact.length >= 4)
+      ) {
+        return true;
+      }
     }
   }
   return false;
@@ -310,13 +312,11 @@ function isToolLikeToken(token: string, tool?: string): boolean {
 }
 
 function splitProgressSeparator(s: string): [string, string] | null {
-  for (const re of PROGRESS_SEPARATORS) {
-    const m = re.exec(s);
-    if (m && m.index > 0) {
-      const head = s.slice(0, m.index).trim();
-      const tail = s.slice(m.index + m[0].length).trim();
-      if (head && tail) return [head, tail];
-    }
+  const m = PROGRESS_SEP_RE.exec(s);
+  if (m && m.index > 0) {
+    const head = s.slice(0, m.index).trim();
+    const tail = s.slice(m.index + m[0].length).trim();
+    if (head && tail) return [head, tail];
   }
   if (!/\s/.test(s)) {
     for (let idx = s.indexOf(':'); idx !== -1; idx = s.indexOf(':', idx + 1)) {
@@ -410,6 +410,7 @@ function dedupProgressLabel(rawLabel: string, tool?: string): string {
         const tailChunk = words.slice(words.length - tailLen).join(' ');
         for (let prevLen = 1; prevLen <= words.length - tailLen; prevLen++) {
           const prevChunk = words.slice(words.length - tailLen - prevLen, words.length - tailLen).join(' ');
+          if (/[:·|–—-]$/.test(prevChunk)) continue;
           if (!chunksMatchAsTool(prevChunk, tailChunk, prevLen, tailLen)) continue;
           const isToolRepeat = (prevLen === 1 && isToolLikeToken(prevChunk, tool))
             || (tailLen === 1 && isToolLikeToken(tailChunk, tool))
