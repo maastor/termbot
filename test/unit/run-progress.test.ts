@@ -10,9 +10,11 @@ import {
   ingestRunProgress,
   MAX_PROGRESS_LABEL_WIDTH,
   MAX_PROGRESS_TOOL_WIDTH,
+  progressSummaryText,
   RUN_PROGRESS_ORPHAN_MS,
   RUN_PROGRESS_STALE_MS,
   sanitizeProgressText,
+  type RunProgressState,
 } from '../../src/state/progress.js';
 import { onEvent, onHello, onReset, onStreamStatus, tick, update } from '../../src/state/update.js';
 import { key as mkKey } from '../../src/term/input.js';
@@ -408,5 +410,96 @@ describe('old-server compatibility', () => {
     const doneScreen = view(m).toText();
     expect(doneScreen).not.toContain('working · ^c to stop');
     expect(doneScreen).not.toContain('Alpha is thinking');
+  });
+});
+
+describe('progressSummaryText deduplication and formatRunProgress parity', () => {
+  function makeState(over: Partial<RunProgressState> = {}): RunProgressState {
+    return {
+      agentId: A.id,
+      threadId: MAIN_TH,
+      phase: 'tool',
+      elapsedMs: 5_000,
+      at: NOW,
+      receivedAt: NOW,
+      ...over,
+    };
+  }
+
+  it('deduplicates exact tool matches', () => {
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'Running read_file' }))).toBe('Running read_file');
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'read_file' }))).toBe('read_file');
+  });
+
+  it('deduplicates case variants', () => {
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'Running READ_FILE' }))).toBe('Running READ_FILE');
+    expect(progressSummaryText(makeState({ tool: 'ReadFile', label: 'Running readfile' }))).toBe('Running readfile');
+  });
+
+  it('deduplicates separator variants (_, -, space, camelCase)', () => {
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'Read file' }))).toBe('Read file');
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'read-file' }))).toBe('read-file');
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'Running Read File on config.ts' }))).toBe('Running Read File on config.ts');
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'Running readFile' }))).toBe('Running readFile');
+    expect(progressSummaryText(makeState({ tool: 'readFile', label: 'read_file' }))).toBe('read_file');
+    expect(progressSummaryText(makeState({ tool: 'readFile', label: 'read-file' }))).toBe('read-file');
+  });
+
+  it('deduplicates partial and truncated tool variants without over-matching', () => {
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'Running read_fi…' }))).toBe('Running read_fi…');
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'Running read_fi...' }))).toBe('Running read_fi...');
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'Read fi…' }))).toBe('Read fi…');
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'read_fi… (src/a.ts)' }))).toBe('read_fi… (src/a.ts)');
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'Running read_…' }))).toBe('Running read_…');
+    expect(progressSummaryText(makeState({
+      tool: 'very_long_tool_name_with_detail…',
+      label: 'Running very_long_tool_name_with_details',
+    }))).toBe('Running very_long_tool_name_with_details');
+    expect(progressSummaryText(makeState({
+      tool: 'very_long_tool_name_with_detail…',
+      label: 'Running very_long_tool_name_w…',
+    }))).toBe('Running very_long_tool_name_w…');
+
+    expect(progressSummaryText(makeState({ tool: 'web_search', label: 'Opening web…' }))).toBe('web_search: Opening web…');
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'Reading config…' }))).toBe('read_file: Reading config…');
+  });
+
+  it('deduplicates self-duplicated labels while preserving meaningful distinct text', () => {
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'read_file: Running read_file' }))).toBe('Running read_file');
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'Read file: Running read-file' }))).toBe('Running read-file');
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'read_file: Running read_fi…' }))).toBe('Running read_fi…');
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'read_file: read_file' }))).toBe('read_file');
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'read_file: read_file: Running read_file' }))).toBe('Running read_file');
+    expect(progressSummaryText(makeState({ tool: undefined, label: 'read_file: Running read_file' }))).toBe('Running read_file');
+
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'Step 2: Running read_file' }))).toBe('Step 2: Running read_file');
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'read_file: Reading config' }))).toBe('read_file: Reading config');
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'other_tool: Running read_file' }))).toBe('other_tool: Running read_file');
+  });
+
+  it('still prepends when label does not mention tool and preserves fallbacks', () => {
+    expect(progressSummaryText(makeState({ tool: 'web_search', label: 'Searching docs' }))).toBe('web_search: Searching docs');
+    expect(progressSummaryText(makeState({ tool: 'read_file', label: 'Reading config' }))).toBe('read_file: Reading config');
+    expect(progressSummaryText(makeState({ tool: 'ls', label: 'Checking utils' }))).toBe('ls: Checking utils');
+
+    expect(progressSummaryText(makeState({ tool: undefined, label: 'Booting run' }))).toBe('Booting run');
+    expect(progressSummaryText(makeState({ phase: 'tool', tool: 'read_file', label: undefined }))).toBe('read_file');
+    expect(progressSummaryText(makeState({ phase: 'tool_done', tool: 'read_file', label: undefined }))).toBe('read_file done');
+    expect(progressSummaryText(makeState({ phase: 'started', tool: undefined, label: undefined }))).toBe('starting');
+    expect(progressSummaryText(makeState({ phase: 'tool_done', tool: undefined, label: undefined }))).toBe('step done');
+    expect(progressSummaryText(makeState({ phase: 'tool', tool: undefined, label: undefined }))).toBe('working');
+  });
+
+  it('preserves elapsed time and ASCII formatting via formatRunProgress', () => {
+    expect(formatRunProgress(makeState({ tool: 'read_file', label: 'Running read_file', elapsedMs: 5_000 }), NOW, 60))
+      .toBe('Running read_file · 5s');
+    expect(formatRunProgress(makeState({ tool: 'read_file', label: 'Running read_fi…', elapsedMs: 65_000 }), NOW, 60))
+      .toBe('Running read_fi… · 1m05s');
+    expect(formatRunProgress(makeState({ tool: 'read_file', label: 'read_file: Running read_file', elapsedMs: 12_000 }), NOW, 60))
+      .toBe('Running read_file · 12s');
+    expect(formatRunProgress(makeState({ tool: 'read_file', label: 'Running read_fi…', elapsedMs: 5_000 }), NOW, 60, true))
+      .toBe('Running read_fi... - 5s');
+    expect(formatRunProgress(makeState({ tool: 'web_search', label: 'Searching docs', elapsedMs: 5_000 }), NOW, 60))
+      .toBe('web_search: Searching docs · 5s');
   });
 });

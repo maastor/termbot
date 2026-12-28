@@ -224,13 +224,132 @@ export function formatElapsedMs(ms: number): string {
   return `${hrs}h${mins}m`;
 }
 
-export function progressSummaryText(p: RunProgressState): string {
-  if (p.label && p.tool) {
-    if (p.label.toLowerCase().includes(p.tool.toLowerCase())) return p.label;
-    return `${p.tool}: ${p.label}`;
+const TRAILING_ELLIPSIS_RE = /(?:…|\.\.\.)$/;
+const ELLIPSIS_RE = /…|\.\.\./g;
+const LABEL_PREFIX_SEP_RE = /^(.+?)(?::\s+|\s+[-—–·]\s+)(.+)$/;
+
+function tokenizeToolText(text: string): string[] {
+  return text
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .match(/[a-z0-9]+/g) ?? [];
+}
+
+function isTruncatedPrefix(prefixCompact: string, fullCompact: string, rawPrefix: string, fullTokens: string[]): boolean {
+  if (!prefixCompact || prefixCompact.length >= fullCompact.length || !fullCompact.startsWith(prefixCompact)) {
+    return false;
   }
-  if (p.label) return p.label;
-  if (p.tool) return p.phase === 'tool_done' ? `${p.tool} done` : p.tool;
+  if (prefixCompact.length >= 4) return true;
+  if (prefixCompact.length >= 3) {
+    return prefixCompact.length * 2 >= fullCompact.length
+      || (/[_-]$/.test(rawPrefix) && fullTokens.length > 1 && prefixCompact === fullTokens[0]);
+  }
+  return false;
+}
+
+function tokensContainCompact(tokens: string[], targetCompact: string, allowPrefixOfTarget: boolean): boolean {
+  for (let i = 0; i < tokens.length; i++) {
+    let acc = '';
+    for (let j = i; j < tokens.length; j++) {
+      acc += tokens[j];
+      if (acc === targetCompact || (allowPrefixOfTarget && acc.startsWith(targetCompact))) return true;
+      if (acc.length >= targetCompact.length) break;
+    }
+  }
+  return false;
+}
+
+function labelMentionsTool(label: string, tool: string): boolean {
+  const cleanLabel = label.trim();
+  const cleanTool = tool.trim();
+  if (!cleanLabel || !cleanTool) return false;
+
+  const toolTruncated = TRAILING_ELLIPSIS_RE.test(cleanTool);
+  const toolBase = toolTruncated ? cleanTool.replace(TRAILING_ELLIPSIS_RE, '') : cleanTool;
+  const toolTokens = tokenizeToolText(toolBase);
+  const toolCompact = toolTokens.join('');
+  if (!toolCompact) return cleanLabel.toLowerCase().includes(cleanTool.toLowerCase());
+
+  const labelTokens = tokenizeToolText(cleanLabel);
+  const allowToolPrefixMatch = toolTruncated && toolCompact.length >= 4;
+  if (tokensContainCompact(labelTokens, toolCompact, allowToolPrefixMatch)) return true;
+
+  ELLIPSIS_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = ELLIPSIS_RE.exec(cleanLabel)) !== null) {
+    const idx = match.index;
+    if (idx === 0 || /\s/.test(cleanLabel[idx - 1])) continue;
+    const before = cleanLabel.slice(0, idx);
+    const beforeTokens = tokenizeToolText(before);
+    let suffixAcc = '';
+    for (let i = beforeTokens.length - 1; i >= 0; i--) {
+      suffixAcc = beforeTokens[i] + suffixAcc;
+      if (isTruncatedPrefix(suffixAcc, toolCompact, before, toolTokens)) return true;
+      if (allowToolPrefixMatch && suffixAcc.startsWith(toolCompact)) return true;
+      if (suffixAcc.length >= toolCompact.length) break;
+    }
+  }
+
+  return false;
+}
+
+function prefixMatchesTool(prefix: string, tool: string): boolean {
+  const cleanPrefix = prefix.trim();
+  const cleanTool = tool.trim();
+  if (!cleanPrefix || !cleanTool) return false;
+
+  const prefixTruncated = TRAILING_ELLIPSIS_RE.test(cleanPrefix);
+  const toolTruncated = TRAILING_ELLIPSIS_RE.test(cleanTool);
+  const prefixBase = prefixTruncated ? cleanPrefix.replace(TRAILING_ELLIPSIS_RE, '') : cleanPrefix;
+  const toolBase = toolTruncated ? cleanTool.replace(TRAILING_ELLIPSIS_RE, '') : cleanTool;
+  const prefixTokens = tokenizeToolText(prefixBase);
+  const toolTokens = tokenizeToolText(toolBase);
+  const prefixCompact = prefixTokens.join('');
+  const toolCompact = toolTokens.join('');
+  if (!prefixCompact || !toolCompact) return cleanPrefix.toLowerCase() === cleanTool.toLowerCase();
+
+  return prefixCompact === toolCompact
+    || (prefixTruncated && isTruncatedPrefix(prefixCompact, toolCompact, prefixBase, toolTokens))
+    || (toolTruncated && isTruncatedPrefix(toolCompact, prefixCompact, toolBase, prefixTokens));
+}
+
+function dedupeSelfPrefixedLabel(label: string, tool?: string): string {
+  let current = label.trim();
+  for (let i = 0; i < 4; i++) {
+    const m = LABEL_PREFIX_SEP_RE.exec(current);
+    if (!m) break;
+    const prefix = m[1].trim();
+    const rest = m[2].trim();
+    if (!prefix || !rest) break;
+    if (tool) {
+      if (prefixMatchesTool(prefix, tool) && labelMentionsTool(rest, tool)) {
+        current = rest;
+        continue;
+      }
+      break;
+    }
+    const prefixTokens = tokenizeToolText(prefix);
+    const prefixCompact = prefixTokens.join('');
+    if (prefixTokens.length >= 1 && prefixTokens.length <= 4 && prefixCompact.length >= 2 && labelMentionsTool(rest, prefix)) {
+      current = rest;
+      continue;
+    }
+    break;
+  }
+  return current;
+}
+
+export function progressSummaryText(p: RunProgressState): string {
+  const rawLabel = p.label?.trim() ?? '';
+  const tool = p.tool?.trim() ?? '';
+  if (rawLabel && tool) {
+    const label = dedupeSelfPrefixedLabel(rawLabel, tool);
+    if (labelMentionsTool(label, tool)) return label;
+    return `${tool}: ${label}`;
+  }
+  if (rawLabel) return dedupeSelfPrefixedLabel(rawLabel);
+  if (tool) return p.phase === 'tool_done' ? `${tool} done` : tool;
   if (p.phase === 'started') return 'starting';
   if (p.phase === 'tool_done') return 'step done';
   return 'working';
