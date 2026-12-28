@@ -50,6 +50,7 @@ export function commands(m: Model): Command[] {
   add('goals', 'Goals (durable goals and activity)', '/goals');
   add('tracking', 'Tracking (commitments, due dates, activity)', '/tracking');
   add('evidence', 'Evidence (diff, log, test, link, verdict)', '/evidence');
+  add('state', 'State (ticket, status, compact)', '/state');
   add('telemetry', 'Telemetry & privacy (opt-in, queue)', '/telemetry');
   add('connectors', 'Connectors (MCP catalog, install)', '/connectors');
   add('pause-bot', m.pause.bots.includes(target ?? '') ? 'Resume this bot' : 'Pause this bot', 'P', m.features.usage && !!target && !m.pause.all);

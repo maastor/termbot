@@ -362,6 +362,10 @@ export type AppEvent =
   | { type: 'goals_changed'; goalId?: string }
   | { type: 'tracking_changed'; itemId?: string }
   | { type: 'evidence_created'; evidenceId: string; kind: EvidenceKind; ticket?: string }
+  | { type: 'state_summary_created'; stateId?: string; ticket?: string }
+  | { type: 'state_summary_updated'; stateId?: string; ticket?: string }
+  | { type: 'state_summary_compacted'; stateId?: string; ticket?: string }
+  | { type: 'state_summaries_changed'; stateId?: string; ticket?: string }
   | { type: 'telemetry_changed'; status?: TelemetryStatus }
   | { type: 'update_status'; status: ServerUpdateStatus };
 
@@ -1290,4 +1294,76 @@ export interface EvidenceResponse {
 
 export interface EvidenceListResponse {
   evidence: Evidence[];
+}
+
+/** State summaries (POST/GET /api/state-summaries, GET/PATCH /api/state-summaries/:id, POST /api/state-summaries/:id/compact). */
+export const STATE_SUMMARY_STATUSES = ['active', 'in_progress', 'blocked', 'paused', 'done', 'failed', 'archived'] as const;
+export type StateSummaryStatusPreset = (typeof STATE_SUMMARY_STATUSES)[number];
+export type StateSummaryStatus = StateSummaryStatusPreset | (string & {});
+
+export const STATE_COMPACTION_TRIGGERS = ['none', 'manual', 'auto'] as const;
+export type StateCompactionTrigger = (typeof STATE_COMPACTION_TRIGGERS)[number];
+
+export interface StateSummaryCompaction {
+  trigger: StateCompactionTrigger;
+  beforeTokens?: number | null;
+  afterTokens?: number | null;
+  compactedAt?: number | null;
+}
+
+export interface StateSummary {
+  id: string;
+  ticket?: string | null;
+  agentId?: string | null;
+  chatId?: string | null;
+  preset: string;
+  status: StateSummaryStatus;
+  summary: string;
+  next?: string | null;
+  blockers: string[];
+  evidenceIds: string[];
+  compaction: StateSummaryCompaction;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CreateStateSummaryInput {
+  ticket?: string;
+  agentId?: string;
+  chatId?: string;
+  preset: string;
+  status?: StateSummaryStatus;
+  summary: string;
+  next?: string;
+  blockers?: string[];
+  evidenceIds?: string[];
+}
+
+export interface PatchStateSummaryInput {
+  ticket?: string | null;
+  agentId?: string | null;
+  chatId?: string | null;
+  preset?: string;
+  status?: StateSummaryStatus;
+  summary?: string;
+  next?: string | null;
+  blockers?: string[];
+  evidenceIds?: string[];
+}
+
+export interface ListStateSummariesQuery {
+  ticket?: string;
+  agentId?: string;
+  chatId?: string;
+  status?: string;
+  preset?: string;
+  limit?: number;
+}
+
+export interface StateSummaryResponse {
+  state: StateSummary;
+}
+
+export interface StateSummaryListResponse {
+  states: StateSummary[];
 }
